@@ -16,7 +16,7 @@ use std::sync::{
     Arc, Mutex,
 };
 
-pub struct DbState(pub Mutex<Option<Manager>>);
+pub struct DbState(pub Arc<Mutex<Option<Manager>>>);
 
 pub struct BuildState {
     pub running: Mutex<bool>,

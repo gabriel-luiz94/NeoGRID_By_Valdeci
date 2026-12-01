@@ -6,12 +6,13 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod api;
 mod commands;
 mod serve;
 mod updater;
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use commands::{BuildState, DbState, PackState, WsState};
 
@@ -29,7 +30,8 @@ fn main() {
     // Frontend servido em localhost:<porta efêmera> (mesma origem em dev e
     // produção; sem porta fixa, sem conflito com outras ferramentas). No dev,
     // com `NEOGRID_SRC_DIR`, serve do disco (edits aparecem no reload).
-    let port = serve::spawn_server().expect("servidor do frontend");
+    let db: Arc<Mutex<Option<neogrid_query::Manager>>> = Arc::new(Mutex::new(None));
+    let port = serve::spawn_server(db.clone()).expect("servidor do frontend");
     if std::env::var("NEOGRID_VERBOSE").is_ok() {
         eprintln!("[neogrid] frontend em http://localhost:{port}");
     }
@@ -46,7 +48,7 @@ fn main() {
     let marker = if window_smoke { args[2].clone() } else { String::new() };
     let mut builder = tauri::Builder::default();
     builder = builder
-        .manage(DbState(Mutex::new(None)))
+        .manage(DbState(db.clone()))
         .manage(BuildState::default())
         .manage(WsState::default())
         .manage(PackState::default())

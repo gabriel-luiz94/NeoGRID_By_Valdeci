@@ -7,6 +7,9 @@
 //! - Se a porta já estiver ocupada por outro servidor, cede a vez.
 
 use include_dir::{include_dir, Dir};
+use std::sync::{Arc, Mutex};
+
+use neogrid_query::Manager;
 
 static DIST: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../src");
 
@@ -85,9 +88,28 @@ fn serve_file(path: &str) -> tiny_http::Response<std::io::Cursor<Vec<u8>>> {
 ///   porta diferente a cada abertura as preferências se perderiam.
 ///   `NEOGRID_FRONTEND_PORT` força outra porta.
 /// - Se a porta preferida estiver ocupada, cai para efêmera.
+/// - Grava a porta em `%APPDATA%\br.com.neogrid.desktop\api.json` para o
+///   CadSuite descobrir a API local.
 const DEFAULT_PORT: u16 = 48765;
 
-pub fn spawn_server() -> Option<u16> {
+fn escrever_descoberta(porta: u16) {
+    let Ok(appdata) = std::env::var("APPDATA") else {
+        return;
+    };
+    let pasta = std::path::PathBuf::from(appdata).join("br.com.neogrid.desktop");
+    if std::fs::create_dir_all(&pasta).is_err() {
+        return;
+    }
+    let json = serde_json::json!({
+        "app": "neogrid",
+        "version": env!("CARGO_PKG_VERSION"),
+        "port": porta,
+        "pid": std::process::id(),
+    });
+    let _ = std::fs::write(pasta.join("api.json"), json.to_string());
+}
+
+pub fn spawn_server(db: Arc<Mutex<Option<Manager>>>) -> Option<u16> {
     let preferred = std::env::var("NEOGRID_FRONTEND_PORT")
         .ok()
         .and_then(|v| v.parse::<u16>().ok())
@@ -96,14 +118,42 @@ pub fn spawn_server() -> Option<u16> {
         .ok()
         .or_else(|| tiny_http::Server::http(("127.0.0.1", 0)).ok())?;
     let port = server.server_addr().to_ip()?.port();
+    escrever_descoberta(port);
     std::thread::Builder::new()
         .name("neogrid-frontend".to_string())
         .spawn(move || {
             for request in server.incoming_requests() {
-                let response = serve_file(request.url());
+                let url = request.url().to_string();
+
+                if request.method() == &tiny_http::Method::Options {
+                    let response = tiny_http::Response::empty(204)
+                        .with_header(header("Access-Control-Allow-Origin", "*"))
+                        .with_header(header("Access-Control-Allow-Methods", "GET, OPTIONS"))
+                        .with_header(header("Access-Control-Allow-Headers", "Content-Type"));
+                    let _ = request.respond(response);
+                    continue;
+                }
+
+                if url == "/api" || url.starts_with("/api/") {
+                    let (status, body) = crate::api::handle(&url, &db);
+                    let response = tiny_http::Response::from_string(body)
+                        .with_status_code(status)
+                        .with_header(header("Content-Type", "application/json; charset=utf-8"))
+                        .with_header(header("Access-Control-Allow-Origin", "*"))
+                        .with_header(header("Cache-Control", "no-store"));
+                    let _ = request.respond(response);
+                    continue;
+                }
+
+                let response = serve_file(&url);
                 let _ = request.respond(response);
             }
         })
         .ok()?;
     Some(port)
+}
+
+fn header(nome: &str, valor: &str) -> tiny_http::Header {
+    tiny_http::Header::from_bytes(nome.as_bytes(), valor.as_bytes())
+        .expect("cabecalho valido")
 }
