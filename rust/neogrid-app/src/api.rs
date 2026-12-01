@@ -91,6 +91,14 @@ pub fn handle(url: &str, db: &Db) -> (u16, String) {
                 Err(e) => (200, erro(e)),
             }
         }
+        "/api/pole" => {
+            let barramento = params.get("barramento").map(String::as_str).unwrap_or("");
+            let id = params.get("id").map(String::as_str).unwrap_or("");
+            match poste_e_vizinhos(mgr, barramento, id) {
+                Ok(v) => (200, ok(v)),
+                Err(e) => (200, erro(e)),
+            }
+        }
         "/api/distinct" => {
             let field = params.get("field").map(String::as_str).unwrap_or("");
             let limit = numero(&params, "limit", 200);
@@ -101,6 +109,196 @@ pub fn handle(url: &str, db: &Db) -> (u16, String) {
         }
         _ => (404, erro(format!("Rota desconhecida: {path}"))),
     }
+}
+
+fn camada_headers(mgr: &Manager, tipo: &str) -> Vec<String> {
+    mgr.info()
+        .get("layers")
+        .and_then(|v| v.as_array())
+        .and_then(|lista| {
+            lista
+                .iter()
+                .find(|l| l.get("type").and_then(|t| t.as_str()) == Some(tipo))
+        })
+        .and_then(|l| l.get("headers"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn valor(packet: &serde_json::Value, headers: &[String], nome: &str) -> String {
+    let Some(indice) = headers.iter().position(|h| h.eq_ignore_ascii_case(nome)) else {
+        return String::new();
+    };
+
+    valor_indice(packet, indice)
+}
+
+fn valor_prefixo(packet: &serde_json::Value, headers: &[String], prefixo: &str) -> String {
+    let Some(indice) = headers
+        .iter()
+        .position(|h| h.to_uppercase().starts_with(&prefixo.to_uppercase()))
+    else {
+        return String::new();
+    };
+
+    valor_indice(packet, indice)
+}
+
+fn valor_indice(packet: &serde_json::Value, indice: usize) -> String {
+    packet
+        .get("row")
+        .and_then(|r| r.as_array())
+        .and_then(|a| a.get(indice))
+        .map(|v| match v {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Number(n) => n.to_string(),
+            _ => String::new(),
+        })
+        .unwrap_or_default()
+}
+
+fn poste_e_vizinhos(mgr: &Manager, barramento: &str, id: &str) -> Result<serde_json::Value, String> {
+    let headers_poste = camada_headers(mgr, "poste");
+
+    // localiza o poste: por id (rapido) ou pelo barramento (indice de busca)
+    let mut rid: Option<i64> = None;
+    let mut chave = String::new();
+
+    if !id.trim().is_empty() {
+        chave = id.trim().to_string();
+        rid = mgr.find_by_id("poste", &chave)?;
+    }
+
+    if rid.is_none() && !barramento.trim().is_empty() {
+        let achados = mgr.search_fields(barramento.trim(), 30)?;
+        let estado = achados
+            .get("estado")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if estado == "preparando" {
+            return Err("Indice de busca ainda preparando. Tente novamente em instantes.".to_string());
+        }
+
+        let alvo = barramento.trim().to_uppercase();
+        let hits = achados
+            .get("hits")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        let mut escolhido: Option<serde_json::Value> = None;
+        for hit in &hits {
+            if hit.get("type").and_then(|v| v.as_str()) != Some("poste") {
+                continue;
+            }
+            let valor_hit = hit.get("valor").and_then(|v| v.as_str()).unwrap_or("");
+            if valor_hit.eq_ignore_ascii_case(&alvo) {
+                escolhido = Some(hit.clone());
+                break;
+            }
+            if escolhido.is_none() {
+                escolhido = Some(hit.clone());
+            }
+        }
+
+        if let Some(hit) = escolhido {
+            rid = hit.get("i").and_then(|v| v.as_i64());
+            chave = hit.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        }
+    }
+
+    let Some(rid) = rid else {
+        return Err("Poste nao encontrado para esse barramento/id.".to_string());
+    };
+
+    let Some(pacote) = mgr.row("poste", rid)? else {
+        return Err("Linha do poste nao encontrada.".to_string());
+    };
+    let pacote = serde_json::to_value(pacote).map_err(|e| e.to_string())?;
+
+    if chave.is_empty() {
+        chave = valor(&pacote, &headers_poste, "NU_PG_ID");
+    }
+
+    let poste = serde_json::json!({
+        "id": chave,
+        "barramento": valor(&pacote, &headers_poste, "DE_BARRAMENTO"),
+        "utmx": valor(&pacote, &headers_poste, "NU_UTMX"),
+        "utmy": valor(&pacote, &headers_poste, "NU_UTMY"),
+        "lon": valor(&pacote, &headers_poste, "NU_LONGITUDE"),
+        "lat": valor(&pacote, &headers_poste, "NU_LATITUDE"),
+        "regional": valor(&pacote, &headers_poste, "REGIONAL"),
+        "tipo_pg": valor(&pacote, &headers_poste, "TIPO_PG"),
+    });
+
+    // vizinhos: cada trecho ligado ao poste leva ao poste da outra ponta
+    let links = mgr.links_for_pole(&chave)?;
+    let vazio: Vec<serde_json::Value> = Vec::new();
+    let nets = links
+        .get("nets")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or(vazio);
+
+    let mut vistos: Vec<String> = Vec::new();
+    let mut vizinhos: Vec<serde_json::Value> = Vec::new();
+
+    for net in nets {
+        let layer = net.get("layer").and_then(|v| v.as_str()).unwrap_or("");
+        let net_rid = net.get("rid").and_then(|v| v.as_i64()).unwrap_or(-1);
+        if layer.is_empty() || net_rid < 0 {
+            continue;
+        }
+
+        let headers_trecho = camada_headers(mgr, layer);
+        let Some(trecho) = mgr.row(layer, net_rid)? else {
+            continue;
+        };
+        let trecho = serde_json::to_value(trecho).map_err(|e| e.to_string())?;
+
+        let ini = valor_prefixo(&trecho, &headers_trecho, "NU_PG_INI");
+        let fim = valor_prefixo(&trecho, &headers_trecho, "NU_PG_FIN");
+
+        let (outro, sentido) = if ini == chave {
+            (fim, "saida")
+        } else if fim == chave {
+            (ini, "entrada")
+        } else {
+            (String::new(), "")
+        };
+
+        if outro.is_empty() || vistos.iter().any(|v| v == &outro) {
+            continue;
+        }
+        vistos.push(outro.clone());
+
+        let Some(outro_rid) = mgr.find_by_id("poste", &outro)? else {
+            continue;
+        };
+        let Some(outro_pacote) = mgr.row("poste", outro_rid)? else {
+            continue;
+        };
+        let outro_pacote = serde_json::to_value(outro_pacote).map_err(|e| e.to_string())?;
+
+        vizinhos.push(serde_json::json!({
+            "id": outro,
+            "barramento": valor(&outro_pacote, &headers_poste, "DE_BARRAMENTO"),
+            "utmx": valor(&outro_pacote, &headers_poste, "NU_UTMX"),
+            "utmy": valor(&outro_pacote, &headers_poste, "NU_UTMY"),
+            "rede": layer,
+            "trecho": net_rid,
+            "sentido": sentido,
+            "condutor": valor(&trecho, &headers_trecho, "CONDUTOR_A"),
+            "comprimento": valor(&trecho, &headers_trecho, "NU_COMPRIMENTO_REAL"),
+        }));
+    }
+
+    Ok(serde_json::json!({ "poste": poste, "vizinhos": vizinhos }))
 }
 
 fn ok(valor: serde_json::Value) -> String {
