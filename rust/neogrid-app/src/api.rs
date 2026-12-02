@@ -22,7 +22,7 @@ use neogrid_query::Manager;
 
 type Db = Arc<Mutex<Option<Manager>>>;
 
-pub fn handle(url: &str, db: &Db) -> (u16, String) {
+pub fn handle(method: &str, url: &str, body: &str, db: &Db) -> (u16, String) {
     let (path, query) = match url.split_once('?') {
         Some((p, q)) => (p, q),
         None => (url, ""),
@@ -41,6 +41,28 @@ pub fn handle(url: &str, db: &Db) -> (u16, String) {
         );
     }
 
+    // Projeto do CadSuite: guardado fora da base oficial e sem exigir banco aberto.
+    match (method, path) {
+        ("GET", "/api/projeto") => return (200, ok(crate::projeto::carregar())),
+        ("POST", "/api/projeto") => {
+            let novo = match corpo(body) {
+                Ok(v) => v,
+                Err(e) => return (200, erro(e)),
+            };
+            return match crate::projeto::receber(novo) {
+                Ok(projeto) => (200, ok(projeto)),
+                Err(e) => (200, erro(e)),
+            };
+        }
+        ("POST", "/api/projeto/limpar") => {
+            return match crate::projeto::limpar() {
+                Ok(projeto) => (200, ok(projeto)),
+                Err(e) => (200, erro(e)),
+            };
+        }
+        _ => {}
+    }
+
     let guard = match db.lock() {
         Ok(g) => g,
         Err(_) => return (500, erro("lock do banco")),
@@ -52,9 +74,9 @@ pub fn handle(url: &str, db: &Db) -> (u16, String) {
     let tipo = params.get("type").map(String::as_str).unwrap_or("");
     let texto = params.get("search").map(String::as_str).unwrap_or("");
 
-    match path {
-        "/api/info" => (200, ok(mgr.info().clone())),
-        "/api/layers" => (
+    match (method, path) {
+        ("GET", "/api/info") => (200, ok(mgr.info().clone())),
+        ("GET", "/api/layers") => (
             200,
             ok(mgr
                 .info()
@@ -62,11 +84,11 @@ pub fn handle(url: &str, db: &Db) -> (u16, String) {
                 .cloned()
                 .unwrap_or(serde_json::json!([]))),
         ),
-        "/api/bounds" => match mgr.index_bounds(tipo) {
+        ("GET", "/api/bounds") => match mgr.index_bounds(tipo) {
             Ok(v) => (200, ok(v)),
             Err(e) => (200, erro(e)),
         },
-        "/api/page" => {
+        ("GET", "/api/page") => {
             let offset = numero(&params, "offset", 0);
             let limit = numero(&params, "limit", 500);
             let dir = numero(&params, "dir", 1);
@@ -76,7 +98,7 @@ pub fn handle(url: &str, db: &Db) -> (u16, String) {
                 Err(e) => (200, erro(e)),
             }
         }
-        "/api/row" => {
+        ("GET", "/api/row") => {
             let id = numero(&params, "id", -1);
             match mgr.row(tipo, id) {
                 Ok(Some(v)) => (200, ok(serde_json::to_value(v).unwrap_or(serde_json::Value::Null))),
@@ -84,14 +106,14 @@ pub fn handle(url: &str, db: &Db) -> (u16, String) {
                 Err(e) => (200, erro(e)),
             }
         }
-        "/api/links" => {
+        ("GET", "/api/links") => {
             let pole = params.get("pole").map(String::as_str).unwrap_or("");
             match mgr.links_for_pole(pole) {
                 Ok(v) => (200, ok(v)),
                 Err(e) => (200, erro(e)),
             }
         }
-        "/api/pole" => {
+        ("GET", "/api/pole") => {
             let barramento = params.get("barramento").map(String::as_str).unwrap_or("");
             let id = params.get("id").map(String::as_str).unwrap_or("");
             match poste_e_vizinhos(mgr, barramento, id) {
@@ -99,7 +121,15 @@ pub fn handle(url: &str, db: &Db) -> (u16, String) {
                 Err(e) => (200, erro(e)),
             }
         }
-        "/api/distinct" => {
+        ("GET", "/api/search") => {
+            let termo = params.get("term").map(String::as_str).unwrap_or("");
+            let limit = numero(&params, "limit", 20).clamp(1, 100);
+            match mgr.search_fields(termo, limit) {
+                Ok(v) => (200, ok(v)),
+                Err(e) => (200, erro(e)),
+            }
+        }
+        ("GET", "/api/distinct") => {
             let field = params.get("field").map(String::as_str).unwrap_or("");
             let limit = numero(&params, "limit", 200);
             match mgr.distinct(tipo, field, limit) {
@@ -107,8 +137,66 @@ pub fn handle(url: &str, db: &Db) -> (u16, String) {
                 Err(e) => (200, erro(e)),
             }
         }
-        _ => (404, erro(format!("Rota desconhecida: {path}"))),
+        ("POST", "/api/projeto/associar") => {
+            let dados = match corpo(body) {
+                Ok(v) => v,
+                Err(e) => return (200, erro(e)),
+            };
+            let numero_ponto = dados.get("numero").and_then(|v| v.as_i64()).unwrap_or(-1);
+            if numero_ponto < 0 {
+                return (200, erro("Ponto invalido."));
+            }
+            let barramento = dados
+                .get("barramento")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let id = dados.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            match poste_e_vizinhos(mgr, barramento, id) {
+                Ok(valor) => {
+                    let poste = valor
+                        .get("poste")
+                        .cloned()
+                        .unwrap_or(serde_json::Value::Null);
+                    match crate::projeto::associar(numero_ponto, &poste) {
+                        Ok(projeto) => (200, ok(projeto)),
+                        Err(e) => (200, erro(e)),
+                    }
+                }
+                Err(e) => (200, erro(e)),
+            }
+        }
+        ("POST", "/api/projeto/desassociar") => {
+            let dados = match corpo(body) {
+                Ok(v) => v,
+                Err(e) => return (200, erro(e)),
+            };
+            let numero_ponto = dados.get("numero").and_then(|v| v.as_i64()).unwrap_or(-1);
+            match crate::projeto::desassociar(numero_ponto) {
+                Ok(projeto) => (200, ok(projeto)),
+                Err(e) => (200, erro(e)),
+            }
+        }
+        ("POST", "/api/projeto/ponto") => {
+            let dados = match corpo(body) {
+                Ok(v) => v,
+                Err(e) => return (200, erro(e)),
+            };
+            let numero_ponto = dados.get("numero").and_then(|v| v.as_i64()).unwrap_or(-1);
+            match crate::projeto::editar_ponto(numero_ponto, &dados) {
+                Ok(projeto) => (200, ok(projeto)),
+                Err(e) => (200, erro(e)),
+            }
+        }
+        _ => (404, erro(format!("Rota desconhecida: {method} {path}"))),
     }
+}
+
+fn corpo(body: &str) -> Result<serde_json::Value, String> {
+    let texto = body.trim();
+    if texto.is_empty() {
+        return Err("O corpo da requisicao esta vazio.".to_string());
+    }
+    serde_json::from_str(texto).map_err(|e| format!("JSON invalido: {e}"))
 }
 
 fn camada_headers(mgr: &Manager, tipo: &str) -> Vec<String> {
@@ -234,6 +322,8 @@ fn poste_e_vizinhos(mgr: &Manager, barramento: &str, id: &str) -> Result<serde_j
         "lat": valor(&pacote, &headers_poste, "NU_LATITUDE"),
         "regional": valor(&pacote, &headers_poste, "REGIONAL"),
         "tipo_pg": valor(&pacote, &headers_poste, "TIPO_PG"),
+        "altura": valor(&pacote, &headers_poste, "NU_ALTURA"),
+        "esforco": valor(&pacote, &headers_poste, "NU_ESFORCO"),
     });
 
     // vizinhos: cada trecho ligado ao poste leva ao poste da outra ponta

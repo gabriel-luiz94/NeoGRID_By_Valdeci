@@ -8,6 +8,7 @@
 
 mod api;
 mod commands;
+mod projeto;
 mod serve;
 mod updater;
 

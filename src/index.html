@@ -159,6 +159,10 @@
           <span class="nav-icon"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg></span>
           <span class="nav-text">Consultar</span>
         </button>
+        <button class="nav-item" data-view="cadsuite" title="Projeto do CadSuite (nanoCAD): associe os pontos aos postes do NeoGrid" type="button">
+          <span class="nav-icon"><svg class="icon"><use href="#i-link"/></svg></span>
+          <span class="nav-text">CadSuite</span>
+        </button>
         <button class="nav-item" data-view="exports" title="Exportações">
           <span class="nav-icon"><svg class="icon"><use href="#i-export"/></svg></span>
           <span class="nav-text">Exportações</span>
@@ -715,6 +719,67 @@
         </section>
 
         <!-- ══ SETTINGS ═════════════════════════════════════════════ -->
+        <section class="view view-cadsuite" data-view="cadsuite" aria-label="Projeto do CadSuite">
+          <div class="view-scroll cs-wrap">
+            <div class="card cs-head">
+              <div class="cs-head-copy">
+                <span class="eyebrow">Integração nanoCAD</span>
+                <h2>Projeto do CadSuite <span class="cs-badge" id="csOrigem">sem projeto</span></h2>
+                <p id="csResumo">Envie o projeto pelo botão “Enviar para o NeoGrid” na aba Projeto Lote do CadSuite (nanoCAD).</p>
+              </div>
+              <div class="cs-head-actions">
+                <button class="btn btn-ghost btn-sm" id="csAtualizar" type="button">
+                  <svg class="icon"><use href="#i-refresh"/></svg> Atualizar
+                </button>
+                <button class="btn btn-ghost btn-sm" id="csLimpar" type="button">
+                  <svg class="icon"><use href="#i-trash"/></svg> Limpar projeto
+                </button>
+              </div>
+            </div>
+
+            <div class="cs-stats" id="csStats"></div>
+
+            <div class="cs-main">
+              <div class="card cs-map-card">
+                <div class="card-head">
+                  <div><span class="eyebrow">Desenho</span><h3>Pontos e trechos</h3></div>
+                  <span class="card-chip" id="csMapInfo">—</span>
+                </div>
+                <div class="cs-map" id="csMap"></div>
+              </div>
+              <div class="card cs-detalhe" id="csDetalhe"></div>
+            </div>
+
+            <div class="card cs-table-card">
+              <div class="card-head">
+                <div><span class="eyebrow">Pontos</span><h3>Projeto recebido</h3></div>
+                <div class="cs-filtro">
+                  <svg class="icon"><use href="#i-search"/></svg>
+                  <input id="csBusca" type="search" placeholder="Filtrar por P, barramento, operação…" autocomplete="off">
+                </div>
+              </div>
+              <div class="cs-table-wrap">
+                <table class="cs-table">
+                  <thead>
+                    <tr>
+                      <th>P</th>
+                      <th>Operação</th>
+                      <th>Tipo</th>
+                      <th>Altura</th>
+                      <th>Esf.</th>
+                      <th>Barramento</th>
+                      <th>Poste NeoGrid</th>
+                      <th>Divergência</th>
+                    </tr>
+                  </thead>
+                  <tbody id="csTableBody"></tbody>
+                </table>
+              </div>
+              <div class="cs-foot" id="csFoot">—</div>
+            </div>
+          </div>
+        </section>
+
         <section class="view view-settings" data-view="settings" aria-label="Configurações">
           <div class="view-scroll settings-wrap">
             <div class="section-heading">

@@ -122,21 +122,27 @@ pub fn spawn_server(db: Arc<Mutex<Option<Manager>>>) -> Option<u16> {
     std::thread::Builder::new()
         .name("neogrid-frontend".to_string())
         .spawn(move || {
-            for request in server.incoming_requests() {
+            for mut request in server.incoming_requests() {
                 let url = request.url().to_string();
 
                 if request.method() == &tiny_http::Method::Options {
                     let response = tiny_http::Response::empty(204)
                         .with_header(header("Access-Control-Allow-Origin", "*"))
-                        .with_header(header("Access-Control-Allow-Methods", "GET, OPTIONS"))
+                        .with_header(header("Access-Control-Allow-Methods", "GET, POST, OPTIONS"))
                         .with_header(header("Access-Control-Allow-Headers", "Content-Type"));
                     let _ = request.respond(response);
                     continue;
                 }
 
                 if url == "/api" || url.starts_with("/api/") {
-                    let (status, body) = crate::api::handle(&url, &db);
-                    let response = tiny_http::Response::from_string(body)
+                    let method = request.method().as_str().to_string();
+                    let mut body = String::new();
+                    if method == "POST" || method == "PUT" {
+                        let reader = request.as_reader();
+                        let _ = reader.read_to_string(&mut body);
+                    }
+                    let (status, body_json) = crate::api::handle(&method, &url, &body, &db);
+                    let response = tiny_http::Response::from_string(body_json)
                         .with_status_code(status)
                         .with_header(header("Content-Type", "application/json; charset=utf-8"))
                         .with_header(header("Access-Control-Allow-Origin", "*"))

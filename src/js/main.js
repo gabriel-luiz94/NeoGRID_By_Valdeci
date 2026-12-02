@@ -13,6 +13,7 @@ import { exportLayerCsv } from './data/csv-export.js';
 import { MapView } from './modules/map/map-view.js';
 import { search } from './modules/search.js';
 import { initExports } from './modules/views/exports.js';
+import { initCadSuite } from './modules/views/cadsuite.js';
 import { initKml } from './modules/kml.js';
 import { initPrint } from './modules/print.js';
 import { initProjeto } from './modules/projeto/index.js';
@@ -34,6 +35,11 @@ const VIEW_CONFIG = {
     eyebrow: 'Entregáveis',
     title: 'Exportações',
     subtitle: 'Leve a operação para o CAD, para a planilha ou para o papel.',
+  },
+  cadsuite: {
+    eyebrow: 'Integração',
+    title: 'Projeto do CadSuite',
+    subtitle: 'Associe os pontos do nanoCAD aos postes do NeoGrid e devolva os barramentos.',
   },
   kml: {
     eyebrow: 'Mapa',
@@ -476,6 +482,7 @@ async function init() {
   printApi = initPrint({ mapView, navigate: (view) => setPage(view), markup: markupApi });
   projectModule = initProjeto({ mapView, navigate: (view) => setPage(view) });
   initExports();
+  initCadSuite();
   wireCsvExport();
   initSettings();
   startUpdater();
