@@ -113,6 +113,7 @@ fn main() {
         commands::eproject::eproject_read_path,
         commands::eproject::eproject_convert_dwg,
         commands::eproject::eproject_http_post,
+        commands::eproject::eproject_calcular,
     ]);
     // Janela criada em cÃ³digo (URL explÃ­cita no servidor embutido), em vez
     // de `tauri.conf.json > app > windows`: a URL inicial seria `file://`

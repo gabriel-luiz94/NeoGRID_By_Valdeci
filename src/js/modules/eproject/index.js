@@ -53,6 +53,7 @@ function afterEditor() {
       else S.selecionado = { tipo: "trecho", idx: Number(k.slice(7)) };
     }
   } else S.selecionado = null;
+  if (S.calculo && S.calculo.resultado) S.calculo.desatualizado = true;
   atualizarSelecaoListas();
   renderTudo();
   atualizarToolbarEditor();
@@ -101,15 +102,32 @@ function atualizarToolbarEditor() {
   const bp = $("#epBtnPonte"); if (bp) bp.classList.toggle("active", !!ed.ponte.ativo);
   const pg = $("#epBtnPonte");
   if (pg) pg.title = ed.ponte.ativo ? `Ponte ativa: ${ed.ponte.caminho}` : "Ponte nanoCAD (monitorar DXF salvo)";
+  // Barra de status estilo CAD
+  const marcarSt = (id, on) => {
+    const el = $(id); if (!el) return;
+    el.classList.toggle("on", !!on);
+    el.setAttribute("aria-pressed", on ? "true" : "false");
+  };
+  marcarSt("#epStSnap", ed.snapOn);
+  marcarSt("#epStGrade", ed.gridOn);
+  marcarSt("#epStOrto", ed.orto);
+  const nomes = { select: "Selecionar", mover: "Mover", poste: "Poste", "cabo-mt": "Cabo MT", "cabo-bt": "Cabo BT",
+    dividir: "Dividir", aparar: "Aparar", estender: "Estender", anotacao: "Anotação", texto: "Texto",
+    linha: "Linha", polilinha: "Polilinha", retangulo: "Retângulo", circulo: "Círculo", arco: "Arco" };
+  const stTool = $("#epStatusTool");
+  if (stTool) stTool.textContent = nomes[ed.ferramenta] || ed.ferramenta;
 }
 
 const FONT_UI = '"Inter Variable", "Inter", "Segoe UI", system-ui, sans-serif';
+/* Altura de texto DXF = altura das maiusculas (cap height). No canvas o font-size
+   e o tamanho "em"; para Arial/Inter a cap height e ~0.72 em. */
+const FONT_EM = 4 / 3;
 /* ---------------------------------------------------------- arquivos ------ */
 async function abrirArquivo(tipo) {
   const ehFundo = tipo === "fundo";
   const ehDxf = tipo === "dxf" || ehFundo;
   try {
-    let nome = "", caminho = "", buffer = null;
+    let nome = "", caminho = "", buffer = null, infoDwg = null;
     if (window.desktop?.eprojectOpenFile) {
       const r = await window.desktop.eprojectOpenFile(ehFundo ? "dxf" : tipo);
       if (!r || r.canceled) return;
@@ -143,19 +161,23 @@ async function abrirArquivo(tipo) {
     }
     if (ehDxf && /\.dwg$/i.test(nome)) {
       if (!window.desktop?.eprojectConvertDwg) {
-        throw new Error("Importar DWG requer o app desktop com ODA File Converter (ou dwg2dxf) instalado, ou salve como DXF no nanoCAD.");
+        throw new Error("Abrir DWG requer o app desktop (conversão nativa acadrust) ou salve como DXF no nanoCAD.");
       }
       mostrarLoading("Convertendo DWG para DXF…");
+      const nomeOriginal = nome;
       const conv = await window.desktop.eprojectConvertDwg(caminho || nome);
       if (!conv || !conv.ok) throw new Error((conv && conv.error) || "Falha ao converter DWG.");
       buffer = b64ParaBuffer(conv.base64);
       nome = conv.name || nome.replace(/\.dwg$/i, ".dxf");
+      infoDwg = { nome: nomeOriginal, conversor: conv.conversor || "acadrust", caminho };
+      S.dwgInfo = infoDwg;
       toast.info("DWG convertido", nome + " · via " + baseName(conv.conversor || "conversor"));
     }
     if (ehDxf) {
       const texto = new TextDecoder("utf-8").decode(buffer);
-      S.dxf = { name: nome, path: caminho, text: texto };
-      S.xlsRes = S.xlsRes;
+      if (!infoDwg) S.dwgInfo = null;
+      S.dxfRes = null;
+      S.dxf = { name: nome, path: caminho, text: texto, dwgInfo: infoDwg };
       toast.success("DXF carregado", nome);
     } else {
       mostrarLoading("Lendo XLSX…");
@@ -186,6 +208,40 @@ function atualizarArquivosUI() {
   }
 }
 
+/* -------------------------------------------------------- novo desenho ---- */
+function novoDesenhoVazio(semConfirmar) {
+  const temConteudo = !!(S.projeto && (
+    (S.projeto.postes || []).length || (S.projeto.trechos || []).length ||
+    (S.projeto.textos || []).length || (S.projeto.desenho || []).some((e) => e && e.usuario)
+  ));
+  if (!semConfirmar && temConteudo) {
+    let ok = false;
+    try { ok = window.confirm("Criar um novo desenho vazio? O projeto atual não salvo será descartado."); } catch (e) { ok = true; }
+    if (!ok) return false;
+  }
+  S.dxf = null; S.xlsx = null; S.xlsRes = null; S.dxfRes = null; S.dwgInfo = null;
+  S.projeto = analisar({ dxf: null, xlsx: null, opcoes: S.opcoes });
+  S.projeto.origemXlsx = ""; S.projeto.origemDxf = "";
+  S._projToken = (S._projToken || 0) + 1;
+  S._bgKey = null;
+  editor.resetarEditor();
+  S.selecionado = null; S.hover = null; S.selecaoCabos = new Set(); S.filtroCaboTexto = "";
+  S.base = null; S.baseRevisao = null;
+  S.calculo.resultado = null; S.calculo.erro = null; S.calculo.selecionado = null; S.calculo.desatualizado = false;
+  const c = S.canvas;
+  if (c.w && c.h) {
+    const sc = Math.min(10, Math.max(2, Math.min(c.w, c.h) / 60));
+    S.view = { scale: sc, ox: c.w / 2, oy: c.h / 2, fitted: true };
+  } else S.view = { scale: 5, ox: 400, oy: 300, fitted: true };
+  if ($("#epBuscaCabos")) $("#epBuscaCabos").value = "";
+  atualizarArquivosUI();
+  renderTudo();
+  atualizarToolbarEditor();
+  draw();
+  toast.success("Novo desenho", "Use Poste, Cabo MT/BT, Linha, Polilinha, Retângulo, Círculo, Arco ou Texto para desenhar no próprio NeoGrid.");
+  return true;
+}
+
 /* ------------------------------------------------------------ analise ----- */
 async function analisarProjeto() {
   if (!S.dxf && !S.xlsx) {
@@ -198,9 +254,16 @@ async function analisarProjeto() {
     await new Promise((r) => setTimeout(r, 20));
     const dxfRes = S.dxf ? lerDxf(S.dxf.text, { toleranciaPoste: S.opcoes.toleranciaPoste }) : null;
     if (dxfRes) dxfRes.caminho = S.dxf.path || S.dxf.name;
+    S.dxfRes = dxfRes;
     if (S.xlsx && !S.xlsRes) S.xlsRes = await lerXlsx(S.xlsx.buffer);
     const xlsRes = S.xlsRes ? { ...S.xlsRes, caminho: (S.xlsx && (S.xlsx.path || S.xlsx.name)) || "" } : null;
+    const origemAnterior = S.projeto ? S.projeto.origemDxf : "";
+    const origemNova = dxfRes ? dxfRes.caminho : "";
+    const desenhosUsuario = (S.projeto?.desenho || []).filter((e) => e && e.usuario);
     S.projeto = analisar({ dxf: dxfRes, xlsx: xlsRes, opcoes: S.opcoes });
+    if (desenhosUsuario.length && origemAnterior && origemAnterior === origemNova) {
+      S.projeto.desenho = (S.projeto.desenho || []).concat(desenhosUsuario);
+    }
     S._projToken = (S._projToken || 0) + 1;
     S._bgKey = null;
     editor.resetarEditor();
@@ -211,6 +274,10 @@ async function analisarProjeto() {
     S.filtroCaboTexto = "";
     S.base = null;
     S.baseRevisao = null;
+    S.calculo.resultado = null;
+    S.calculo.erro = null;
+    S.calculo.selecionado = null;
+    S.calculo.desatualizado = false;
     if ($("#epBuscaCabos")) $("#epBuscaCabos").value = "";
     fitView();
     renderTudo();
@@ -320,6 +387,7 @@ function renderTudo() {
   renderProblemas();
   renderPostes();
   renderCabos();
+  renderCalculo();
   renderSelectionBar();
 }
 
@@ -503,6 +571,11 @@ function renderSelectionBar() {
     estender: "Estender: clique perto da ponta do cabo para estender até o próximo poste/cabo",
     anotacao: "Mover anotação: arraste a bolha/texto do poste no desenho (só a posição visual; não é o Realocar estrutura do CadSuite) · Esc volta a selecionar · no Selecionar, arraste a anotação diretamente",
     texto: "Texto (MTEXT): clique no desenho para criar · duplo clique em um texto existente edita (texto, altura, cor e rotação)",
+    linha: "Linha: clique no ponto inicial e no final (continua encadeando) · Esc encerra · snap/orto ativos",
+    polilinha: "Polilinha: clique nos vértices · Enter ou duplo clique conclui · Esc cancela",
+    retangulo: "Retângulo: clique em um canto e no canto oposto · Esc cancela",
+    circulo: "Círculo: clique no centro e depois na borda (raio) · Esc cancela",
+    arco: "Arco: clique no centro, no início e no fim (sentido anti-horário) · Esc cancela",
   };
   if (f && f !== "select" && dicas[f]) {
     bar.textContent = dicas[f];
@@ -519,10 +592,10 @@ function renderSelectionBar() {
       const ehBloco = ent.tipo === "INSERT" && ent.bloco;
       const temTxt = (ent.prims || []).some((p) => p.t === "text");
       const qtd = (ent.prims || []).length;
-      const titulo = ehBloco ? ("BLOCO " + ent.bloco) : (ent.tipo || "DXF");
+      const titulo = ehBloco ? ("BLOCO " + ent.bloco) : (ent.usuario ? ("DESENHO " + (ent.tipo || "")) : (ent.tipo || "DXF"));
       const detalhe = ehBloco
         ? `camada ${escapeHtml(ent.camada || "0")} — arraste para mover — Ctrl+E gira — Del exclui`
-        : `camada ${escapeHtml(ent.camada || "0")} — ${qtd} primitiva(s)${temTxt ? " — contém texto" : ""} — clique nos pontos (grips) para editar — arraste para mover — Ctrl+E gira${temTxt ? " — duplo clique edita o texto" : ""} — Del exclui`;
+        : `${ent.usuario ? "criado no editor" : "camada " + escapeHtml(ent.camada || "0")} — ${qtd} primitiva(s)${temTxt ? " — contém texto" : ""} — clique nos pontos (grips) para editar — arraste para mover — Ctrl+E gira${temTxt ? " — duplo clique edita o texto" : ""} — Del exclui`;
       bar.innerHTML = `<span class="ep-tag">${escapeHtml(titulo)}</span><strong>${detalhe}</strong>`;
       return;
     }
@@ -544,12 +617,187 @@ function renderSelectionBar() {
       : "";
     bar.innerHTML = `<span class="ep-tag">${escapeHtml(p.id)}</span><strong>${escapeHtml(p.operacao + " " + p.codigoDescricao)}</strong> · ${escapeHtml(`${p.tipo} ${p.altura} m · ${p.esforcoTxt} daN`)} ·
       anotação: ${escapeHtml(linhasAnotacaoPoste(p).join(" / "))} ·
-      rotação: <b>${Math.round((Number(p.rotacao) || 0) * 10) / 10}°</b> · estruturas: ${escapeHtml(p.resumoEstruturas() || "—")}${escapeHtml(extra)} · Ctrl+E girar · duplo clique para editar`;
+      rotação: <b>${Math.round((Number(p.rotacao) || 0) * 10) / 10}°</b> · escala da anotação: <b>${(Math.max(0.25, Math.min(4, Number(p.escalaAnotacao) || 1))).toFixed(2)}x</b> — estruturas: ${escapeHtml(p.resumoEstruturas() || "—")}${escapeHtml(extra)} · Ctrl+E girar · duplo clique para editar`;
   } else {
     const t = acharTrecho(sel.idx);
     if (!t) return;
     bar.innerHTML = `<span class="ep-tag">${escapeHtml(t.id)}</span><strong>${escapeHtml(t.descricao || t.condutor || "sem condutor")}</strong> · ${escapeHtml(t.operacao)} · ${t.metragem || "—"} m ·
-      condutor ${escapeHtml(t.condutor || "—")} · ${escapeHtml(t.mapeamento || "")}${t.textoOriginal ? " · original: " + escapeHtml(t.textoOriginal) : ""} · duplo clique para editar`;
+      condutor ${escapeHtml(t.condutor || "—")} · ${escapeHtml(t.mapeamento || "")} — escala da anotação: <b>${(Math.max(0.25, Math.min(4, Number(t.escalaAnotacao) || 1))).toFixed(2)}x</b>${t.textoOriginal ? " · original: " + escapeHtml(t.textoOriginal) : ""} · duplo clique para editar`;
+  }
+}
+
+/* ------------------------------------------------------- calculo (Rust) -- */
+function payloadCalculo() {
+  if (!S.projeto) return null;
+  return {
+    area: S.calculo.area === "rural" ? "rural" : "urbana",
+    postes: S.projeto.postes.map((p) => ({
+      id: "P" + p.numero, numero: p.numero, x: p.x, y: p.y, rotacao: p.rotacao || 0,
+      altura: p.altura, esforco: p.esforcoTxt, tipo: p.tipo,
+      operacao: p.operacao, codigoDescricao: p.codigoDescricao,
+      estruturasManter: p.estruturasManter || [], estruturasInstalar: p.estruturasInstalar || [],
+      estruturasRemover: p.estruturasRemover || [],
+    })),
+    trechos: S.projeto.trechos.map((t) => ({
+      rede: t.rede, origem: t.origem, destino: t.destino, operacao: t.operacao,
+      descricao: t.descricao || t.condutor || "", condutor: t.condutor || "",
+      metragem: t.metragem || 0,
+    })),
+  };
+}
+function salvarPreferenciasCalculo() {
+  try {
+    localStorage.setItem(LS.calculo, JSON.stringify({
+      area: S.calculo.area, mostrarVisual: !!S.calculo.mostrarVisual, mostrarAngulos: !!S.calculo.mostrarAngulos,
+    }));
+  } catch (e) { /* */ }
+}
+async function rodarCalculo() {
+  if (!S.projeto) { toast.warning("Cálculo", "Analise o projeto antes de calcular."); return; }
+  if (S.calculo.carregando) return;
+  if (!window.desktop?.eprojectCalcular) {
+    toast.warning("Cálculo", "Disponível apenas no app desktop (Tauri).");
+    return;
+  }
+  S.calculo.carregando = true;
+  S.calculo.erro = null;
+  renderCalculo();
+  try {
+    await new Promise((r) => setTimeout(r, 10));
+    const payload = payloadCalculo();
+    const r = await window.desktop.eprojectCalcular(JSON.stringify(payload));
+    if (!r || r.ok === false) throw new Error((r && r.error) || "Falha ao calcular");
+    S.calculo.resultado = r;
+    S.calculo.desatualizado = false;
+    if (S.calculo.selecionado && !(r.postes || []).some((p) => p.id === S.calculo.selecionado)) S.calculo.selecionado = null;
+    const rs = r.resumo || {};
+    toast.success("Cálculo de esforço",
+      `${rs.postes || 0} poste(s) · ${rs.amaracoes || 0} amarração(ões) · ${rs.tramos || 0} tramo(s) · ${rs.divergencias || 0} divergência(s)`);
+  } catch (e) {
+    S.calculo.erro = (e && e.message) ? e.message : String(e);
+    S.calculo.resultado = null;
+    toast.error("Cálculo de esforço", S.calculo.erro);
+  } finally {
+    S.calculo.carregando = false;
+    renderCalculo();
+    draw();
+  }
+}
+function limparCalculo() {
+  S.calculo.resultado = null;
+  S.calculo.erro = null;
+  S.calculo.selecionado = null;
+  S.calculo.desatualizado = false;
+  renderCalculo();
+  draw();
+}
+async function exportarCalculoJson() {
+  const r = S.calculo.resultado;
+  if (!r || !r.documento) { toast.info("Cálculo", "Calcule a rede antes de exportar o JSON."); return { ok: false }; }
+  try {
+    const base = nomeBaseSaida();
+    const out = await salvarTexto({
+      titulo: "Salvar cálculo de esforço (JSON)",
+      nomePadrao: baseName(base) + "_CALCULO_DE_ESFORCO.json",
+      filtros: [{ name: "JSON", extensions: ["json"] }],
+      conteudo: JSON.stringify(r.documento, null, 2),
+    });
+    if (out.salvo) {
+      toast.success("Cálculo salvo", out.caminho || "");
+      return { ok: true, caminho: out.caminho };
+    }
+    return { ok: false, cancelado: true };
+  } catch (e) {
+    toast.error("Falha ao salvar cálculo", e.message || String(e));
+    return { ok: false, erro: e.message };
+  }
+}
+function fmtCalc(v, dec) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return "—";
+  return dec ? n.toFixed(dec) : String(Math.round(n));
+}
+function renderCalculo() {
+  const badge = $("#epBadgeCalc");
+  const resumoBox = $("#epCalcResumo");
+  const lista = $("#epListCalc");
+  const r = S.calculo.resultado;
+  const btn = $("#epBtnCalcRodar");
+  if (btn) { btn.disabled = !!S.calculo.carregando; btn.innerHTML = S.calculo.carregando
+    ? '<svg class="icon icon-sm"><use href="#i-refresh"/></svg>Calculando...'
+    : '<svg class="icon icon-sm"><use href="#i-bolt"/></svg>Calcular'; }
+  if (badge) {
+    badge.textContent = r && r.resumo ? String(r.resumo.postes || 0) : "0";
+    badge.classList.toggle("alert", !!(r && r.resumo && r.resumo.divergencias > 0));
+  }
+  if (resumoBox) {
+    if (S.calculo.carregando) {
+      resumoBox.innerHTML = '<div class="ep-summary-empty">Calculando em Rust…</div>';
+    } else if (S.calculo.erro) {
+      resumoBox.innerHTML = `<div class="ep-summary-empty" style="color:#fca5a5">${escapeHtml(S.calculo.erro)}</div>`;
+    } else if (!r) {
+      resumoBox.innerHTML = '<div class="ep-summary-empty">Clique em <b>Calcular</b> para rodar o cálculo de esforço da rede.<br>Camadas temporárias: <b>CS_CALCULO_VISUAL</b> e <b>CS_POSTE_EDITANDO</b> (não plotáveis; não vão para o DXF).</div>';
+    } else {
+      const rs = r.resumo || {};
+      resumoBox.innerHTML = `
+        <div class="ep-stat-grid">
+          <div class="ep-stat ok"><div class="num">${rs.postes || 0}</div><div class="lbl">Postes</div></div>
+          <div class="ep-stat"><div class="num">${rs.amaracoes || 0}</div><div class="lbl">Amarrações</div></div>
+          <div class="ep-stat info"><div class="num">${rs.tramos || 0}</div><div class="lbl">Tramos</div></div>
+          <div class="ep-stat ${rs.divergencias ? "err" : "ok"}"><div class="num">${rs.divergencias || 0}</div><div class="lbl">Divergências</div></div>
+        </div>
+        <div class="ep-summary-line">MT <b>${rs.arestasMt || 0}</b> · calculados <b>${rs.calculados || 0}</b> ·
+          passagens <b>${rs.passagens || 0}</b> · fins <b>${rs.fins || 0}</b> · deriv. <b>${rs.derivacoes || 0}</b>
+          ${S.calculo.desatualizado ? ' · <span style="color:#fcd34d">desatualizado: recalcule</span>' : ""}</div>
+        <div class="ep-summary-line">${escapeHtml(r.mensagem || "")}${rs.avisos && rs.avisos.length ? " · " + rs.avisos.slice(0, 2).map(escapeHtml).join(" · ") : ""}</div>`;
+    }
+  }
+  if (!lista) return;
+  if (!r || !r.postes) { lista.innerHTML = ''; return; }
+  const filtro = S.calculo.filtro || "todos";
+  const itens = r.postes.filter((p) => {
+    if (filtro === "divergencias") return (p.divergencias || []).length > 0;
+    if (filtro === "amarracao") return p.papel === "Amarracao";
+    if (filtro === "passagem") return p.papel === "Passagem" || p.papel === "BT";
+    if (filtro === "pendente") return p.visual && p.visual.cor === 1;
+    return true;
+  });
+  lista.innerHTML = "";
+  if (!itens.length) {
+    const vazio = document.createElement("div");
+    vazio.className = "ep-empty-list";
+    vazio.textContent = "Nenhum poste neste filtro.";
+    lista.appendChild(vazio);
+    return;
+  }
+  for (const p of itens) {
+    const row = document.createElement("div");
+    row.className = "ep-row ep-row-calc" + (S.calculo.selecionado === p.id ? " selected" : "");
+    row.dataset.calcId = p.id;
+    const viz = p.visual || {};
+    const corCls = viz.cor === 1 ? "c1" : viz.cor === 3 ? "c3" : viz.cor === 6 ? "c6" : "c2";
+    const est = p.normaEstrutura || p.estruturaRecomendada || p.estruturaSugerida || "—";
+    const normaTxt = p.resultadoTipo === "NORMA" ? (p.normaFonte || "NORMA") + (p.normaPoste ? " · " + p.normaPoste : "")
+      : (p.resultadoTipo === "NORMA_SEM_SOLUCAO" ? "norma sem solução" : "cálculo");
+    const badgeCls = p.resultadoTipo === "NORMA" ? "ok" : (p.resultadoTipo === "NORMA_SEM_SOLUCAO" ? "warn" : "");
+    row.innerHTML = `<span class="ep-calc-status ${corCls}"></span>
+      <div class="ep-col-main">
+        <div class="ep-col-title">${escapeHtml(p.id)} · ${escapeHtml(p.papel || "")}${p.familia ? " · " + escapeHtml(p.familia) : ""}
+          <span class="ep-calc-badge ${badgeCls}">${escapeHtml(normaTxt)}</span></div>
+        <div class="ep-col-sub">${escapeHtml(est)} · R ${escapeHtml(fmtCalc(p.r))} daN · Deq ${escapeHtml(fmtCalc(p.deq))} daN${p.tramos && p.tramos.length ? " · T " + escapeHtml(p.tramos.join("/")) + " VR5 " + escapeHtml((p.vr5s || []).map((x) => fmtCalc(x)).join("/")) + "m" : ""}</div>
+      </div>
+      <div class="ep-col-side">${p.calculado ? "calculado" : escapeHtml(String(p.papel || "").toLowerCase())}${(p.divergencias || []).length ? " · " + p.divergencias.length + " div." : ""}</div>`;
+    row.addEventListener("click", () => {
+      S.calculo.selecionado = p.id;
+      const num = parseInt(String(p.id).replace(/\D+/g, ""), 10);
+      if (num && acharPoste(num)) selecionarPoste(num, true);
+      else { renderCalculo(); draw(); }
+    });
+    row.addEventListener("dblclick", () => {
+      const num = parseInt(String(p.id).replace(/\D+/g, ""), 10);
+      if (num && acharPoste(num)) modaisApi?.abrirModalPoste(num);
+    });
+    lista.appendChild(row);
   }
 }
 
@@ -587,6 +835,10 @@ function selecionarPoste(numero, focar, ev) {
   } else {
     S.editor.selecionados = new Set([key]);
     S.selecionado = { tipo: "poste", numero };
+  }
+  if (S.calculo && S.calculo.resultado) {
+    S.calculo.selecionado = "P" + numero;
+    renderCalculo();
   }
   atualizarSelecaoListas(); renderSelectionBar(); atualizarToolbarEditor();
   if (focar) focarNoItem("poste", numero);
@@ -696,11 +948,193 @@ function corPrim(pr, corHl) {
   if (!hex || hex === "#e6edf5" || hex === "#ffffff") return corAdaptativa(7);
   return hex;
 }
-function dashDeLt(lt) {
-  const u = String(lt || "").toUpperCase();
-  if (u.includes("DASHDOT") || u.includes("CENTER")) return [10, 4, 2, 4];
-  if (u.includes("DASH") || u.includes("HIDDEN") || u.includes("DOT")) return [8, 5];
-  return [];
+const LT_FALLBACK = {
+  CERCA: { pattern: [1.20, -0.13, 0, -0.13], complex: true, marker: "X", markerScale: 0.25 },
+  DASHED: { pattern: [12.7, -6.35], complex: false },
+  DASHED2: { pattern: [6.35, -3.175], complex: false },
+  HIDDEN: { pattern: [6.35, -3.175], complex: false },
+  DASHDOT: { pattern: [12.7, -6.35, 0, -6.35], complex: false },
+  CENTER: { pattern: [31.75, -6.35, 6.35, -6.35], complex: false },
+  BORDER2: { pattern: [6.35, -3.175, 6.35, -3.175, 0, -3.175], complex: false },
+  ACAD_ISO02W100: { pattern: [12, -3], complex: false },
+  ACAD_ISO10W100: { pattern: [12, -3, 0.5, -3], complex: false },
+  "E-RURAL": { pattern: [5, -2.5], complex: false },
+  "ABNT_02W018": { pattern: [2.16, -0.54], complex: false },
+};
+function ltDefinicao(lt) {
+  const n = String(lt || "").trim().toUpperCase();
+  if (!n || n === "CONTINUOUS" || n === "BYLAYER" || n === "BYBLOCK") return null;
+  const fromProj = S.projeto && S.projeto.ltDefs && S.projeto.ltDefs[n];
+  return fromProj || LT_FALLBACK[n] || null;
+}
+function padraoLinetypePx(pr) {
+  const def = ltDefinicao(pr && pr.lt);
+  if (!def || !def.pattern || !def.pattern.length) return null;
+  const fator = (Number(pr.ltS) || 1) * S.view.scale;
+  let toks = [];
+  for (const v of def.pattern) {
+    if (Math.abs(v) < 1e-9) { if (def.complex) toks.push({ k: "mark", len: 0 }); continue; }
+    const len = Math.abs(v) * fator;
+    if (len <= 0) continue;
+    toks.push({ k: v > 0 ? "on" : "off", len });
+  }
+  if (!toks.length) return null;
+  let total = toks.reduce((acc, t) => acc + t.len, 0);
+  if (total < 2.2) {
+    // muito afastado: mantem a leitura do tracejado sem os marcadores
+    return { toks: [{ k: "on", len: 4 }, { k: "off", len: 3 }], marker: null, markerPx: 0 };
+  }
+  return {
+    toks,
+    marker: def.complex ? (def.marker || "X") : null,
+    markerPx: (def.markerScale || 0.25) * (Number(pr.ltS) || 1) * S.view.scale,
+  };
+}
+function desenharPolilinhaComPadrao(ctx, pts, closed, pat, cor, lw) {
+  if (!pts || pts.length < 2) return;
+  const poly = closed && pts.length > 2 ? pts.concat([pts[0]]) : pts;
+  const cum = [0];
+  for (let i = 1; i < poly.length; i++) cum.push(cum[i - 1] + Math.hypot(poly[i][0] - poly[i - 1][0], poly[i][1] - poly[i - 1][1]));
+  const total = cum[cum.length - 1];
+  if (!(total > 0.5)) return;
+  ctx.save();
+  ctx.strokeStyle = cor;
+  ctx.lineWidth = lw;
+  ctx.lineCap = "butt";
+  ctx.lineJoin = "round";
+  const sub = (d0, d1) => {
+    if (d1 <= d0) return;
+    let i = 0;
+    while (i < poly.length - 2 && cum[i + 1] <= d0) i++;
+    while (i < poly.length - 1 && cum[i] < d1) {
+      const s0 = cum[i], s1 = cum[i + 1];
+      const from = Math.max(d0, s0), to = Math.min(d1, s1);
+      if (to > from && s1 > s0) {
+        const t0 = (from - s0) / (s1 - s0), t1 = (to - s0) / (s1 - s0);
+        const a = [poly[i][0] + (poly[i + 1][0] - poly[i][0]) * t0, poly[i][1] + (poly[i + 1][1] - poly[i][1]) * t0];
+        const b = [poly[i][0] + (poly[i + 1][0] - poly[i][0]) * t1, poly[i][1] + (poly[i + 1][1] - poly[i][1]) * t1];
+        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+      }
+      i++;
+    }
+  };
+  const pointAt = (d) => {
+    let i = 0;
+    while (i < poly.length - 2 && cum[i + 1] <= d) i++;
+    const s0 = cum[i], s1 = cum[i + 1] || s0;
+    const t = s1 > s0 ? (d - s0) / (s1 - s0) : 0;
+    return [poly[i][0] + (poly[i + 1][0] - poly[i][0]) * t, poly[i][1] + (poly[i + 1][1] - poly[i][1]) * t];
+  };
+  const marca = (p) => {
+    if (!pat.marker || pat.markerPx < 0.45) return;
+    const r = Math.max(1.6, pat.markerPx / 2);
+    ctx.beginPath();
+    ctx.moveTo(p[0] - r, p[1] - r); ctx.lineTo(p[0] + r, p[1] + r);
+    ctx.moveTo(p[0] + r, p[1] - r); ctx.lineTo(p[0] - r, p[1] + r);
+    ctx.stroke();
+  };
+  let d = 0, ti = 0, guard = 0;
+  const n = pat.toks.length;
+  while (d < total - 0.01 && guard++ < 60000) {
+    const tok = pat.toks[ti];
+    if (tok.k === "mark") { marca(pointAt(Math.min(d, total))); ti = (ti + 1) % n; continue; }
+    if (tok.len <= 0) { ti = (ti + 1) % n; continue; }
+    if (tok.k === "on") sub(d, Math.min(total, d + tok.len));
+    d += tok.len;
+    ti = (ti + 1) % n;
+  }
+  ctx.restore();
+}
+function tracejarPrim(ctx, spPts, closed, pr, cor, lw) {
+  const pat = padraoLinetypePx(pr);
+  if (!pat) {
+    ctx.beginPath();
+    ctx.moveTo(spPts[0][0], spPts[0][1]);
+    for (let i = 1; i < spPts.length; i++) ctx.lineTo(spPts[i][0], spPts[i][1]);
+    if (closed) ctx.closePath();
+    ctx.strokeStyle = cor;
+    ctx.lineWidth = lw;
+    ctx.stroke();
+    return;
+  }
+  desenharPolilinhaComPadrao(ctx, spPts, closed, pat, cor, lw);
+}
+function pontoEmPoligonos(px, py, loops) {
+  let dentro = false;
+  for (const loop of loops || []) {
+    for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) {
+      const xi = loop[i][0], yi = loop[i][1], xj = loop[j][0], yj = loop[j][1];
+      if (((yi > py) !== (yj > py)) && (px < ((xj - xi) * (py - yi)) / ((yj - yi) || 1e-12) + xi)) dentro = !dentro;
+    }
+  }
+  return dentro;
+}
+function desenharHatchPrim(ctx, pr, cor, lw) {
+  const loops = pr.loops || [];
+  if (!loops.length) return;
+  ctx.save();
+  ctx.beginPath();
+  for (const loop of loops) {
+    if (!loop.length) continue;
+    const p0 = w2s(loop[0][0], loop[0][1]);
+    ctx.moveTo(p0[0], p0[1]);
+    for (let i = 1; i < loop.length; i++) {
+      const p = w2s(loop[i][0], loop[i][1]);
+      ctx.lineTo(p[0], p[1]);
+    }
+    ctx.closePath();
+  }
+  if (pr.solid) {
+    ctx.fillStyle = cor;
+    ctx.globalAlpha = 0.92;
+    ctx.fill("evenodd");
+    ctx.restore();
+    return;
+  }
+  if (!pr.lines || !pr.lines.length) { ctx.restore(); return; }
+  ctx.clip("evenodd");
+  let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
+  for (const loop of loops) for (const q of loop) {
+    if (q[0] < minx) minx = q[0]; if (q[0] > maxx) maxx = q[0];
+    if (q[1] < miny) miny = q[1]; if (q[1] > maxy) maxy = q[1];
+  }
+  const diag = Math.hypot(maxx - minx, maxy - miny) + 2;
+  ctx.strokeStyle = cor;
+  ctx.lineWidth = Math.max(0.55, Math.min(1.1, (lw || 1.1) * 0.8));
+  ctx.globalAlpha = 0.88;
+  ctx.lineCap = "butt";
+  const corners = [[minx, miny], [maxx, miny], [maxx, maxy], [minx, maxy]];
+  for (const pl of pr.lines) {
+    const ang = ((Number(pl.angle) || 0) * Math.PI) / 180;
+    const dx = Math.cos(ang), dy = Math.sin(ang);
+    const nx = -dy, ny = dx;
+    const ox = Number(pl.offset && pl.offset[0]) || 0;
+    const oy = Number(pl.offset && pl.offset[1]) || 0;
+    const on = nx * ox + ny * oy;
+    const bx = Number(pl.base && pl.base[0]) || 0;
+    const by = Number(pl.base && pl.base[1]) || 0;
+    const baseN = nx * bx + ny * by;
+    let ks = [0];
+    if (Math.abs(on) > 1e-9) {
+      let minN = Infinity, maxN = -Infinity;
+      for (const c of corners) { const v = nx * c[0] + ny * c[1]; if (v < minN) minN = v; if (v > maxN) maxN = v; }
+      let k0 = (minN - baseN) / on, k1 = (maxN - baseN) / on;
+      if (k0 > k1) { const tmp = k0; k0 = k1; k1 = tmp; }
+      const start = Math.floor(k0) - 1, end = Math.ceil(k1) + 1;
+      if (end - start > 1500) continue;
+      ks = [];
+      for (let k = start; k <= end; k++) ks.push(k);
+    }
+    ctx.beginPath();
+    for (const k of ks) {
+      const px = bx + k * ox, py = by + k * oy;
+      const a = w2s(px - dx * diag, py - dy * diag);
+      const b = w2s(px + dx * diag, py + dy * diag);
+      ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 function geometriaBlocoPoste(p) {
@@ -905,18 +1339,19 @@ function caminhoArredondado(ctx, x, y, w, h, r) {
 }
 
 function desenharTextoMundo(ctx, txt, x, y, h, cor, opts = {}) {
-  const altPx = Math.abs(h) * S.view.scale;
-  if (altPx < 3.5 || altPx > 500) return;
+  const capPx = Math.abs(h) * S.view.scale;
+  if (capPx < 3.0 || capPx > 380) return;
   const linhas = String(txt == null ? "" : txt).split(/\r?\n/);
   if (!linhas.length || (linhas.length === 1 && !linhas[0])) return;
   const [sx, sy] = w2s(x, y);
-  const lh = altPx * 1.35;
+  const fontPx = capPx * FONT_EM;
+  const lh = capPx * 1.35;
   const n = linhas.length;
   ctx.save();
   ctx.translate(sx, sy);
   const rot = ((opts.rot || 0) * Math.PI) / 180;
   if (rot) ctx.rotate(-rot);
-  ctx.font = (opts.bold ? "700 " : "600 ") + altPx.toFixed(1) + "px " + FONT_UI;
+  ctx.font = (opts.bold ? "700 " : "600 ") + fontPx.toFixed(1) + "px " + FONT_UI;
   ctx.textAlign = opts.halign || "left";
   const va = String(opts.valign || "alphabetic").toLowerCase();
   ctx.textBaseline = va === "baseline" || va === "alphabetic" ? "alphabetic" : va;
@@ -970,12 +1405,13 @@ function donoDoVinculo(v) {
 function alvoDoDono(d) {
   return d.tipo === "poste" ? { tipo: "poste", numero: d.obj.numero } : { tipo: "trecho", idx: d.idx };
 }
-function bboxTextoScreen(pr, offX, offY) {
+function bboxTextoScreen(pr, offX, offY, escala, centro) {
   const ox = Number(offX) || 0, oy = Number(offY) || 0;
+  const scl = Number(escala) > 0 ? Number(escala) : 1;
   const linhas = String(pr.txt || "").split(/\r?\n/);
   const maxLen = Math.max(1, ...linhas.map((l) => l.length));
-  const w = Math.max(0.5, maxLen * (pr.h || 0.5) * 0.62);
-  const hTxt = Math.max(0.3, pr.h || 0.5);
+  const w = Math.max(0.5, maxLen * (pr.h || 0.5) * 0.65 * scl);
+  const hTxt = Math.max(0.3, (pr.h || 0.5) * scl);
   const hTotal = (linhas.length - 1) * hTxt * 1.35 + hTxt;
   const ha = String(pr.halign || "left").toLowerCase();
   const va = String(pr.valign || "baseline").toLowerCase();
@@ -990,8 +1426,13 @@ function bboxTextoScreen(pr, offX, offY) {
   const rot = ((pr.rot || 0) * Math.PI) / 180;
   const cos = Math.cos(rot), sin = Math.sin(rot);
   let sx1 = Infinity, sy1 = Infinity, sx2 = -Infinity, sy2 = -Infinity;
-  for (const [lx, ly] of [[x0, y0], [x1w, y0], [x1w, y1w], [x0, y1w]]) {
-    const wx = pr.p[0] + ox + lx * cos - ly * sin, wy = pr.p[1] + oy + lx * sin + ly * cos;
+  for (const [lx, ly] of [[x0, y0], [x0, y1w], [x1w, y1w], [x1w, y0]]) {
+    let wx = pr.p[0] + lx * cos - ly * sin, wy = pr.p[1] + lx * sin + ly * cos;
+    if (scl !== 1 && centro) {
+      wx = centro[0] + (wx - centro[0]) * scl;
+      wy = centro[1] + (wy - centro[1]) * scl;
+    }
+    wx += ox; wy += oy;
     const sp = w2s(wx, wy);
     if (sp[0] < sx1) sx1 = sp[0]; if (sp[0] > sx2) sx2 = sp[0];
     if (sp[1] < sy1) sy1 = sp[1]; if (sp[1] > sy2) sy2 = sp[1];
@@ -1028,6 +1469,16 @@ function rotacionarEntidade(ent, pivot, graus) {
     if (pr.t === "poly") pr.pts = (pr.pts || []).map(([x, y]) => rotacionarPonto(x, y, pivot, graus));
     else if (pr.t === "circle") pr.c = rotacionarPonto(pr.c[0], pr.c[1], pivot, graus);
     else if (pr.t === "point") pr.p = rotacionarPonto(pr.p[0], pr.p[1], pivot, graus);
+    else if (pr.t === "hatch") {
+      pr.loops = (pr.loops || []).map((loop) => loop.map((q) => rotacionarPonto(q[0], q[1], pivot, graus)));
+      const ar = (graus * Math.PI) / 180, ca = Math.cos(ar), sa = Math.sin(ar);
+      for (const pl of pr.lines || []) {
+        pl.base = rotacionarPonto(pl.base[0], pl.base[1], pivot, graus);
+        pl.angle = (Number(pl.angle) || 0) + graus;
+        const ox = Number(pl.offset[0]) || 0, oy = Number(pl.offset[1]) || 0;
+        pl.offset = [ox * ca - oy * sa, ox * sa + oy * ca];
+      }
+    }
     else if (pr.t === "text") {
       pr.p = rotacionarPonto(pr.p[0], pr.p[1], pivot, graus);
       let r = ((Number(pr.rot) || 0) + graus) % 360;
@@ -1039,6 +1490,17 @@ function rotacionarEntidade(ent, pivot, graus) {
   return ent;
 }
 const BBOX_ENT = new WeakMap();
+function centroAnotacaoDono(dono) {
+  if (!dono || !dono.obj) return null;
+  const o = dono.obj;
+  if (Array.isArray(o.anotacaoBBox) && o.anotacaoBBox.length === 4) {
+    return [(o.anotacaoBBox[0] + o.anotacaoBBox[2]) / 2, (o.anotacaoBBox[1] + o.anotacaoBBox[3]) / 2];
+  }
+  if (Array.isArray(o.anotacaoPos) && o.anotacaoPos.length === 2) return [Number(o.anotacaoPos[0]) || 0, Number(o.anotacaoPos[1]) || 0];
+  if (dono.tipo === "poste") return [Number(o.x) || 0, Number(o.y) || 0];
+  const pts = pontosTrecho(o);
+  return pts ? [(pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2] : null;
+}
 function bboxEntidadeMundo(ent) {
   if (!ent) return null;
   let b = BBOX_ENT.get(ent);
@@ -1049,6 +1511,7 @@ function bboxEntidadeMundo(ent) {
     if (pr.t === "poly") for (const q of pr.pts || []) add(q[0], q[1]);
     else if (pr.t === "circle") { add(pr.c[0] - pr.r, pr.c[1] - pr.r); add(pr.c[0] + pr.r, pr.c[1] + pr.r); }
     else if (pr.t === "point") add(pr.p[0], pr.p[1]);
+    else if (pr.t === "hatch") for (const loop of pr.loops || []) for (const q of loop) add(q[0], q[1]);
     else if (pr.t === "text") {
       const w = Math.max(0.5, String(pr.txt || "").length * (pr.h || 0.5) * 0.62);
       add(pr.p[0], pr.p[1]); add(pr.p[0] + w, pr.p[1] + (pr.h || 0.5));
@@ -1101,20 +1564,36 @@ function desenharEntidadesDxf(ctx, entidades, editavel, modo = "all") {
       (dono.tipo === "poste" && estaSelecionadoPoste(dono.obj.numero)) ||
       (dono.tipo === "trecho" && estaSelecionadoTrecho(dono.idx))
     ));
-    const usaOff = !!(vinc && dono && dono.obj.anotacaoOriginal !== false && Array.isArray(dono.obj.anotacaoOffset));
-    const offX = usaOff ? (Number(dono.obj.anotacaoOffset[0]) || 0) : 0;
-    const offY = usaOff ? (Number(dono.obj.anotacaoOffset[1]) || 0) : 0;
+    const usaAnot = !!(vinc && dono && dono.obj.anotacaoOriginal !== false);
+    const offX = usaAnot && Array.isArray(dono.obj.anotacaoOffset) ? (Number(dono.obj.anotacaoOffset[0]) || 0) : 0;
+    const offY = usaAnot && Array.isArray(dono.obj.anotacaoOffset) ? (Number(dono.obj.anotacaoOffset[1]) || 0) : 0;
+    const escalaAnot = usaAnot ? Math.max(0.25, Math.min(4, Number(dono.obj.escalaAnotacao) || 1)) : 1;
+    const centroAnot = usaAnot && escalaAnot !== 1 ? centroAnotacaoDono(dono) : null;
+    const temTransformAnot = !!(usaAnot && (offX !== 0 || offY !== 0 || escalaAnot !== 1));
     const papelAnot = String(ent.papel || "").toUpperCase();
     const elemAnot = String(ent.elemento || "").toUpperCase();
-    const ehGuiaAnot = !!(vinc && dono && usaOff && (papelAnot === "GUIA" || papelAnot === "LINHA" || papelAnot === "GUIA_ANOT" || elemAnot === "GUIA_ANOT"));
+    const ehGuiaAnot = !!(temTransformAnot && (papelAnot === "GUIA" || papelAnot === "LINHA" || papelAnot === "GUIA_ANOT" || elemAnot === "GUIA_ANOT"));
     const ehBlocoEnt = ent.tipo === "INSERT";
-    const destacarPrims = selEnt && !ehBlocoEnt;
+    const ehHatchEnt = (ent.prims || []).some((pr0) => pr0.t === "hatch");
+    const destacarPrims = selEnt && !ehBlocoEnt && !ehHatchEnt;
     let totalPtsEnt = 0;
     if (selEnt) for (const pr0 of ent.prims || []) if (pr0.t === "poly") totalPtsEnt += (pr0.pts || []).length;
     let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
     const expand = (x, y) => {
       if (x < minx) minx = x; if (x > maxx) maxx = x;
       if (y < miny) miny = y; if (y > maxy) maxy = y;
+    };
+    const transformarPontoAnot = (x, y, ehGuia) => {
+      if (ehGuia && ehGuiaAnot) {
+        const anc = pontoAncoradoGuia(x, y, dono);
+        if (anc) return anc;
+      }
+      let px = x, py = y;
+      if (centroAnot && escalaAnot !== 1) {
+        px = centroAnot[0] + (px - centroAnot[0]) * escalaAnot;
+        py = centroAnot[1] + (py - centroAnot[1]) * escalaAnot;
+      }
+      return [px + offX, py + offY];
     };
     for (let pi = 0; pi < (ent.prims || []).length; pi++) {
       const pr = ent.prims[pi];
@@ -1123,45 +1602,60 @@ function desenharEntidadesDxf(ctx, entidades, editavel, modo = "all") {
       if (pr.t === "poly") {
         const pts = pr.pts || [];
         if (pts.length < 2) continue;
-        ctx.beginPath();
-        let px1 = null, py1 = null, sx0 = 0, sy0 = 0, sxl = 0, syl = 0;
+        const spPts = [];
         for (let k = 0; k < pts.length; k++) {
-          let oxp = offX, oyp = offY;
-          if (ehGuiaAnot) {
-            const anc = pontoAncoradoGuia(pts[k][0], pts[k][1], dono);
-            if (anc) { oxp = anc[0] - pts[k][0]; oyp = anc[1] - pts[k][1]; }
-            else { oxp = offX; oyp = offY; }
-          }
-          const sp = w2s(pts[k][0] + oxp, pts[k][1] + oyp);
+          const trp = transformarPontoAnot(pts[k][0], pts[k][1], true);
+          const sp = w2s(trp[0], trp[1]);
           expand(sp[0], sp[1]);
-          if (k === 0) { ctx.moveTo(sp[0], sp[1]); sx0 = sp[0]; sy0 = sp[1]; }
-          else {
-            ctx.lineTo(sp[0], sp[1]);
-            if (vinc) S.picks.anotDxf.push({ dono: alvoDoDono(dono), tipo: "seg", x1: px1, y1: py1, x2: sp[0], y2: sp[1] });
-          }
-          px1 = sp[0]; py1 = sp[1]; sxl = sp[0]; syl = sp[1];
+          spPts.push(sp);
         }
-        if (pr.closed) {
-          ctx.closePath();
-          if (vinc) S.picks.anotDxf.push({ dono: alvoDoDono(dono), tipo: "seg", x1: sxl, y1: syl, x2: sx0, y2: sy0 });
+        if (vinc) {
+          for (let k = 1; k < spPts.length; k++) S.picks.anotDxf.push({ dono: alvoDoDono(dono), tipo: "seg", x1: spPts[k - 1][0], y1: spPts[k - 1][1], x2: spPts[k][0], y2: spPts[k][1] });
+          if (pr.closed && spPts.length > 2) S.picks.anotDxf.push({ dono: alvoDoDono(dono), tipo: "seg", x1: spPts[spPts.length - 1][0], y1: spPts[spPts.length - 1][1], x2: spPts[0][0], y2: spPts[0][1] });
         }
         if (pr.fill) {
+          ctx.beginPath();
+          ctx.moveTo(spPts[0][0], spPts[0][1]);
+          for (let k = 1; k < spPts.length; k++) ctx.lineTo(spPts[k][0], spPts[k][1]);
+          if (pr.closed) ctx.closePath();
           ctx.fillStyle = cor;
           ctx.globalAlpha = 0.9;
           ctx.fill();
           ctx.globalAlpha = 1;
         } else {
-          ctx.strokeStyle = cor;
-          ctx.lineWidth = lw;
-          ctx.setLineDash(dashDeLt(pr.lt));
-          if (destacarPrims || donoSel) { ctx.save(); ctx.shadowColor = "#ffe066"; ctx.shadowBlur = destacarPrims ? 12 : 8; }
-          ctx.stroke();
-          if (destacarPrims || donoSel) ctx.restore();
-          ctx.setLineDash([]);
+          if (destacarPrims || donoSel) {
+            ctx.save();
+            ctx.shadowColor = "#ffe066";
+            ctx.shadowBlur = destacarPrims ? 12 : 8;
+            tracejarPrim(ctx, spPts, pr.closed, pr, cor, lw);
+            ctx.restore();
+          } else {
+            tracejarPrim(ctx, spPts, pr.closed, pr, cor, lw);
+          }
         }
+      } else if (pr.t === "hatch") {
+        let prH = pr;
+        if (temTransformAnot) {
+          prH = Object.assign({}, pr, {
+            loops: (pr.loops || []).map((loop) => loop.map((q) => transformarPontoAnot(q[0], q[1], false))),
+            lines: (pr.lines || []).map((pl) => {
+              const nb = transformarPontoAnot(pl.base[0], pl.base[1], false);
+              const off = pl.offset || [0, 0];
+              return Object.assign({}, pl, { base: nb, offset: [off[0] * escalaAnot, off[1] * escalaAnot] });
+            }),
+          });
+        }
+        const loops = prH.loops || [];
+        for (const loop of loops) for (const q of loop) {
+          const sp = w2s(q[0], q[1]);
+          expand(sp[0], sp[1]);
+        }
+        desenharHatchPrim(ctx, prH, cor, lw);
       } else if (pr.t === "circle") {
-        const [cx, cy] = w2s(pr.c[0] + offX, pr.c[1] + offY);
-        const rp = Math.max(0.3, pr.r * S.view.scale);
+        const trc = transformarPontoAnot(pr.c[0], pr.c[1], false);
+        const [cx, cy] = w2s(trc[0], trc[1]);
+        const rad = pr.r * (vinc && dono ? escalaAnot : 1);
+        const rp = Math.max(0.3, rad * S.view.scale);
         ctx.beginPath();
         ctx.arc(cx, cy, rp, 0, Math.PI * 2);
         expand(cx - rp, cy - rp); expand(cx + rp, cy + rp);
@@ -1169,22 +1663,26 @@ function desenharEntidadesDxf(ctx, entidades, editavel, modo = "all") {
         if (pr.fill) { ctx.fillStyle = cor; ctx.fill(); }
         ctx.strokeStyle = cor;
         ctx.lineWidth = lw;
-        ctx.setLineDash(dashDeLt(pr.lt));
+        const patC = padraoLinetypePx(pr);
+        ctx.setLineDash(patC ? patC.toks.filter((t) => t.k !== "mark").map((t) => t.len) : []);
         if (destacarPrims || donoSel) { ctx.save(); ctx.shadowColor = "#ffe066"; ctx.shadowBlur = destacarPrims ? 12 : 8; }
         ctx.stroke();
         if (destacarPrims || donoSel) ctx.restore();
         ctx.setLineDash([]);
       } else if (pr.t === "point") {
-        const [cx, cy] = w2s(pr.p[0] + offX, pr.p[1] + offY);
+        const trp = transformarPontoAnot(pr.p[0], pr.p[1], false);
+        const [cx, cy] = w2s(trp[0], trp[1]);
         expand(cx, cy);
         if (vinc) S.picks.anotDxf.push({ dono: alvoDoDono(dono), tipo: "rect", x1: cx - 7, y1: cy - 7, x2: cx + 7, y2: cy + 7 });
         ctx.fillStyle = cor;
         ctx.fillRect(cx - 1, cy - 1, 2, 2);
       } else if (pr.t === "text") {
-        const box = bboxTextoScreen(pr, offX, offY);
+        const trt = transformarPontoAnot(pr.p[0], pr.p[1], false);
+        const hAn = pr.h * (vinc && dono ? escalaAnot : 1);
+        const box = bboxTextoScreen({ txt: pr.txt, h: hAn, rot: pr.rot || 0, halign: pr.halign, valign: pr.valign, p: [trt[0], trt[1]] });
         expand(box.x1, box.y1); expand(box.x2, box.y2);
         if (vinc) S.picks.anotDxf.push({ dono: alvoDoDono(dono), tipo: "rect", x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y2 });
-        desenharTextoMundo(ctx, pr.txt, pr.p[0] + offX, pr.p[1] + offY, pr.h, cor, {
+        desenharTextoMundo(ctx, pr.txt, trt[0], trt[1], hAn, cor, {
           rot: pr.rot, halign: pr.halign, valign: pr.valign,
         });
       }
@@ -1192,7 +1690,7 @@ function desenharEntidadesDxf(ctx, entidades, editavel, modo = "all") {
     if (editavel && !vinc && Number.isFinite(minx)) {
       S.picks.entidades.push({ escopo: "desenho", entIdx: ei, x1: minx - 5, y1: miny - 5, x2: maxx + 5, y2: maxy + 5 });
     }
-    if (selEnt && ehBlocoEnt && Number.isFinite(minx)) {
+    if (selEnt && (ehBlocoEnt || ehHatchEnt) && Number.isFinite(minx)) {
       ctx.save();
       ctx.strokeStyle = "#ffe066";
       ctx.lineWidth = 1.5;
@@ -1201,7 +1699,7 @@ function desenharEntidadesDxf(ctx, entidades, editavel, modo = "all") {
       ctx.restore();
     }
     if (selEnt) {
-      const gripUnico = ehBlocoEnt || totalPtsEnt > 80;
+      const gripUnico = ehBlocoEnt || ehHatchEnt || totalPtsEnt > 80;
       if (gripUnico) {
         const gp = (ehBlocoEnt && Array.isArray(ent.insercao))
           ? [ent.insercao[0], ent.insercao[1]]
@@ -1281,10 +1779,11 @@ function desenharDesenhoDxf(ctx) {
 function desenharAnotacaoPostePadrao(ctx, p, bloco, sel, hov) {
   if (p.anotacaoOriginal) return;
   const bb = (bloco && bloco.bbox) || [-2, -1.75, 2, 1.75];
+  const escalaAnot = Number(p.escalaAnotacao) > 0 ? Math.max(0.25, Math.min(4, Number(p.escalaAnotacao))) : 1;
   const an = anotacaoPoste(p, {
     x: p.x, y: p.y, rotacao: p.rotacao || 0,
     semiLargura: (bb[2] - bb[0]) / 2, semiAltura: (bb[3] - bb[1]) / 2,
-    pos: p.anotacaoPos || null,
+    pos: p.anotacaoPos || null, escala: escalaAnot,
   });
   const box = bboxAnotacao(an);
   if (box && S.picks && S.picks.anotacoes) {
@@ -1297,13 +1796,13 @@ function desenharAnotacaoPostePadrao(ctx, p, bloco, sel, hov) {
     });
   }
   const arrastandoEsta = !!(S.editor.arrastandoAnot && S.editor.arrastandoAnot.numero === p.numero);
-  const fontPx = ANOT.alturaTexto * S.view.scale;
-  if (!sel && !hov && !arrastandoEsta && fontPx < 4.2) return;
+  const capPx = ANOT.alturaTexto * escalaAnot * S.view.scale;
+  if (!sel && !hov && !arrastandoEsta && capPx < 3.2) return;
   const cl = fundoClaro();
   const cor7 = corAciAdaptativa(7, cl);
   const cor5 = corAciAdaptativa(5, cl);
   const cor1 = corAciAdaptativa(1, cl);
-  const altPx = Math.min(60, Math.max(fontPx, (sel || hov || arrastandoEsta) ? 8 : 0));
+  const altPx = Math.min(180, Math.max(capPx * FONT_EM, (sel || hov || arrastandoEsta) ? 8 : 0));
   if (an.bolha) {
     const bl = an.bolha;
     const [sl, st] = w2s(bl.esquerda, bl.topo);
@@ -1350,14 +1849,15 @@ function desenharAnotacaoPostePadrao(ctx, p, bloco, sel, hov) {
 }
 
 function desenharAnotacaoCabo(ctx, t, ini, fim, sel, hov, info, idxTrecho) {
-  const an = anotacaoCabo(t, Object.assign({ ini, fim }, info || {}, { pos: t.anotacaoPos || null }));
+  const escalaAnot = Number(t.escalaAnotacao) > 0 ? Math.max(0.25, Math.min(4, Number(t.escalaAnotacao))) : 1;
+  const an = anotacaoCabo(t, Object.assign({ ini, fim }, info || {}, { pos: t.anotacaoPos || null, escala: escalaAnot }));
   if (!an) return;
   const idx = idxTrecho != null ? idxTrecho : S.projeto.trechos.indexOf(t);
   if (S.picks && S.picks.anotCabo) {
     for (const el of an.elementos || []) {
       const sp = w2s(el.x, el.y);
-      const hpx = Math.max(8, (el.h || ANOT_CABO.alturaTexto) * S.view.scale);
-      const wpx = Math.max(8, String(el.texto || "").length * (el.h || ANOT_CABO.alturaTexto) * 0.62 * S.view.scale);
+      const hpx = Math.max(8, (el.h || ANOT_CABO.alturaTexto) * FONT_EM * S.view.scale);
+      const wpx = Math.max(8, (el.largura || String(el.texto || "").length * (el.h || ANOT_CABO.alturaTexto) * 0.62) * S.view.scale);
       S.picks.anotCabo.push({ idx, x1: sp[0] - wpx / 2 - 4, y1: sp[1] - hpx / 2 - 4, x2: sp[0] + wpx / 2 + 4, y2: sp[1] + hpx / 2 + 4 });
     }
     if (an.bolha) {
@@ -1365,9 +1865,9 @@ function desenharAnotacaoCabo(ctx, t, ini, fim, sel, hov, info, idxTrecho) {
       S.picks.anotCabo.push({ idx, x1: Math.min(p1[0], p2[0]) - 4, y1: Math.min(p1[1], p2[1]) - 4, x2: Math.max(p1[0], p2[0]) + 4, y2: Math.max(p1[1], p2[1]) + 4 });
     }
   }
-  const fontPx = ANOT_CABO.alturaTexto * S.view.scale;
-  if (!sel && !hov && fontPx < 4.2) return;
-  const altPx = Math.min(60, Math.max(fontPx, sel || hov ? 8 : 0));
+  const capPx = (an.alturaTexto || ANOT_CABO.alturaTexto) * S.view.scale;
+  if (!sel && !hov && capPx < 3.2) return;
+  const altPx = Math.min(180, Math.max(capPx * FONT_EM, sel || hov ? 8 : 0));
   const cl = fundoClaro();
   const cor7 = corAciAdaptativa(7, cl);
   const cor1 = corAciAdaptativa(1, cl);
@@ -1521,6 +2021,336 @@ function desenharFundo(bctx, cl) {
   desenharArruamento(bctx);
 }
 
+/* ------------------------------------------- visualizacao do calculo ------ */
+function calcCorAci(aci, cl) {
+  if (aci === 8) return cl ? "#64748b" : "#94a3b8";
+  if (aci === 7) return corAciAdaptativa(7, cl);
+  return corAciAdaptativa(aci, cl);
+}
+function calcNum(v, dec) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return "—";
+  const s = dec ? n.toFixed(dec) : String(Math.round(n));
+  return s.replace(".", ",");
+}
+function desenharCalculoOverlay(ctx, cl) {
+  const calc = S.calculo;
+  const r = calc && calc.resultado;
+  if (!r || !Array.isArray(r.postes) || !r.postes.length || !S.projeto) return;
+  const porId = new Map();
+  for (const p of S.projeto.postes) porId.set("P" + p.numero, p);
+  const posDe = (id) => {
+    const p = porId.get(String(id || "").toUpperCase());
+    if (p) return [p.x, p.y];
+    const pc = r.postes.find((x) => String(x.id).toUpperCase() === String(id || "").toUpperCase());
+    if (pc) return [pc.x, pc.y];
+    return null;
+  };
+  const resolveId = (id) => {
+    const s = String(id || "").toUpperCase();
+    if (porId.has(s)) return s;
+    const m = s.match(/^P(\d+)$/);
+    if (m && s === "P" + m[1]) return s;
+    return s;
+  };
+  let somaVaos = 0, qtdVaos = 0;
+  for (const pc of r.postes) {
+    for (const d of pc.dirs || []) {
+      const temMt = (d.cabos || []).some((c) => c.nivel !== "bt" && c.nivel !== "ilum");
+      const v = Number(d.vaoOriginal) > 0 ? Number(d.vaoOriginal) : (Number(d.vao) || 0);
+      if (temMt && v > 0) { somaVaos += v; qtdVaos++; }
+    }
+  }
+  const mediaVao = qtdVaos > 0 ? somaVaos / qtdVaos : 0;
+  const escala = Math.max(0.25, mediaVao > 0 ? mediaVao / 40 : 1);
+  const coresTramo = [5, 3, 6, 4, 30, 40, 210, 140, 8];
+  const tramoIdx = new Map();
+  (r.tramos || []).forEach((t, i) => tramoIdx.set(t.id, i));
+  const tramoPorId = new Map((r.tramos || []).map((t) => [t.id, t]));
+
+  if (calc.mostrarVisual !== false) {
+    // Linhas dos vaos (CS_CALCULO_VISUAL)
+    const vistos = new Set();
+    const rotulados = new Set();
+    ctx.save();
+    for (const pc of r.postes) {
+      const a = posDe(pc.id);
+      if (!a) continue;
+      for (const d of pc.dirs || []) {
+        const viz = d.vizinho ? resolveId(d.vizinho) : "";
+        if (!viz) continue;
+        const temMt = (d.cabos || []).some((c) => c.nivel !== "bt" && c.nivel !== "ilum");
+        if (!temMt) continue;
+        const b = posDe(viz);
+        if (!b) continue;
+        const key = [String(pc.id).toUpperCase(), viz].sort().join("|");
+        if (vistos.has(key)) continue;
+        vistos.add(key);
+        let corAci = 8;
+        let rotulo = "sem tramo";
+        if (d.tramo) {
+          const idx = tramoIdx.has(d.tramo) ? tramoIdx.get(d.tramo) : 0;
+          corAci = coresTramo[idx % coresTramo.length];
+          const tr = tramoPorId.get(d.tramo);
+          rotulo = d.tramo + " " + calcNum(tr ? tr.vr5 : 0) + "m";
+          if (!rotulados.has(d.tramo)) {
+            rotulados.add(d.tramo);
+            const cab = (d.cabos || []).find((c) => c.nivel !== "bt" && c.nivel !== "ilum");
+            if (cab && (cab.caboNome || cab.cabo)) rotulo += " | " + String(cab.caboNome || cab.cabo).replace(/^mt:/i, "");
+          }
+        }
+        const cor = calcCorAci(corAci, cl);
+        const sa = w2s(a[0], a[1]), sb = w2s(b[0], b[1]);
+        ctx.strokeStyle = cor;
+        ctx.lineWidth = Math.max(1.3, Math.min(4.5, Math.min(0.04 * escala, 0.08) * S.view.scale + 0.8));
+        ctx.lineCap = "round";
+        ctx.beginPath(); ctx.moveTo(sa[0], sa[1]); ctx.lineTo(sb[0], sb[1]); ctx.stroke();
+        const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2 + Math.min(0.4 * escala, 0.8);
+        desenharTextoMundo(ctx, rotulo, mx, my, Math.min(0.7 * escala, 1.5), cor, { halign: "center", valign: "bottom" });
+      }
+    }
+    // Circulos/textos dos postes (CS_CALCULO_VISUAL)
+    const raio = Math.min(0.7 * escala, 2.0);
+    const altPoste = Math.min(0.9 * escala, 2.0);
+    const altDet = Math.min(0.7 * escala, 1.5);
+    const gapAc = Math.min(0.4 * escala, 0.8);
+    const gapAb = Math.min(0.2 * escala, 0.5);
+    for (const pc of r.postes) {
+      const p = posDe(pc.id);
+      if (!p) continue;
+      const viz = pc.visual || {};
+      const corAci = Number(viz.cor) || 2;
+      const cor = calcCorAci(corAci, cl);
+      const arc = w2s(p[0], p[1]);
+      const rp = Math.max(3.5, raio * S.view.scale);
+      ctx.strokeStyle = cor;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.arc(arc[0], arc[1], rp, 0, Math.PI * 2); ctx.stroke();
+      if (calc.selecionado && String(calc.selecionado).toUpperCase() === String(pc.id).toUpperCase()) {
+        ctx.strokeStyle = calcCorAci(7, cl);
+        ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.arc(arc[0], arc[1], rp * 1.7, 0, Math.PI * 2); ctx.stroke();
+      }
+      if (viz.texto) desenharTextoMundo(ctx, viz.texto, p[0], p[1] + raio + gapAc, altPoste, cor, { halign: "center", valign: "bottom" });
+      if (viz.detalhe) desenharTextoMundo(ctx, viz.detalhe, p[0], p[1] - raio - gapAb, altDet, calcCorAci(Number(viz.corDetalhe) || corAci, cl), { halign: "center", valign: "top" });
+    }
+    ctx.restore();
+  }
+
+  // Marca do poste selecionado / angulos (CS_POSTE_EDITANDO)
+  if (calc.mostrarAngulos !== false) {
+    let selId = calc.selecionado ? String(calc.selecionado).toUpperCase() : "";
+    if (!selId && S.selecionado && S.selecionado.tipo === "poste") selId = "P" + S.selecionado.numero;
+    if (!selId) return;
+    const pc = r.postes.find((x) => String(x.id).toUpperCase() === selId);
+    if (!pc) return;
+    const centro = posDe(selId);
+    if (!centro) return;
+    const pp = porId.get(selId);
+    let raioPoste = 2.0;
+    if (pp) {
+      const bl = geometriaBlocoPoste(pp);
+      const bb = bl && bl.bbox;
+      if (bb) raioPoste = Math.max(1.2, Math.min(4.0, Math.max(bb[2] - bb[0], bb[3] - bb[1]) / 2));
+    }
+    const cMag = corAciAdaptativa(6, cl);
+    const sc = w2s(centro[0], centro[1]);
+    ctx.save();
+    ctx.strokeStyle = cMag;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.arc(sc[0], sc[1], Math.max(5, raioPoste * S.view.scale), 0, Math.PI * 2); ctx.stroke();
+    const hEdit = Math.max(1.2, Math.min(raioPoste * 0.35, 2.2));
+    desenharTextoMundo(ctx, "EDITANDO " + selId, centro[0], centro[1] + raioPoste * 1.15, hEdit, cMag, { halign: "center", valign: "bottom" });
+    const hDir = Math.max(1.0, Math.min(raioPoste * 0.22, 1.4));
+    const dirsAtivas = (pc.dirs || []).filter((d) => d.vizinho && (d.cabos || []).length > 0);
+    for (let i = 0; i < dirsAtivas.length; i++) {
+      const d = dirsAtivas[i];
+      const vizId = resolveId(d.vizinho);
+      const b = posDe(vizId);
+      if (!b) continue;
+      const dist = Math.hypot(b[0] - centro[0], b[1] - centro[1]);
+      if (dist < 1e-6) continue;
+      const rad = (Number(d.ang) || 0) * Math.PI / 180;
+      const dx = Math.cos(rad), dy = Math.sin(rad);
+      const corAci = d.tramo ? 3 : 8;
+      const cor = calcCorAci(corAci, cl);
+      const a = w2s(centro[0] + dx * raioPoste, centro[1] + dy * raioPoste);
+      const sb = w2s(b[0], b[1]);
+      ctx.strokeStyle = cor;
+      ctx.lineWidth = d.tramo ? 1.7 : 1.1;
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(sb[0], sb[1]); ctx.stroke();
+      const distLab = dist * 0.62;
+      const desloc = hDir * 0.75;
+      const lx = centro[0] + dx * distLab - dy * desloc;
+      const ly = centro[1] + dy * distLab + dx * desloc;
+      const rot = "F" + (i + 1) + " -> " + vizId + " -> " + calcNum(d.ang, 1) + "° -> " + calcNum(Number(d.vaoOriginal) > 0 ? d.vaoOriginal : d.vao) + " m";
+      desenharTextoMundo(ctx, rot, lx, ly, hDir, cor, { halign: "left", valign: "middle" });
+    }
+    if (dirsAtivas.length >= 2) {
+      const a1 = ((Number(dirsAtivas[0].ang) || 0) % 360 + 360) % 360;
+      const a2 = ((Number(dirsAtivas[1].ang) || 0) % 360 + 360) % 360;
+      let start = a1, end = a2;
+      let diff = end - start;
+      while (diff < 0) diff += 360;
+      let interno = diff;
+      if (diff > 180) { start = a2; end = a1; interno = 360 - diff; }
+      if (interno > 0.5) {
+        const rArc = Math.max(raioPoste * 2.2, 6.0);
+        const cAmarelo = corAciAdaptativa(2, cl);
+        ctx.strokeStyle = cAmarelo;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        const passos = 28;
+        for (let k = 0; k <= passos; k++) {
+          const ang = (start + interno * (k / passos)) * Math.PI / 180;
+          const pt = w2s(centro[0] + Math.cos(ang) * rArc, centro[1] + Math.sin(ang) * rArc);
+          if (k === 0) ctx.moveTo(pt[0], pt[1]); else ctx.lineTo(pt[0], pt[1]);
+        }
+        ctx.stroke();
+        const mid = (start + interno / 2) * Math.PI / 180;
+        const lx = centro[0] + Math.cos(mid) * (rArc + hDir * 1.1);
+        const ly = centro[1] + Math.sin(mid) * (rArc + hDir * 1.1);
+        const texto = "ângulo " + calcNum(interno, 1) + "° · deflexão " + calcNum(180 - interno, 1) + "°";
+        desenharTextoMundo(ctx, texto, lx, ly, hDir, cAmarelo, { halign: "center", valign: "middle" });
+      }
+    }
+    ctx.restore();
+  }
+}
+
+const FERRAMENTAS_DESENHO = new Set(["linha", "polilinha", "retangulo", "circulo", "arco"]);
+function ehFerramentaDesenho(f) { return FERRAMENTAS_DESENHO.has(f); }
+
+function pontoSnapDesenho(mundo) {
+  const sp = editor.snapMundo(mundo);
+  let p = [sp.x, sp.y];
+  const pd = S.editor.pendenteDesenho;
+  if (pd && pd.pontos && pd.pontos.length && (pd.tipo === "linha" || pd.tipo === "polilinha")) {
+    const base = pd.pontos[pd.pontos.length - 1];
+    if (S.editor.orto) {
+      const dx = p[0] - base[0], dy = p[1] - base[1];
+      if (Math.abs(dx) >= Math.abs(dy)) p = [p[0], base[1]];
+      else p = [base[0], p[1]];
+    }
+  }
+  return p;
+}
+
+function finalizarPolilinhaDesenho() {
+  const ed = S.editor;
+  const pd = ed.pendenteDesenho;
+  if (!pd || pd.tipo !== "polilinha") return false;
+  const pts = (pd.pontos || []).slice();
+  ed.pendenteDesenho = null;
+  if (pts.length < 2) { draw(); return false; }
+  editor.executar("Desenhar polilinha", () => editor.adicionarEntidadeDesenho(
+    editor.criarEntidadePolilinha(pts, false, ed.corDesenho || 7)
+  ), editorCtx);
+  draw();
+  return true;
+}
+
+function desenharPreviaDesenho(ctx, cl) {
+  const ed = S.editor;
+  const f = ed.ferramenta;
+  const mouse = ed.mouseMundo;
+  const scr = ed.mouseScreen;
+  if (!mouse || !scr) return;
+  const ativa = ehFerramentaDesenho(f) || f === "poste" || f === "cabo-mt" || f === "cabo-bt";
+  if (!ativa) return;
+  const [mx, my] = scr;
+  ctx.save();
+  ctx.strokeStyle = cl ? "rgba(15,23,42,.22)" : "rgba(148,197,255,.25)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, Math.round(my) + 0.5); ctx.lineTo(S.canvas.w, Math.round(my) + 0.5);
+  ctx.moveTo(Math.round(mx) + 0.5, 0); ctx.lineTo(Math.round(mx) + 0.5, S.canvas.h);
+  ctx.stroke();
+  ctx.restore();
+
+  const pd = ed.pendenteDesenho;
+  if (!pd || pd.tipo !== f) return;
+  const pts = pd.pontos || [];
+  if (!pts.length) return;
+  const pt = pontoSnapDesenho(mouse);
+  const sp = (p) => w2s(p[0], p[1]);
+  let info = "";
+  ctx.save();
+  ctx.strokeStyle = "#38bdf8";
+  ctx.lineWidth = 1.6;
+  ctx.setLineDash([6, 4]);
+  ctx.beginPath();
+  if (f === "linha" || f === "polilinha") {
+    const base = f === "polilinha" ? pts[pts.length - 1] : pts[0];
+    if (f === "polilinha") {
+      const seq = pts.concat([pt]);
+      for (let i = 0; i < seq.length; i++) { const q = sp(seq[i]); if (i === 0) ctx.moveTo(q[0], q[1]); else ctx.lineTo(q[0], q[1]); }
+    } else {
+      const q = sp(base), q2 = sp(pt); ctx.moveTo(q[0], q[1]); ctx.lineTo(q2[0], q2[1]);
+    }
+    const d = Math.hypot(pt[0] - base[0], pt[1] - base[1]);
+    const ang = ((Math.atan2(pt[1] - base[1], pt[0] - base[0]) * 180 / Math.PI) + 360) % 360;
+    info = `${d.toFixed(2)} m  ${ang.toFixed(1)}°`;
+  } else if (f === "retangulo") {
+    const a = pts[0];
+    const corners = [[a[0], a[1]], [pt[0], a[1]], [pt[0], pt[1]], [a[0], pt[1]]];
+    for (let i = 0; i < corners.length; i++) { const q = sp(corners[i]); if (i === 0) ctx.moveTo(q[0], q[1]); else ctx.lineTo(q[0], q[1]); }
+    ctx.closePath();
+    info = `${Math.abs(pt[0] - a[0]).toFixed(2)} x ${Math.abs(pt[1] - a[1]).toFixed(2)} m`;
+  } else if (f === "circulo") {
+    const c = sp(pts[0]);
+    const raio = Math.hypot(pt[0] - pts[0][0], pt[1] - pts[0][1]);
+    ctx.arc(c[0], c[1], Math.max(0.5, raio * S.view.scale), 0, Math.PI * 2);
+    info = `R ${raio.toFixed(2)} m`;
+  } else if (f === "arco") {
+    const centro = pts[0];
+    const cp = sp(centro);
+    if (pts.length === 1) {
+      const q = sp(pt);
+      ctx.moveTo(cp[0], cp[1]); ctx.lineTo(q[0], q[1]);
+      info = `R ${Math.hypot(pt[0] - centro[0], pt[1] - centro[1]).toFixed(2)} m`;
+    } else {
+      const raio = pd.raio || Math.hypot(pts[1][0] - centro[0], pts[1][1] - centro[1]);
+      const a1 = Math.atan2(pt[1] - centro[1], pt[0] - centro[0]) * 180 / Math.PI;
+      const arcPts = editor.pontosArco(centro, raio, pd.a0 || 0, a1);
+      for (let i = 0; i < arcPts.length; i++) { const q = sp(arcPts[i]); if (i === 0) ctx.moveTo(q[0], q[1]); else ctx.lineTo(q[0], q[1]); }
+      const a0r = (pd.a0 || 0) * Math.PI / 180;
+      const p0 = sp([centro[0] + Math.cos(a0r) * raio, centro[1] + Math.sin(a0r) * raio]);
+      const p1 = sp([centro[0] + Math.cos(a1 * Math.PI / 180) * raio, centro[1] + Math.sin(a1 * Math.PI / 180) * raio]);
+      ctx.moveTo(cp[0], cp[1]); ctx.lineTo(p0[0], p0[1]);
+      ctx.moveTo(cp[0], cp[1]); ctx.lineTo(p1[0], p1[1]);
+      let sweep = (((a1 % 360) + 360) % 360 - (((pd.a0 || 0) % 360) + 360) % 360 + 360) % 360;
+      if (sweep < 0.001) sweep = 360;
+      info = `R ${raio.toFixed(2)} m  ${sweep.toFixed(1)}°`;
+    }
+  }
+  ctx.stroke();
+  if (f === "retangulo" || f === "circulo") { ctx.fillStyle = "rgba(56,189,248,.10)"; ctx.fill(); }
+  ctx.setLineDash([]);
+  if (info) {
+    ctx.font = '600 11px "Consolas", monospace';
+    const tw = ctx.measureText(info).width + 12;
+    const bx = Math.min(S.canvas.w - tw - 4, mx + 16);
+    const by = Math.max(4, my - 30);
+    ctx.fillStyle = "rgba(8,13,20,.88)";
+    ctx.strokeStyle = "rgba(56,189,248,.6)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(bx, by, tw, 20, 5); else ctx.rect(bx, by, tw, 20);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = "#cfe8ff";
+    ctx.fillText(info, bx + 6, by + 14);
+  }
+  ctx.restore();
+}
+
+function atualizarStatusCoord(mundo) {
+  const el = $("#epCoord");
+  if (!el) return;
+  if (!mundo) { el.textContent = "X —  Y —"; return; }
+  el.textContent = `X ${Number(mundo[0] || 0).toFixed(2)}   Y ${Number(mundo[1] || 0).toFixed(2)}`;
+}
+
 function desenharOverlay(ctx, cl) {
   if (!S.projeto) return;
   S.picks.postes = [];
@@ -1605,7 +2435,11 @@ function desenharOverlay(ctx, cl) {
     }
   }
 
+  desenharCalculoOverlay(ctx, cl);
+
   desenharGrips(ctx);
+
+  desenharPreviaDesenho(ctx, cl);
 
   const mq = S.editor.marquee;
   if (mq) {
@@ -1646,6 +2480,8 @@ function draw() {
   ctx.clearRect(0, 0, c.w, c.h);
   ctx.drawImage(S.bgCanvas, 0, 0, c.w, c.h);
   desenharOverlay(ctx, cl);
+  const zl = $("#epZoom");
+  if (zl) zl.textContent = `1 m = ${Number(S.view.scale || 0).toFixed(2)} px`;
 }
 
 /* ------------------------------------------------------------- interacao -- */
@@ -1717,7 +2553,16 @@ function pickGripAt(sx, sy) {
   }
   return melhor;
 }
-function primAcertaPonto(pr, sx, sy, tol) {
+function pontoEmPoligonoTela(sx, sy, poly) {
+  let dentro = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0], yi = poly[i][1], xj = poly[j][0], yj = poly[j][1];
+    if (((yi > sy) !== (yj > sy)) &&
+      (sx < ((xj - xi) * (sy - yi)) / ((yj - yi) || 1e-9) + xi)) dentro = !dentro;
+  }
+  return dentro;
+}
+export function primAcertaPonto(pr, sx, sy, tol, interior) {
   if (pr.t === "poly") {
     const pts = pr.pts || [];
     for (let i = 0; i + 1 < pts.length; i++) {
@@ -1728,22 +2573,26 @@ function primAcertaPonto(pr, sx, sy, tol) {
       const a = w2s(pts[pts.length - 1][0], pts[pts.length - 1][1]), b = w2s(pts[0][0], pts[0][1]);
       if (distPontoSegmento(sx, sy, a[0], a[1], b[0], b[1]) <= tol) return true;
     }
-    if (pr.fill) {
-      let dentro = false;
+    if ((pr.fill || interior) && pr.closed && pts.length > 2) {
       const scr = pts.map((q) => w2s(q[0], q[1]));
-      for (let i = 0, j = scr.length - 1; i < scr.length; j = i++) {
-        if (((scr[i][1] > sy) !== (scr[j][1] > sy)) &&
-          (sx < ((scr[j][0] - scr[i][0]) * (sy - scr[i][1])) / (scr[j][1] - scr[i][1] || 1e-9) + scr[i][0])) dentro = !dentro;
-      }
-      if (dentro) return true;
+      if (pontoEmPoligonoTela(sx, sy, scr)) return true;
     }
     return false;
+  }
+  if (pr.t === "hatch") {
+    let dentro = false;
+    for (const loop of pr.loops || []) {
+      if (loop.length < 3) continue;
+      const scr = loop.map((q) => w2s(q[0], q[1]));
+      if (pontoEmPoligonoTela(sx, sy, scr)) dentro = !dentro;
+    }
+    return dentro;
   }
   if (pr.t === "circle") {
     const c = w2s(pr.c[0], pr.c[1]);
     const r = pr.r * S.view.scale;
     const d = Math.hypot(sx - c[0], sy - c[1]);
-    if (pr.fill && d <= r) return true;
+    if ((pr.fill || interior) && d <= r + tol) return true;
     return Math.abs(d - r) <= tol;
   }
   if (pr.t === "point") {
@@ -1756,7 +2605,7 @@ function primAcertaPonto(pr, sx, sy, tol) {
   }
   return false;
 }
-function pickEntidadeDxfAt(sx, sy) {
+export function pickEntidadeDxfAt(sx, sy) {
   if (!S.projeto || S.editor.mostrarDesenho === false) return null;
   const lista = (S.picks && S.picks.entidades) || [];
   const arr = S.projeto.desenho || [];
@@ -1768,9 +2617,10 @@ function pickEntidadeDxfAt(sx, sy) {
       if (!ent || ent.vinculoProjeto) continue;
       const temTexto = (ent.prims || []).some((pr) => pr.t === "text");
       if ((pass === 0) !== temTexto) continue;
+      const interior = ent.tipo === "INSERT";
       for (const pr of ent.prims || []) {
         if (pass === 0 && pr.t !== "text") continue;
-        if (primAcertaPonto(pr, sx, sy, 6)) return { tipo: "dxf", escopo: "desenho", entIdx: r.entIdx };
+        if (primAcertaPonto(pr, sx, sy, 6, interior)) return { tipo: "dxf", escopo: "desenho", entIdx: r.entIdx };
       }
     }
   }
@@ -1782,6 +2632,10 @@ function transladarEntidade(ent, dx, dy) {
     if (pr.t === "poly") for (const q of pr.pts || []) { q[0] += dx; q[1] += dy; }
     else if (pr.t === "circle") { pr.c[0] += dx; pr.c[1] += dy; }
     else if (pr.t === "point" || pr.t === "text") { pr.p[0] += dx; pr.p[1] += dy; }
+    else if (pr.t === "hatch") {
+      for (const loop of pr.loops || []) for (const q of loop) { q[0] += dx; q[1] += dy; }
+      for (const pl of pr.lines || []) { pl.base[0] += dx; pl.base[1] += dy; }
+    }
   }
   if (Array.isArray(ent.insercao)) { ent.insercao[0] += dx; ent.insercao[1] += dy; }
   return ent;
@@ -1864,7 +2718,7 @@ function agendarDraw() {
 
 function cursorFerramenta() {
   const f = S.editor.ferramenta;
-  if (f === "poste" || f === "cabo-mt" || f === "cabo-bt" || f === "dividir" || f === "aparar" || f === "estender") return "crosshair";
+  if (f === "poste" || f === "cabo-mt" || f === "cabo-bt" || f === "dividir" || f === "aparar" || f === "estender" || FERRAMENTAS_DESENHO.has(f)) return "crosshair";
   if (f === "texto") return "text";
   if (f === "mover" || f === "anotacao") return "move";
   return "grab";
@@ -1927,7 +2781,7 @@ function iniciarArrastoAnotacaoPoste(pp, mundo) {
     const an = anotacaoPoste(pp, {
       x: pp.x, y: pp.y, rotacao: pp.rotacao || 0,
       semiLargura: (bb[2] - bb[0]) / 2, semiAltura: (bb[3] - bb[1]) / 2,
-      pos: pp.anotacaoPos || null,
+      pos: pp.anotacaoPos || null, escala: pp.escalaAnotacao || 1,
     });
     centro = an.centro || pp.anotacaoPos || [pp.x, pp.y];
   }
@@ -1954,7 +2808,7 @@ function iniciarArrastoAnotacaoCabo(idx, mundo) {
     if (!ancora) {
       const pts = pontosTrecho(t);
       const info = contextoAnotacoesCabos(S.projeto.trechos).get(t) || { indice: 0, totalMt: 0, totalBt: 0, mostrarMetragem: true };
-      const an = pts ? anotacaoCabo(t, { ini: pts[0], fim: pts[1], indice: info.indice, totalMt: info.totalMt, totalBt: info.totalBt, mostrarMetragem: info.mostrarMetragem }) : null;
+      const an = pts ? anotacaoCabo(t, { ini: pts[0], fim: pts[1], indice: info.indice, totalMt: info.totalMt, totalBt: info.totalBt, mostrarMetragem: info.mostrarMetragem, escala: t.escalaAnotacao || 1 }) : null;
       if (an && an.ancora) ancora = [an.ancora[0], an.ancora[1]];
       else if (pts) ancora = [(pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2];
     }
@@ -1963,7 +2817,7 @@ function iniciarArrastoAnotacaoCabo(idx, mundo) {
   } else if (!ancora) {
     const pts = pontosTrecho(t);
     const info = contextoAnotacoesCabos(S.projeto.trechos).get(t) || { indice: 0, totalMt: 0, totalBt: 0, mostrarMetragem: true };
-    const an = pts ? anotacaoCabo(t, { ini: pts[0], fim: pts[1], indice: info.indice, totalMt: info.totalMt, totalBt: info.totalBt, mostrarMetragem: info.mostrarMetragem }) : null;
+    const an = pts ? anotacaoCabo(t, { ini: pts[0], fim: pts[1], indice: info.indice, totalMt: info.totalMt, totalBt: info.totalBt, mostrarMetragem: info.mostrarMetragem, escala: t.escalaAnotacao || 1 }) : null;
     if (an && an.ancora) ancora = [an.ancora[0], an.ancora[1]];
     else if (pts) ancora = [(pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2];
   }
@@ -2016,6 +2870,79 @@ function ligarCanvas() {
       const sp = editor.snapMundo(mundo);
       modaisApi?.abrirModalTexto(null, [sp.x, sp.y]);
       return;
+    }
+    if (ehFerramentaDesenho(f)) {
+      const pt = pontoSnapDesenho(mundo);
+      const pd = ed.pendenteDesenho;
+      const cor = ed.corDesenho || 7;
+      if (!pd || pd.tipo !== f) {
+        ed.pendenteDesenho = { tipo: f, pontos: [pt] };
+        ed.dxfSel = null; ed.textoSelecionado = null;
+        renderSelectionBar(); draw();
+        return;
+      }
+      const pts = pd.pontos || [];
+      if (f === "linha") {
+        const a = pts[0];
+        if (Math.hypot(pt[0] - a[0], pt[1] - a[1]) < 1e-6) { ed.pendenteDesenho = null; draw(); return; }
+        ed.pendenteDesenho = { tipo: "linha", pontos: [pt] };
+        editor.executar("Desenhar linha", () => editor.adicionarEntidadeDesenho(
+          editor.criarEntidadeLinha(a, pt, cor)
+        ), editorCtx);
+        draw();
+        return;
+      }
+      if (f === "polilinha") {
+        const ult = pts[pts.length - 1];
+        if (Math.hypot(pt[0] - ult[0], pt[1] - ult[1]) <= 1e-6) { finalizarPolilinhaDesenho(); return; }
+        pts.push(pt);
+        draw();
+        return;
+      }
+      if (f === "retangulo") {
+        const a = pts[0];
+        if (Math.abs(pt[0] - a[0]) < 0.01 || Math.abs(pt[1] - a[1]) < 0.01) {
+          toast.info("Retângulo", "Defina largura e altura diferentes de zero.");
+          return;
+        }
+        ed.pendenteDesenho = null;
+        editor.executar("Desenhar retângulo", () => editor.adicionarEntidadeDesenho(
+          editor.criarEntidadeRetangulo(a, pt, cor)
+        ), editorCtx);
+        draw();
+        return;
+      }
+      if (f === "circulo") {
+        const centro = pts[0];
+        const raio = Math.hypot(pt[0] - centro[0], pt[1] - centro[1]);
+        if (raio < 0.01) { toast.info("Círculo", "Afastar o cursor para definir o raio."); return; }
+        ed.pendenteDesenho = null;
+        editor.executar("Desenhar círculo", () => editor.adicionarEntidadeDesenho(
+          editor.criarEntidadeCirculo(centro, raio, cor)
+        ), editorCtx);
+        draw();
+        return;
+      }
+      if (f === "arco") {
+        const centro = pts[0];
+        if (pts.length === 1) {
+          const raio = Math.hypot(pt[0] - centro[0], pt[1] - centro[1]);
+          if (raio < 0.01) { toast.info("Arco", "Afastar o cursor para definir o raio."); return; }
+          pd.raio = raio;
+          pd.a0 = Math.atan2(pt[1] - centro[1], pt[0] - centro[0]) * 180 / Math.PI;
+          pd.pontos.push(pt);
+          draw();
+          return;
+        }
+        const raio = pd.raio || Math.hypot(pts[1][0] - centro[0], pts[1][1] - centro[1]);
+        const a1 = Math.atan2(pt[1] - centro[1], pt[0] - centro[0]) * 180 / Math.PI;
+        ed.pendenteDesenho = null;
+        editor.executar("Desenhar arco", () => editor.adicionarEntidadeDesenho(
+          editor.criarEntidadeArco(centro, raio, pd.a0 || 0, a1, cor)
+        ), editorCtx);
+        draw();
+        return;
+      }
     }
     if ((f === "select" || f === "mover") && !ev.ctrlKey && !ev.metaKey) {
       const txtHit = pickTextoAt(mx, my);
@@ -2166,6 +3093,7 @@ function ligarCanvas() {
     const mundo = s2w(mx, my);
     S.editor.mouseMundo = [mundo[0], mundo[1]];
     S.editor.mouseScreen = [mx, my];
+    atualizarStatusCoord(mundo);
     if (S.editor.arrastandoView) {
       const d = S.editor.arrastandoView;
       const dx = mx - d.mx, dy = my - d.my;
@@ -2284,6 +3212,12 @@ function ligarCanvas() {
       return;
     }
     if (!S.projeto) return;
+    const fAtual = S.editor.ferramenta;
+    if (ehFerramentaDesenho(fAtual)) { agendarDraw(); return; }
+    if (fAtual !== "select" && fAtual !== "mover") {
+      if (fAtual === "poste" || fAtual === "cabo-mt" || fAtual === "cabo-bt") agendarDraw();
+      return;
+    }
     const h = pick(mx, my);
     const mudou = (h && (!S.hover || h.tipo !== S.hover.tipo || h.numero !== S.hover.numero || h.idx !== S.hover.idx)) || (!h && S.hover);
     // hover em texto livre
@@ -2425,6 +3359,8 @@ function ligarCanvas() {
   });
 
   cv.addEventListener("mouseleave", () => {
+    S.editor.mouseScreen = null;
+    atualizarStatusCoord(null);
     if (S.editor.arrastandoView) S.editor.arrastandoView = null;
     if (S.editor.arrastando) {
       S.editor.arrastando = null;
@@ -2478,6 +3414,11 @@ function ligarCanvas() {
     if (S.rot.ativo || !S.projeto) return;
     const [mx, my] = posMouse(ev);
     if (S.editor.ferramenta === "texto") return;
+    if (ehFerramentaDesenho(S.editor.ferramenta)) {
+      if (S.editor.ferramenta === "polilinha" && S.editor.pendenteDesenho) finalizarPolilinhaDesenho();
+      else if (S.editor.ferramenta === "linha") { S.editor.pendenteDesenho = null; draw(); }
+      return;
+    }
     const txtHit = pickTextoAt(mx, my);
     if (txtHit) { S.editor.textoSelecionado = txtHit.idx; draw(); modaisApi?.abrirModalTexto(txtHit.idx); return; }
     const item = pick(mx, my);
@@ -2641,7 +3582,10 @@ function mudarFerramenta(f) {
   if (ed.arrastando) { ed.arrastando = null; editor.cancelarTransacao(editorCtx); }
   ed.ferramenta = f;
   ed.pendenteCabo = null;
+  ed.pendenteDesenho = null;
   ed.marquee = null;
+  if (ehFerramentaDesenho(f)) { ed.dxfSel = null; ed.textoSelecionado = null; }
+  S.hover = null;
   const cv = $("#epCanvas");
   if (cv) cv.style.cursor = cursorFerramenta();
   atualizarToolbarEditor();
@@ -2674,12 +3618,38 @@ function excluirSelecao() {
   toast.success("Itens excluídos", `${qtd} item(ns) removido(s).`);
 }
 function copiarSelecaoUI() {
+  if (S.projeto && S.editor.dxfSel && !S.editor.selecionados.size) {
+    const ent = (S.projeto.desenho || [])[S.editor.dxfSel.entIdx];
+    if (ent && ent.usuario) {
+      S.editor.clipboardDesenho = clonarEntidade(ent);
+      S.editor.clipboard = null;
+      toast.success("Copiado", `${ent.tipo} do desenho na área de transferência.`);
+      return;
+    }
+  }
   const n = editor.copiarSelecao();
-  if (!n) { toast.info("Copiar", "Selecione ao menos um poste (cabos entre os postes copiados vão junto)."); return; }
+  if (!n) { toast.info("Copiar", "Selecione ao menos um poste (ou um elemento do desenho criado no editor)."); return; }
+  S.editor.clipboardDesenho = null;
   toast.success("Copiado", `${n} poste(s) na área de transferência.`);
 }
 function colarSelecaoUI() {
   if (!S.projeto) return;
+  if (S.editor.clipboardDesenho) {
+    const c = S.canvas;
+    let mundo = S.editor.mouseMundo || (c.w ? s2w(c.w / 2, c.h / 2) : [0, 0]);
+    const sp = editor.snapMundo(mundo);
+    const novo = clonarEntidade(S.editor.clipboardDesenho);
+    novo.uid = "U" + Date.now().toString(36) + "-" + Math.floor(Math.random() * 10000);
+    const b = bboxEntidadeMundo(novo);
+    if (b) transladarEntidade(novo, sp.x - (b.x1 + b.x2) / 2, sp.y - (b.y1 + b.y2) / 2);
+    editor.executar("Colar desenho", () => editor.adicionarEntidadeDesenho(novo), editorCtx);
+    const idx = (S.projeto.desenho || []).length - 1;
+    S.editor.dxfSel = { escopo: "desenho", entIdx: idx };
+    S.editor.selecionados = new Set(); S.editor.textoSelecionado = null; S.selecionado = null;
+    renderSelectionBar(); draw();
+    toast.success("Colado", `${novo.tipo} do desenho.`);
+    return;
+  }
   if (!S.editor.clipboard) { toast.info("Colar", "Nada copiado ainda."); return; }
   const c = S.canvas;
   let mundo = S.editor.mouseMundo;
@@ -2772,6 +3742,50 @@ async function executarComando(res, api) {
       log("Texto MTEXT inserido.", "ok");
       return;
     }
+    case "linha": case "polilinha": case "retangulo": case "circulo": case "arco": {
+      if (!S.projeto) { log("Analise o projeto antes.", "err"); return; }
+      const pts = [];
+      for (const a of args) { const p = cmdlineApi?.parseCoordenada(a); if (p) pts.push(p); }
+      const cor = S.editor.corDesenho || 7;
+      const ferramenta = res.acao;
+      const precisa = ferramenta === "linha" || ferramenta === "retangulo" || ferramenta === "circulo" ? 2 : (ferramenta === "arco" ? 3 : 2);
+      if (pts.length < precisa) {
+        mudarFerramenta(ferramenta);
+        const nomes = { linha: "LINHA", polilinha: "POLILINHA", retangulo: "RETANGULO", circulo: "CIRCULO", arco: "ARCO" };
+        const dicas = ferramenta === "polilinha"
+          ? "clique nos vertices; Enter/duplo clique conclui; Esc cancela"
+          : ferramenta === "arco" ? "clique no centro, inicio e fim" : "clique nos pontos no desenho";
+        log(`${nomes[ferramenta]}: ${dicas}.`, "info");
+        return;
+      }
+      let criada = null;
+      if (ferramenta === "linha") {
+        criada = editor.criarEntidadeLinha(pts[0], pts[1], cor);
+        editor.executar("Desenhar linha", () => editor.adicionarEntidadeDesenho(criada), editorCtx);
+      } else if (ferramenta === "polilinha") {
+        criada = editor.criarEntidadePolilinha(pts, false, cor);
+        editor.executar("Desenhar polilinha", () => editor.adicionarEntidadeDesenho(criada), editorCtx);
+      } else if (ferramenta === "retangulo") {
+        criada = editor.criarEntidadeRetangulo(pts[0], pts[1], cor);
+        editor.executar("Desenhar retângulo", () => editor.adicionarEntidadeDesenho(criada), editorCtx);
+      } else if (ferramenta === "circulo") {
+        const r = Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]);
+        if (r < 0.01) { log("Raio invalido.", "err"); return; }
+        criada = editor.criarEntidadeCirculo(pts[0], r, cor);
+        editor.executar("Desenhar círculo", () => editor.adicionarEntidadeDesenho(criada), editorCtx);
+      } else if (ferramenta === "arco") {
+        const r = Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]);
+        if (r < 0.01) { log("Raio invalido.", "err"); return; }
+        const a0 = Math.atan2(pts[1][1] - pts[0][1], pts[1][0] - pts[0][0]) * 180 / Math.PI;
+        const a1 = Math.atan2(pts[2][1] - pts[0][1], pts[2][0] - pts[0][0]) * 180 / Math.PI;
+        criada = editor.criarEntidadeArco(pts[0], r, a0, a1, cor);
+        editor.executar("Desenhar arco", () => editor.adicionarEntidadeDesenho(criada), editorCtx);
+      }
+      if (criada) log(`${criada.tipo} criado no desenho.`, "ok");
+      return;
+    }
+    case "ajuda": modaisApi?.abrirModalAjuda(); log("Guia rapido aberto.", "info"); return;
+    case "diagnostico": modaisApi?.abrirModalDiagnostico(); log("Diagnostico de compatibilidade aberto.", "info"); return;
     case "desfazer": if (editor.desfazer(editorCtx)) log("Desfeito.", "ok"); else log("Nada para desfazer.", "err"); return;
     case "refazer": if (editor.refazer(editorCtx)) log("Refeito.", "ok"); else log("Nada para refazer.", "err"); return;
     case "copiar": { const n = editor.copiarSelecao(); log(n ? `${n} poste(s) copiado(s).` : "Selecione ao menos um poste.", n ? "ok" : "err"); return; }
@@ -2789,6 +3803,9 @@ async function executarComando(res, api) {
       log(`${n || 0} anotacao(oes) reposicionada(s).`, "ok");
       return;
     }
+    case "anotMais": { const n = ajustarEscalaAnotacao(0.1); log(n ? "Escala da anotacao aumentada." : "Nenhuma anotacao ajustada.", n ? "ok" : "info"); return; }
+    case "anotMenos": { const n = ajustarEscalaAnotacao(-0.1); log(n ? "Escala da anotacao diminuida." : "Nenhuma anotacao ajustada.", n ? "ok" : "info"); return; }
+    case "calcular": await rodarCalculo(); log("Calculo de esforco executado.", "ok"); return;
     case "offset": modaisApi?.abrirModalOffset(); log("Offset: defina a distancia no modal.", "info"); return;
     case "find": modaisApi?.abrirModalFind(); log("Localizar e substituir aberto.", "info"); return;
     case "camadas": modaisApi?.abrirModalCamadas(); log("Camadas e filtros abertos.", "info"); return;
@@ -2797,9 +3814,11 @@ async function executarComando(res, api) {
     case "arruamento": modaisApi?.abrirModalArruamento(); log("Arruamento OSM aberto.", "info"); return;
     case "ponte": modaisApi?.abrirModalPonte(); log("Ponte nanoCAD aberta.", "info"); return;
     case "fundo": await abrirArquivo("fundo"); log("Importacao de fundo DXF concluida (se escolhido).", "ok"); return;
+    case "novo": novoDesenhoVazio(true); log("Novo desenho vazio criado.", "ok"); return;
     case "analisar": await analisarProjeto(); return;
     case "dxf": { const r = await exportarDxf(null); log(r && r.ok ? "DXF final gerado." : "DXF nao gerado.", r && r.ok ? "ok" : "info"); return; }
     case "json": { const r = await salvarJson(null); log(r && r.ok ? "JSON salvo." : "JSON nao salvo.", r && r.ok ? "ok" : "info"); return; }
+    case "sidebar": alternarSidebar(); log("Painel lateral alternado.", "ok"); return;
     case "enquadrar": if (S.projeto) { fitView(); draw(); log("Desenho enquadrado.", "ok"); } else log("Analise o projeto antes.", "err"); return;
     case "snap": toggle("snapOn", "Snap"); return;
     case "grade": toggle("gridOn", "Grade"); return;
@@ -2882,6 +3901,68 @@ function ponteIniciar(caminho) {
   tick();
 }
 
+/* ---------------------------------------------------- escala da anotacao -- */
+function alvosEscalaAnotacao() {
+  const out = [];
+  if (!S.projeto) return out;
+  const vistos = new Set();
+  const addPoste = (n) => { if (!vistos.has("p" + n)) { const p = acharPoste(n); if (p) { vistos.add("p" + n); out.push({ tipo: "poste", obj: p }); } } };
+  const addTrecho = (i) => { if (!vistos.has("t" + i)) { const t = acharTrecho(i); if (t) { vistos.add("t" + i); out.push({ tipo: "trecho", obj: t }); } } };
+  for (const k of S.editor.selecionados || []) {
+    if (k.startsWith("poste:")) addPoste(Number(k.slice(6)));
+    else if (k.startsWith("trecho:")) addTrecho(Number(k.slice(7)));
+  }
+  if (!out.length && S.selecionado) {
+    if (S.selecionado.tipo === "poste") addPoste(S.selecionado.numero);
+    else if (S.selecionado.tipo === "trecho") addTrecho(S.selecionado.idx);
+  }
+  return out;
+}
+function ajustarEscalaAnotacao(delta) {
+  const alvos = alvosEscalaAnotacao();
+  if (!alvos.length) {
+    toast.info("Anotação", "Selecione um poste ou cabo para ajustar a escala da anotação.");
+    return 0;
+  }
+  let mudou = false;
+  for (const a of alvos) {
+    const atual = Math.max(0.25, Math.min(4, Number(a.obj.escalaAnotacao) || 1));
+    const novo = Math.round(Math.max(0.25, Math.min(4, atual + delta)) * 100) / 100;
+    if (Math.abs(novo - atual) > 1e-6) { mudou = true; break; }
+  }
+  if (!mudou) {
+    toast.info("Escala da anotação", "Limite de escala atingido (0,25x a 4,00x).");
+    return 0;
+  }
+  let alterados = 0, ultimo = "";
+  editor.executar(delta > 0 ? "Aumentar anotação" : "Diminuir anotação", () => {
+    for (const a of alvos) {
+      const atual = Math.max(0.25, Math.min(4, Number(a.obj.escalaAnotacao) || 1));
+      const novo = Math.round(Math.max(0.25, Math.min(4, atual + delta)) * 100) / 100;
+      if (Math.abs(novo - atual) > 1e-6) { a.obj.escalaAnotacao = novo; alterados++; ultimo = (a.obj.id || "") + ": " + novo.toFixed(2) + "x"; }
+    }
+  }, editorCtx);
+  if (alterados) {
+    toast.success("Escala da anotação", alterados === 1 ? ultimo : alterados + " elemento(s) ajustado(s)");
+  }
+  return alterados;
+}
+
+/* ------------------------------------------------------------- sidebar -- */
+function aplicarSidebarUI() {
+  const main = $(".ep-main");
+  if (main) main.classList.toggle("side-oculta", !!S.sidebarOculta);
+  const abrir = $("#epBtnSideAbrir");
+  if (abrir) abrir.classList.toggle("hidden", !S.sidebarOculta);
+}
+function alternarSidebar() {
+  S.sidebarOculta = !S.sidebarOculta;
+  try { localStorage.setItem(LS.sidebar, S.sidebarOculta ? "1" : "0"); } catch (e) { /* */ }
+  aplicarSidebarUI();
+  requestAnimationFrame(() => { resizeCanvas(); });
+  toast.info("Painel lateral", S.sidebarOculta ? "Recolhido" : "Mostrado");
+}
+
 /* --------------------------------------------------------------- eventos -- */
 function ligarEventos() {
   $("#epBtnDxf")?.addEventListener("click", () => abrirArquivo("dxf"));
@@ -2889,6 +3970,8 @@ function ligarEventos() {
   $("#epCardDxf")?.addEventListener("click", (ev) => { if (!ev.target.closest("button")) abrirArquivo("dxf"); });
   $("#epCardXlsx")?.addEventListener("click", (ev) => { if (!ev.target.closest("button")) abrirArquivo("xlsx"); });
   $("#epBtnAnalisar")?.addEventListener("click", analisarProjeto);
+  $("#epBtnNovo")?.addEventListener("click", () => novoDesenhoVazio(false));
+  $("#epEmptyNovo")?.addEventListener("click", (ev) => { ev.stopPropagation(); novoDesenhoVazio(true); });
   $("#epBtnGerar")?.addEventListener("click", () => exportarDxf(null));
   $("#epBtnJson")?.addEventListener("click", () => salvarJson(null));
   ["epOptReconciliar", "epOptEstruturas", "epOptOriginal", "epOptTolerancia"].forEach((id) => {
@@ -2935,10 +4018,57 @@ function ligarEventos() {
     const n = editor.executar("Organizar anotações", () => editor.organizarAnotacoes(), editorCtx);
     toast.success("Anotações organizadas", `${n || 0} anotação(ões) reposicionada(s).`);
   });
+  $("#epBtnCalcRodar")?.addEventListener("click", () => rodarCalculo());
+  $("#epBtnCalcExportar")?.addEventListener("click", () => exportarCalculoJson());
+  $("#epBtnCalcLimpar")?.addEventListener("click", limparCalculo);
+  $("#epCalcArea")?.addEventListener("change", (ev) => {
+    S.calculo.area = ev.target.value === "rural" ? "rural" : "urbana";
+    salvarPreferenciasCalculo();
+    if (S.calculo.resultado) { S.calculo.desatualizado = true; renderCalculo(); toast.info("Cálculo", "Área alterada — clique em Calcular para recalcular."); }
+  });
+  $("#epCalcVisual")?.addEventListener("change", (ev) => {
+    S.calculo.mostrarVisual = !!ev.target.checked; salvarPreferenciasCalculo(); draw();
+  });
+  $("#epCalcAngulos")?.addEventListener("change", (ev) => {
+    S.calculo.mostrarAngulos = !!ev.target.checked; salvarPreferenciasCalculo(); draw();
+  });
+  $$("#epChipsCalc .ep-chip").forEach((ch) => {
+    ch.addEventListener("click", () => {
+      S.calculo.filtro = ch.dataset.fcalc || "todos";
+      $$("#epChipsCalc .ep-chip").forEach((c) => c.classList.toggle("active", c === ch));
+      renderCalculo();
+    });
+  });
+  $("#epBtnSideFechar")?.addEventListener("click", alternarSidebar);
+  $("#epBtnSideAbrir")?.addEventListener("click", alternarSidebar);
+  $("#epBtnAnotMenos")?.addEventListener("click", () => ajustarEscalaAnotacao(-0.1));
+  $("#epBtnAnotMais")?.addEventListener("click", () => ajustarEscalaAnotacao(0.1));
   $("#epBtnFind")?.addEventListener("click", () => modaisApi?.abrirModalFind());
   $("#epBtnAtalhos")?.addEventListener("click", () => modaisApi?.abrirModalAtalhos());
   $("#epBtnCmdline")?.addEventListener("click", () => cmdlineApi?.focar());
   $("#epBtnArruamento")?.addEventListener("click", () => modaisApi?.abrirModalArruamento());
+  $("#epBtnAjuda")?.addEventListener("click", () => modaisApi?.abrirModalAjuda());
+  $("#epBtnDiag")?.addEventListener("click", () => modaisApi?.abrirModalDiagnostico());
+  $("#epEmptyAbrirDxf")?.addEventListener("click", (ev) => { ev.stopPropagation(); abrirArquivo("dxf"); });
+  $("#epEmptyAbrirXlsx")?.addEventListener("click", (ev) => { ev.stopPropagation(); abrirArquivo("xlsx"); });
+  $("#epEmptyGuia")?.addEventListener("click", (ev) => { ev.stopPropagation(); modaisApi?.abrirModalAjuda(); });
+  const drawCor = $("#epDrawCor");
+  if (drawCor) {
+    const opcoesCor = [[7, "Branco"], [1, "Vermelho"], [2, "Amarelo"], [3, "Verde"], [4, "Ciano"], [5, "Azul"], [6, "Magenta"], [8, "Cinza"]];
+    drawCor.innerHTML = opcoesCor.map(([v, n]) => `<option value="${v}">${n}</option>`).join("");
+    drawCor.value = String(S.editor.corDesenho || 7);
+    drawCor.addEventListener("change", () => { S.editor.corDesenho = Number(drawCor.value) || 7; });
+  }
+  const stToggle = (id, key) => {
+    $(id)?.addEventListener("click", () => {
+      S.editor[key] = !S.editor[key];
+      atualizarToolbarEditor();
+      toast.info(key === "snapOn" ? "Snap" : key === "gridOn" ? "Grade" : "Orto", S.editor[key] ? "Ligado" : "Desligado");
+    });
+  };
+  stToggle("#epStSnap", "snapOn");
+  stToggle("#epStGrade", "gridOn");
+  stToggle("#epStOrto", "orto");
 
   $$("#epTabs .ep-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -3076,6 +4206,11 @@ function ligarEventos() {
     if (tag === "input" || tag === "textarea" || tag === "select") return;
     const k = ev.key;
     if (k === " " || ev.code === "Space") { ev.preventDefault(); S.editor.espaco = true; return; }
+    if (k === "Enter" && S.editor.pendenteDesenho && S.editor.pendenteDesenho.tipo === "polilinha") {
+      ev.preventDefault();
+      finalizarPolilinhaDesenho();
+      return;
+    }
     if (k === "Escape") {
       ev.preventDefault();
       const ed = S.editor;
@@ -3085,6 +4220,7 @@ function ligarEventos() {
       if (ed.textoDrag) { ed.textoDrag = null; editor.cancelarTransacao(editorCtx); return; }
       if (ed.arrastandoAnotCabo) { ed.arrastandoAnotCabo = null; editor.cancelarTransacao(editorCtx); return; }
       if (ed.arrastandoDxf) { ed.arrastandoDxf = null; editor.cancelarTransacao(editorCtx); return; }
+      if (ed.pendenteDesenho) { ed.pendenteDesenho = null; draw(); return; }
       if (ed.pendenteCabo) { ed.pendenteCabo = null; draw(); return; }
       if (ed.ferramenta !== "select") { mudarFerramenta("select"); return; }
       ed.textoSelecionado = null;
@@ -3105,6 +4241,12 @@ function ligarEventos() {
       case "estender": mudarFerramenta("estender"); break;
       case "anotacao": mudarFerramenta("anotacao"); break;
       case "texto": mudarFerramenta("texto"); break;
+      case "linha": mudarFerramenta("linha"); break;
+      case "polilinha": mudarFerramenta("polilinha"); break;
+      case "retangulo": mudarFerramenta("retangulo"); break;
+      case "circulo": mudarFerramenta("circulo"); break;
+      case "arco": mudarFerramenta("arco"); break;
+      case "ajuda": modaisApi?.abrirModalAjuda(); break;
       case "desfazer": editor.desfazer(editorCtx); break;
       case "refazer": editor.refazer(editorCtx); break;
       case "copiar": copiarSelecaoUI(); break;
@@ -3119,8 +4261,11 @@ function ligarEventos() {
         } else excluirSelecao();
         break;
       case "rotacionar": if (!S.modal) iniciarRotacao(); break;
+      case "anotMais": if (!S.modal) ajustarEscalaAnotacao(0.1); break;
+      case "anotMenos": if (!S.modal) ajustarEscalaAnotacao(-0.1); break;
       case "localizar": modaisApi?.abrirModalFind(); break;
       case "comando": cmdlineApi?.focar(); break;
+      case "sidebar": alternarSidebar(); break;
       case "enquadrar": if (S.projeto) { fitView(); draw(); } break;
       case "snap":
         S.editor.snapOn = !S.editor.snapOn; atualizarToolbarEditor();
@@ -3209,6 +4354,7 @@ export function initEProject() {
   editor.resetarEditor();
   cmdlineApi = iniciarCommandLine(executarComando);
   ligarEventos();
+  aplicarSidebarUI();
   ligarCanvas();
   iaApi.iniciarIA();
   atualizarArquivosUI();
@@ -3232,6 +4378,7 @@ export function initEProject() {
     carregarDxf(nome, texto) { S.dxf = { name: nome, path: "", text: texto }; atualizarArquivosUI(); },
     async carregarXlsx(nome, buffer) { S.xlsx = { name: nome, path: "", buffer }; S.xlsRes = await lerXlsx(buffer); atualizarArquivosUI(); },
     analisar: analisarProjeto,
+    novoDesenho: novoDesenhoVazio,
     exportarTexto: () => (S.projeto ? escreverDxf(S.projeto) : ""),
     editor,
     executarEdicao: (desc, fn) => editor.executar(desc, fn, editorCtx),
@@ -3239,5 +4386,7 @@ export function initEProject() {
     desfazer: () => editor.desfazer(editorCtx),
     refazer: () => editor.refazer(editorCtx),
     mudarFerramenta,
+    calcular: rodarCalculo,
+    limparCalculo,
   };
 }

@@ -1,0 +1,493 @@
+{
+ "meta": {
+  "titulo": "9101568564",
+  "nota": "9101568564",
+  "sap": "",
+  "folha": "01/01",
+  "utd": "",
+  "municipio": "",
+  "data": "2026-12-17",
+  "projetista": "",
+  "cidade": "",
+  "rodape": "Internal Use",
+  "area": "rural"
+ },
+ "tramos": [
+  {
+   "id": "T1",
+   "nome": "Tramo 1",
+   "rede": "MT",
+   "vaos": [
+    50,
+    65
+   ]
+  }
+ ],
+ "postes": [
+  {
+   "id": "P28",
+   "nome": "P28",
+   "altura": 12,
+   "esforco": 600,
+   "modo": "calc",
+   "norma": "DIS-PTC-083",
+   "normaModo": "AUTO",
+   "normaKv": "15",
+   "resultadoTipo": "NORMA",
+   "resultadoNorma": {
+    "ok": true,
+    "fonte": "DIS-PTC-083",
+    "texto": "POSTE DEFINIDO CONFORME DIS-PTC-083 (R04)",
+    "estrutura": "N3",
+    "estruturas": null,
+    "poste": "400",
+    "estai1": "-",
+    "estai2": "1 x 7,94",
+    "tabela": "Tabela 34",
+    "estaiLateral": "-",
+    "estaiLongitudinal": "1 x 7,94",
+    "avisoUso": "DIS-PTC-083 R04: estruturas do tipo 2 (N2/M2). O uso deve ser previamente alinhado com a Normalizacao de Redes.",
+    "carta": null,
+    "cruzeta": null,
+    "classeKv": null,
+    "vaoMax": 60,
+    "angulo": 0,
+    "vao": 10
+   },
+   "tipoPoste": "DT",
+   "modoVao": "proximo",
+   "dtOri": 245.5,
+   "modoAngulo": "ABSOLUTO",
+   "anguloRef": 64.8,
+   "referencia": "",
+   "amarracao": false,
+   "obs": "",
+   "dirs": [
+    {
+     "id": "F1",
+     "nome": "F1",
+     "ang": 64.8,
+     "vao": 10,
+     "vaoOriginal": null,
+     "vizinho": null,
+     "tramo": null,
+     "cabos": [
+      {
+       "id": "C1",
+       "nivel": "n1",
+       "cabo": "mt:3#4CAA (SWAN)",
+       "vao": 10
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "P38",
+   "nome": "P38",
+   "altura": 12,
+   "esforco": 2000,
+   "modo": "calc",
+   "norma": "DIS-PTC-083",
+   "normaModo": "AUTO",
+   "normaKv": "15",
+   "resultadoTipo": "NORMA",
+   "resultadoNorma": {
+    "ok": true,
+    "fonte": "DIS-PTC-083",
+    "texto": "POSTE DEFINIDO CONFORME DIS-PTC-083 (R04)",
+    "estrutura": "N4",
+    "estruturas": null,
+    "poste": "1.000",
+    "estai1": "2 x 7,94",
+    "estai2": "2 x 7,94",
+    "tabela": "Tabela 36",
+    "estaiLateral": "2 x 7,94",
+    "estaiLongitudinal": "2 x 7,94",
+    "tracaoReduzida": true,
+    "avisoUso": "DIS-PTC-083 R04: estruturas do tipo 2 (N2/M2). O uso deve ser previamente alinhado com a Normalizacao de Redes.",
+    "carta": null,
+    "cruzeta": null,
+    "classeKv": null,
+    "vaoMax": 190,
+    "angulo": 46.6,
+    "vao": 80
+   },
+   "tipoPoste": "DT",
+   "modoVao": "proximo",
+   "dtOri": 98,
+   "modoAngulo": "ABSOLUTO",
+   "anguloRef": 46,
+   "referencia": "",
+   "amarracao": false,
+   "obs": "",
+   "dirs": [
+    {
+     "id": "F1",
+     "nome": "F1",
+     "ang": 46,
+     "vao": 80,
+     "vaoOriginal": null,
+     "vizinho": null,
+     "tramo": null,
+     "cabos": [
+      {
+       "id": "C1",
+       "nivel": "n1",
+       "cabo": "mt:3#4/0 CAA (PENGUIN)",
+       "vao": 80
+      }
+     ]
+    },
+    {
+     "id": "F2",
+     "nome": "F2",
+     "ang": 179.4,
+     "vao": 65,
+     "vaoOriginal": null,
+     "vizinho": null,
+     "tramo": null,
+     "cabos": [
+      {
+       "id": "C1",
+       "nivel": "n1",
+       "cabo": "mt:3#4/0 CAA (PENGUIN)",
+       "vao": 65
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "P19",
+   "nome": "P19",
+   "altura": 12,
+   "esforco": 600,
+   "modo": "calc",
+   "norma": "DIS-PTC-083",
+   "normaModo": "AUTO",
+   "normaKv": "15",
+   "resultadoTipo": "NORMA",
+   "resultadoNorma": {
+    "ok": true,
+    "fonte": "DIS-PTC-083",
+    "texto": "POSTE DEFINIDO CONFORME DIS-PTC-083 (R04)",
+    "estrutura": "N1/M1",
+    "estruturas": null,
+    "poste": "400",
+    "estai1": "-",
+    "estai2": "-",
+    "tabela": "Tabela 34",
+    "estaiLateral": "-",
+    "estaiLongitudinal": "-",
+    "avisoUso": "DIS-PTC-083 R04: estruturas do tipo 2 (N2/M2). O uso deve ser previamente alinhado com a Normalizacao de Redes.",
+    "carta": null,
+    "cruzeta": null,
+    "classeKv": null,
+    "vaoMax": 140,
+    "angulo": 7.2,
+    "vao": 70
+   },
+   "tipoPoste": "DT",
+   "modoVao": "proximo",
+   "dtOri": 264.5,
+   "modoAngulo": "ABSOLUTO",
+   "anguloRef": 0,
+   "referencia": "",
+   "amarracao": false,
+   "obs": "",
+   "dirs": [
+    {
+     "id": "F1",
+     "nome": "F1",
+     "ang": 130.2,
+     "vao": 70,
+     "vaoOriginal": 70,
+     "vizinho": "",
+     "tramo": null,
+     "cabos": [
+      {
+       "id": "C1",
+       "nivel": "n1",
+       "cabo": "mt:3#4CAA (SWAN)",
+       "vao": 70
+      }
+     ]
+    },
+    {
+     "id": "F2",
+     "nome": "F2",
+     "ang": 317.4,
+     "vao": 45,
+     "vaoOriginal": 45,
+     "vizinho": "",
+     "tramo": null,
+     "cabos": [
+      {
+       "id": "C1",
+       "nivel": "n1",
+       "cabo": "mt:3#4CAA (SWAN)",
+       "vao": 45
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "P17",
+   "nome": "P17",
+   "altura": 11,
+   "esforco": 600,
+   "modo": "calc",
+   "norma": "DIS-PTC-083",
+   "normaModo": "AUTO",
+   "normaKv": "15",
+   "resultadoTipo": "NORMA_SEM_SOLUCAO",
+   "resultadoNorma": {
+    "ok": false,
+    "fonte": null,
+    "texto": "",
+    "aviso": "DIS-PTC-083: Sem caso na Tabela 34 para N3-N3 neste angulo. / Sem caso na Tabela 34 para N1/M1 neste angulo. / Sem caso na Tabela 34 para N2/M2 neste angulo. / Sem caso na Tabela 34 para N4 neste angulo. / Sem caso na Tabela 34 para TE neste angulo. / Sem caso na Tabela 34 para HT/HTE neste angulo.\r\nDIS-NOR-018: Cabo ou estrutura nao cobertos pela DIS-NOR-018.\r\nCarta antiga: Angulo de 96,4 graus fora da faixa da carta 2 (maximo 32,5 graus)."
+   },
+   "tipoPoste": "DT",
+   "modoVao": "proximo",
+   "dtOri": 0,
+   "modoAngulo": "ABSOLUTO",
+   "anguloRef": 33.8,
+   "referencia": "",
+   "amarracao": false,
+   "obs": "",
+   "dirs": [
+    {
+     "id": "F1",
+     "nome": "F1",
+     "ang": 33.8,
+     "vao": 20,
+     "vaoOriginal": null,
+     "vizinho": null,
+     "tramo": null,
+     "cabos": [
+      {
+       "id": "C1",
+       "nivel": "n1",
+       "cabo": "mt:3#4CAA (SWAN)",
+       "vao": 20
+      }
+     ]
+    },
+    {
+     "id": "F2",
+     "nome": "F2",
+     "ang": 310.2,
+     "vao": 70,
+     "vaoOriginal": null,
+     "vizinho": null,
+     "tramo": null,
+     "cabos": [
+      {
+       "id": "C1",
+       "nivel": "n1",
+       "cabo": "mt:3#4CAA (SWAN)",
+       "vao": 70
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "P40",
+   "nome": "P40",
+   "altura": 12,
+   "esforco": 2000,
+   "modo": "calc",
+   "norma": "",
+   "normaModo": "AUTO",
+   "normaKv": "15",
+   "resultadoTipo": "CALCULO",
+   "tipoPoste": "DT",
+   "modoVao": "proximo",
+   "dtOri": 188,
+   "modoAngulo": "ABSOLUTO",
+   "anguloRef": 2,
+   "referencia": "",
+   "amarracao": false,
+   "obs": "",
+   "dirs": [
+    {
+     "id": "F1",
+     "nome": "F1",
+     "ang": 2,
+     "vao": 60,
+     "vaoOriginal": null,
+     "vizinho": null,
+     "tramo": null,
+     "cabos": [
+      {
+       "id": "C1",
+       "nivel": "n2",
+       "cabo": "mt:3#2/0 CAA",
+       "vao": 60
+      }
+     ]
+    },
+    {
+     "id": "F2",
+     "nome": "F2",
+     "ang": 89.9,
+     "vao": 20,
+     "vaoOriginal": null,
+     "vizinho": null,
+     "tramo": null,
+     "cabos": [
+      {
+       "id": "C1",
+       "nivel": "n1",
+       "cabo": "mt:3#2/0 CAA",
+       "vao": 20
+      }
+     ]
+    },
+    {
+     "id": "F3",
+     "nome": "F3",
+     "ang": 268.3,
+     "vao": 95,
+     "vaoOriginal": null,
+     "vizinho": null,
+     "tramo": null,
+     "cabos": [
+      {
+       "id": "C1",
+       "nivel": "n3",
+       "cabo": "mt:3#4CAA (SWAN)",
+       "vao": 95
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "P105",
+   "nome": "P105",
+   "altura": 12,
+   "esforco": 1000,
+   "modo": "calc",
+   "norma": "DIS-PTC-083",
+   "normaModo": "AUTO",
+   "normaKv": "15",
+   "resultadoTipo": "NORMA_SEM_SOLUCAO",
+   "resultadoNorma": {
+    "ok": false,
+    "fonte": null,
+    "texto": "",
+    "aviso": "DIS-PTC-083: Sem caso na Tabela 34 para N3-N3 neste angulo. / Sem caso na Tabela 34 para N1/M1 neste angulo. / Sem caso na Tabela 34 para N2/M2 neste angulo. / Sem caso na Tabela 34 para N4 neste angulo. / Sem caso na Tabela 34 para TE neste angulo. / Sem caso na Tabela 34 para HT/HTE neste angulo.\r\nDIS-NOR-018: Sem caso na tabela para esta estrutura/angulo.\r\nCarta antiga: Angulo de 94,5 graus fora da faixa da carta 4 (maximo 24,9 graus)."
+   },
+   "tipoPoste": "CIRC",
+   "modoVao": "proximo",
+   "dtOri": 311.6,
+   "modoAngulo": "ABSOLUTO",
+   "anguloRef": 133.1,
+   "referencia": "",
+   "amarracao": false,
+   "obs": "",
+   "dirs": [
+    {
+     "id": "F1",
+     "nome": "F1",
+     "ang": 133.1,
+     "vao": 65,
+     "vaoOriginal": null,
+     "vizinho": null,
+     "tramo": null,
+     "cabos": [
+      {
+       "id": "C1",
+       "nivel": "n1",
+       "cabo": "mt:3#4CAA (SWAN)",
+       "vao": 65
+      }
+     ]
+    },
+    {
+     "id": "F2",
+     "nome": "F2",
+     "ang": 218.6,
+     "vao": 10,
+     "vaoOriginal": null,
+     "vizinho": null,
+     "tramo": null,
+     "cabos": [
+      {
+       "id": "C1",
+       "nivel": "n1",
+       "cabo": "mt:3#4CAA (SWAN)",
+       "vao": 10
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "P95",
+   "nome": "P95",
+   "altura": 12,
+   "esforco": 1000,
+   "modo": "calc",
+   "norma": "DIS-PTC-083",
+   "normaModo": "AUTO",
+   "normaKv": "15",
+   "resultadoTipo": "NORMA_SEM_SOLUCAO",
+   "resultadoNorma": {
+    "ok": false,
+    "fonte": null,
+    "texto": "",
+    "aviso": "DIS-PTC-083: Sem caso na Tabela 34 para N3-N3 neste angulo. / Sem caso na Tabela 34 para N1/M1 neste angulo. / Sem caso na Tabela 34 para N2/M2 neste angulo. / Sem caso na Tabela 34 para N4 neste angulo. / Sem caso na Tabela 34 para TE neste angulo. / Sem caso na Tabela 34 para HT/HTE neste angulo.\r\nDIS-NOR-018: Sem caso na tabela para esta estrutura/angulo.\r\nCarta antiga: Angulo de 103,2 graus fora da faixa da carta 4 (maximo 24,9 graus)."
+   },
+   "tipoPoste": "CIRC",
+   "modoVao": "proximo",
+   "dtOri": 311.6,
+   "modoAngulo": "ABSOLUTO",
+   "anguloRef": 29.9,
+   "referencia": "",
+   "amarracao": false,
+   "obs": "",
+   "dirs": [
+    {
+     "id": "F1",
+     "nome": "F1",
+     "ang": 29.9,
+     "vao": 15,
+     "vaoOriginal": null,
+     "vizinho": null,
+     "tramo": null,
+     "cabos": [
+      {
+       "id": "C1",
+       "nivel": "n1",
+       "cabo": "mt:3#4CAA (SWAN)",
+       "vao": 15
+      }
+     ]
+    },
+    {
+     "id": "F2",
+     "nome": "F2",
+     "ang": 313.1,
+     "vao": 65,
+     "vaoOriginal": null,
+     "vizinho": null,
+     "tramo": null,
+     "cabos": [
+      {
+       "id": "C1",
+       "nivel": "n1",
+       "cabo": "mt:3#4CAA (SWAN)",
+       "vao": 65
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "sel": "P24"
+}

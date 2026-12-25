@@ -1,0 +1,89 @@
+﻿use neogrid_calculo::{calcular_rede_payload, recalcular_salvo};
+use serde_json::Value;
+
+fn iguais(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            match (x.as_f64(), y.as_f64()) {
+                (Some(fx), Some(fy)) => (fx - fy).abs() < 1e-6,
+                _ => x == y,
+            }
+        }
+        (Value::Array(xa), Value::Array(xb)) => xa.len() == xb.len() && xa.iter().zip(xb.iter()).all(|(x, y)| iguais(x, y)),
+        (Value::Object(xo), Value::Object(xb)) => {
+            xo.len() == xb.len() && xo.iter().all(|(k, v)| xb.get(k).map(|w| iguais(v, w)).unwrap_or(false))
+        }
+        _ => a == b,
+    }
+}
+
+#[test]
+fn paridade_json_salvo_cadstyle() {
+    let raw = include_str!("fixtures/salvo_trecho.json");
+    let esperado: Value = serde_json::from_str(raw).unwrap();
+    let obtido = recalcular_salvo(raw).expect("recalcular salvo");
+    let posts = obtido["postes"].as_array().unwrap();
+    for pe in esperado["postes"].as_array().unwrap() {
+        let id = pe["id"].as_str().unwrap();
+        let po = posts.iter().find(|p| p["id"].as_str() == Some(id)).unwrap_or_else(|| panic!("poste {} ausente", id));
+        assert_eq!(pe["resultadoTipo"], po["resultadoTipo"], "resultadoTipo {}", id);
+        match (pe.get("resultadoNorma"), po.get("resultadoNorma")) {
+            (Some(re), Some(ro)) => {
+                let reo = re.as_object().unwrap();
+                let roo = ro.as_object().unwrap();
+                for (k, v) in reo {
+                    assert_eq!(roo.contains_key(k), true, "poste {} faltou chave {}", id, k);
+                    assert!(iguais(v, &roo[k]), "poste {} chave {} esperado={} obtido={}", id, k, v, roo[k]);
+                }
+                assert_eq!(reo.len(), roo.len(), "poste {} chaves extras", id);
+            }
+            (None, None) => {}
+            _ => panic!("poste {} resultadoNorma divergente", id),
+        }
+    }
+}
+
+#[test]
+fn rede_sintetica_tramo_vr5_norma() {
+    let payload: Value = serde_json::json!({
+        "area": "rural",
+        "postes": [
+            {"id":"P1","numero":1,"x":0.0,"y":0.0,"rotacao":0.0,"altura":12.0,"esforco":"400","tipo":"DT","operacao":"Manter"},
+            {"id":"P2","numero":2,"x":0.0,"y":50.0,"rotacao":0.0,"altura":12.0,"esforco":"600","tipo":"DT","operacao":"Manter"},
+            {"id":"P3","numero":3,"x":0.0,"y":100.0,"rotacao":0.0,"altura":12.0,"esforco":"400","tipo":"DT","operacao":"Instalar"}
+        ],
+        "trechos": [
+            {"rede":"MT","origem":1,"destino":2,"operacao":"Existente","descricao":"3xS04-13,8kV","metragem":50},
+            {"rede":"MT","origem":2,"destino":3,"operacao":"Instalando","descricao":"3xS04-13,8kV","metragem":50}
+        ]
+    });
+    let out = calcular_rede_payload(&payload).unwrap();
+    assert_eq!(out["resumo"]["postes"], 3);
+    assert_eq!(out["resumo"]["arestasMt"], 2);
+    assert_eq!(out["resumo"]["tramos"], 1);
+    let tramo = &out["tramos"][0];
+    assert_eq!(tramo["vaos"], serde_json::json!([50.0, 50.0]));
+    assert!((tramo["vr5"].as_f64().unwrap() - 50.0).abs() < 1e-9);
+    let postes = out["postes"].as_array().unwrap();
+    let p1 = postes.iter().find(|p| p["id"] == "P1").unwrap();
+    let p2 = postes.iter().find(|p| p["id"] == "P2").unwrap();
+    let p3 = postes.iter().find(|p| p["id"] == "P3").unwrap();
+    assert_eq!(p1["papel"], "Fim");
+    assert_eq!(p2["papel"], "Passagem");
+    assert_eq!(p3["papel"], "Fim");
+    assert_eq!(p1["resultadoNorma"]["ok"], true);
+    assert_eq!(p1["resultadoNorma"]["fonte"], "DIS-PTC-083");
+    assert_eq!(p1["resultadoNorma"]["estrutura"], "N3");
+    assert_eq!(p2["calculado"], false);
+    assert_eq!(p3["calculado"], true);
+}
+
+#[test]
+fn rural_e_carta_antiga_consulta() {
+    let r = neogrid_calculo::rural::consultar("4 CAA Swan", "N3", 0.0, 100.0, true);
+    assert!(r.ok);
+    assert_eq!(r.vao_max, 140.0);
+    let c = neogrid_calculo::carta::consultar("4 CAA", Some("N1 e N2"), "2,40 m", 0.0, 80.0, Some("15"));
+    assert!(c.ok, "carta: {:?}", c.aviso);
+    assert_eq!(c.carta, "1");
+}

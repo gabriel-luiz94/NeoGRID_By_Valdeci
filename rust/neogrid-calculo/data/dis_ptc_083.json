@@ -1,0 +1,1039 @@
+{
+ "aviso_uso": "DIS-PTC-083 R04: estruturas do tipo 2 (N2/M2). O uso deve ser previamente alinhado com a Normalizacao de Redes.",
+ "estruturas_fallback": [
+  "N1/M1",
+  "N2/M2",
+  "N4",
+  "N3-N3",
+  "N3",
+  "TE",
+  "HT/HTE"
+ ],
+ "tabelas": [
+  {
+   "id": "Tabela 34",
+   "cabos": "4 AWG CAA (PENGUIN) / 77,47 MCM CAL (AMES)",
+   "tracao_reduzida": false,
+   "casos": [
+    {
+     "estrutura": "N1/M1",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 140.0,
+     "poste": "400",
+     "estai_lat": "-",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N1/M1",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 240.0,
+     "poste": "400",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N1/M1",
+     "ang_min": -1.0,
+     "ang_max": 7.5,
+     "fim": false,
+     "vao_max": 140.0,
+     "poste": "400",
+     "estai_lat": "-",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N1/M1",
+     "ang_min": 7.5,
+     "ang_max": 18.0,
+     "fim": false,
+     "vao_max": 240.0,
+     "poste": "400",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N2/M2",
+     "ang_min": 18.0,
+     "ang_max": 36.0,
+     "fim": false,
+     "vao_max": 230.0,
+     "poste": "400",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N3",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": true,
+     "vao_max": 60.0,
+     "poste": "400",
+     "estai_lat": "-",
+     "estai_long": "1 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N3",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": true,
+     "vao_max": 140.0,
+     "poste": "600",
+     "estai_lat": "-",
+     "estai_long": "1 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N3",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": true,
+     "vao_max": 240.0,
+     "poste": "600",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "1 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N4",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 60.0,
+     "poste": "400",
+     "estai_lat": "Nota",
+     "estai_long": "2 x 7,94",
+     "nota": "Nos pontos com esforcos de arrancamento instalar 2 estais laterais."
+    },
+    {
+     "estrutura": "N4",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 140.0,
+     "poste": "600",
+     "estai_lat": "Nota",
+     "estai_long": "2 x 7,94",
+     "nota": "Nos pontos com esforcos de arrancamento instalar 2 estais laterais."
+    },
+    {
+     "estrutura": "N4",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 240.0,
+     "poste": "400",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N4",
+     "ang_min": 0.0,
+     "ang_max": 30.0,
+     "fim": false,
+     "vao_max": 230.0,
+     "poste": "400",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N4",
+     "ang_min": 30.0,
+     "ang_max": 60.0,
+     "fim": false,
+     "vao_max": 220.0,
+     "poste": "600",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N3-N3",
+     "ang_min": 60.0,
+     "ang_max": 90.0,
+     "fim": false,
+     "vao_max": 240.0,
+     "poste": "1.000",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "TE",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 350.0,
+     "poste": "400",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "TE",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 500.0,
+     "poste": "600",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "TE",
+     "ang_min": 0.0,
+     "ang_max": 60.0,
+     "fim": false,
+     "vao_max": 450.0,
+     "poste": "600",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "HT/HTE",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 560.0,
+     "poste": "2 x 400",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "4 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "HT/HTE",
+     "ang_min": -1.0,
+     "ang_max": 45.0,
+     "fim": false,
+     "vao_max": 400.0,
+     "poste": "2 x 600",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "4 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "HT/HTE",
+     "ang_min": 45.0,
+     "ang_max": 90.0,
+     "fim": false,
+     "vao_max": 400.0,
+     "poste": "2 x 600",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "4 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "HT/HTE",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": true,
+     "vao_max": 560.0,
+     "poste": "2 x 400",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    }
+   ]
+  },
+  {
+   "id": "Tabela 35",
+   "cabos": "1/0 CAA (RAVEN) / 35 mm2 COBRE / 155,4 MCM CAL (ANAHEIM)",
+   "tracao_reduzida": false,
+   "casos": [
+    {
+     "estrutura": "N1/M1",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 80.0,
+     "poste": "400",
+     "estai_lat": "-",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N1/M1",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 180.0,
+     "poste": "400",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N1/M1",
+     "ang_min": -1.0,
+     "ang_max": 3.5,
+     "fim": false,
+     "vao_max": 140.0,
+     "poste": "400",
+     "estai_lat": "-",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N1/M1",
+     "ang_min": 3.5,
+     "ang_max": 8.0,
+     "fim": false,
+     "vao_max": 140.0,
+     "poste": "400",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N2/M2",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 230.0,
+     "poste": "400",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N2/M2",
+     "ang_min": 0.0,
+     "ang_max": 15.0,
+     "fim": false,
+     "vao_max": 200.0,
+     "poste": "600",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N3",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": true,
+     "vao_max": 90.0,
+     "poste": "1.000",
+     "estai_lat": "-",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N3",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": true,
+     "vao_max": 240.0,
+     "poste": "1.000",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N4",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 60.0,
+     "poste": "400",
+     "estai_lat": "Nota",
+     "estai_long": "2 x 7,94",
+     "nota": "Nos pontos com esforcos de arrancamento instalar 2 estais laterais."
+    },
+    {
+     "estrutura": "N4",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 140.0,
+     "poste": "600",
+     "estai_lat": "Nota",
+     "estai_long": "2 x 7,94",
+     "nota": "Nos pontos com esforcos de arrancamento instalar 2 estais laterais."
+    },
+    {
+     "estrutura": "N4",
+     "ang_min": 0.0,
+     "ang_max": 30.0,
+     "fim": false,
+     "vao_max": 240.0,
+     "poste": "400",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N4",
+     "ang_min": 0.0,
+     "ang_max": 30.0,
+     "fim": false,
+     "vao_max": 230.0,
+     "poste": "400",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N4",
+     "ang_min": 30.0,
+     "ang_max": 60.0,
+     "fim": false,
+     "vao_max": 220.0,
+     "poste": "600",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N3-N3",
+     "ang_min": 60.0,
+     "ang_max": 90.0,
+     "fim": false,
+     "vao_max": 240.0,
+     "poste": "1.000",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "TE",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 400.0,
+     "poste": "600",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "TE",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 500.0,
+     "poste": "1.000",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "TE",
+     "ang_min": 0.0,
+     "ang_max": 25.0,
+     "fim": false,
+     "vao_max": 450.0,
+     "poste": "600",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "TE",
+     "ang_min": 25.0,
+     "ang_max": 35.0,
+     "fim": false,
+     "vao_max": 450.0,
+     "poste": "1.000",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "TE",
+     "ang_min": 35.0,
+     "ang_max": 60.0,
+     "fim": false,
+     "vao_max": 450.0,
+     "poste": "1.000",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "HT/HTE",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 560.0,
+     "poste": "2 x 600",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "4 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "HT/HTE",
+     "ang_min": -1.0,
+     "ang_max": 45.0,
+     "fim": false,
+     "vao_max": 400.0,
+     "poste": "2 x 600",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "4 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "HT/HTE",
+     "ang_min": 45.0,
+     "ang_max": 90.0,
+     "fim": false,
+     "vao_max": 400.0,
+     "poste": "2 x 1.000",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "4 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "HT/HTE",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": true,
+     "vao_max": 560.0,
+     "poste": "2 x 600",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    }
+   ]
+  },
+  {
+   "id": "Tabela 36",
+   "cabos": "4/0 CAA (PENGUIN) - TRACAO REDUZIDA / 246,9 MCM CAL (ALLIANCE)",
+   "tracao_reduzida": true,
+   "casos": [
+    {
+     "estrutura": "N1/M1",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 70.0,
+     "poste": "400",
+     "estai_lat": "-",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N1/M1",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 140.0,
+     "poste": "400",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N1/M1",
+     "ang_min": -1.0,
+     "ang_max": 3.0,
+     "fim": false,
+     "vao_max": 140.0,
+     "poste": "400",
+     "estai_lat": "-",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N1/M1",
+     "ang_min": 3.0,
+     "ang_max": 7.0,
+     "fim": false,
+     "vao_max": 140.0,
+     "poste": "400",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N2/M2",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 190.0,
+     "poste": "400",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N2/M2",
+     "ang_min": -1.0,
+     "ang_max": 15.0,
+     "fim": false,
+     "vao_max": 190.0,
+     "poste": "600",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N3",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": true,
+     "vao_max": 70.0,
+     "poste": "1.000",
+     "estai_lat": "-",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N3",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": true,
+     "vao_max": 190.0,
+     "poste": "1.000",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N4",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 70.0,
+     "poste": "600",
+     "estai_lat": "Nota",
+     "estai_long": "2 x 7,94",
+     "nota": "Nos pontos com esforcos de arrancamento instalar 2 estais laterais."
+    },
+    {
+     "estrutura": "N4",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 190.0,
+     "poste": "600",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N4",
+     "ang_min": -1.0,
+     "ang_max": 25.0,
+     "fim": false,
+     "vao_max": 190.0,
+     "poste": "600",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N4",
+     "ang_min": 25.0,
+     "ang_max": 55.0,
+     "fim": false,
+     "vao_max": 190.0,
+     "poste": "1.000",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N3-N3",
+     "ang_min": 60.0,
+     "ang_max": 90.0,
+     "fim": false,
+     "vao_max": 190.0,
+     "poste": "1.000",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "TE",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 300.0,
+     "poste": "600",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "TE",
+     "ang_min": -1.0,
+     "ang_max": 30.0,
+     "fim": false,
+     "vao_max": 300.0,
+     "poste": "1.000",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "TE",
+     "ang_min": 30.0,
+     "ang_max": 55.0,
+     "fim": false,
+     "vao_max": 300.0,
+     "poste": "1.000",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    }
+   ]
+  },
+  {
+   "id": "Tabela 37",
+   "cabos": "336,4 MCM CAA (LINNET) - TRACAO REDUZIDA / 70 mm2 COBRE / 465,4 MCM CAL (CAIRO)",
+   "tracao_reduzida": true,
+   "casos": [
+    {
+     "estrutura": "N1/M1",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 70.0,
+     "poste": "400",
+     "estai_lat": "-",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N1/M1",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 140.0,
+     "poste": "400",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N1/M1",
+     "ang_min": -1.0,
+     "ang_max": 3.0,
+     "fim": false,
+     "vao_max": 140.0,
+     "poste": "400",
+     "estai_lat": "-",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N1/M1",
+     "ang_min": 3.0,
+     "ang_max": 7.0,
+     "fim": false,
+     "vao_max": 140.0,
+     "poste": "400",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N2/M2",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 190.0,
+     "poste": "400",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N2/M2",
+     "ang_min": -1.0,
+     "ang_max": 14.0,
+     "fim": false,
+     "vao_max": 190.0,
+     "poste": "600",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N3",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": true,
+     "vao_max": 70.0,
+     "poste": "1.000",
+     "estai_lat": "-",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N3",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": true,
+     "vao_max": 190.0,
+     "poste": "1.000",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N4",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 70.0,
+     "poste": "600",
+     "estai_lat": "Nota",
+     "estai_long": "2 x 7,94",
+     "nota": "Nos pontos com esforcos de arrancamento instalar 2 estais laterais."
+    },
+    {
+     "estrutura": "N4",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 190.0,
+     "poste": "600",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N4",
+     "ang_min": -1.0,
+     "ang_max": 25.0,
+     "fim": false,
+     "vao_max": 190.0,
+     "poste": "600",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N4",
+     "ang_min": 25.0,
+     "ang_max": 55.0,
+     "fim": false,
+     "vao_max": 190.0,
+     "poste": "1.000",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N3-N3",
+     "ang_min": 60.0,
+     "ang_max": 90.0,
+     "fim": false,
+     "vao_max": 190.0,
+     "poste": "1.000",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "TE",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 300.0,
+     "poste": "600",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "TE",
+     "ang_min": -1.0,
+     "ang_max": 30.0,
+     "fim": false,
+     "vao_max": 300.0,
+     "poste": "1.000",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "TE",
+     "ang_min": 30.0,
+     "ang_max": 55.0,
+     "fim": false,
+     "vao_max": 300.0,
+     "poste": "1.000",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    }
+   ]
+  },
+  {
+   "id": "Tabela 38",
+   "cabos": "95 mm2 COBRE / 120 mm2 COBRE",
+   "tracao_reduzida": false,
+   "casos": [
+    {
+     "estrutura": "N1/M1",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 60.0,
+     "poste": "400",
+     "estai_lat": "-",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N1/M1",
+     "ang_min": -1.0,
+     "ang_max": 2.0,
+     "fim": false,
+     "vao_max": 140.0,
+     "poste": "400",
+     "estai_lat": "-",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N2/M2",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 60.0,
+     "poste": "400",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N2/M2",
+     "ang_min": -1.0,
+     "ang_max": 6.0,
+     "fim": false,
+     "vao_max": 140.0,
+     "poste": "600",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "-",
+     "nota": ""
+    },
+    {
+     "estrutura": "N3",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": true,
+     "vao_max": 60.0,
+     "poste": "1.000",
+     "estai_lat": "-",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N3",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": true,
+     "vao_max": 80.0,
+     "poste": "1.000",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N4",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 70.0,
+     "poste": "600",
+     "estai_lat": "Nota 2",
+     "estai_long": "2 x 7,94",
+     "nota": "Nos pontos com esforcos de arrancamento instalar 2 estais laterais."
+    },
+    {
+     "estrutura": "N4",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 190.0,
+     "poste": "600",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N4",
+     "ang_min": -1.0,
+     "ang_max": 25.0,
+     "fim": false,
+     "vao_max": 190.0,
+     "poste": "600",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N4",
+     "ang_min": 25.0,
+     "ang_max": 55.0,
+     "fim": false,
+     "vao_max": 190.0,
+     "poste": "1.000",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "N3-N3",
+     "ang_min": 60.0,
+     "ang_max": 90.0,
+     "fim": false,
+     "vao_max": 190.0,
+     "poste": "1.000",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "TE",
+     "ang_min": 0.0,
+     "ang_max": 0.0,
+     "fim": false,
+     "vao_max": 300.0,
+     "poste": "600",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "TE",
+     "ang_min": -1.0,
+     "ang_max": 30.0,
+     "fim": false,
+     "vao_max": 300.0,
+     "poste": "1.000",
+     "estai_lat": "1 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    },
+    {
+     "estrutura": "TE",
+     "ang_min": 30.0,
+     "ang_max": 55.0,
+     "fim": false,
+     "vao_max": 300.0,
+     "poste": "1.000",
+     "estai_lat": "2 x 7,94",
+     "estai_long": "2 x 7,94",
+     "nota": ""
+    }
+   ]
+  }
+ ]
+}

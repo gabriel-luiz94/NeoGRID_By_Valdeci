@@ -13,13 +13,13 @@ import { anotacaoPoste, bboxAnotacao, ANOT, larguraTexto } from "./anotacao.js";
 const CAMPOS_T = ["rede", "origem", "destino", "operacao", "condutor", "fases", "condutorRemover",
   "fasesRemover", "metragem", "metragemRemover", "textoOriginal", "distanciaGps", "distanciaTrena",
   "fonte", "inicio", "fim", "descricao", "descricaoRemover", "mapeamento", "mapeamentoRemover", "avisoCondutor",
-  "guid", "anotacaoOriginal", "anotacaoPos", "anotacaoOffset"];
+  "guid", "anotacaoOriginal", "anotacaoPos", "anotacaoOffset", "escalaAnotacao", "anotacaoBBox"];
 const CAMPOS_P = ["operacao", "tipo", "material", "altura", "esforco", "observacao", "baterramento",
   "estruturasManter", "estruturasInstalar", "estruturasRemover",
   "realocar", "estruturasRealoca", "realocarRemover", "estruturasRealocarRemover",
   "equipamentos", "anguloExterno",
   "situacaoEstrutura", "familiaEstrutura", "estruturaSugerida", "estruturaDeclarada", "anotacaoPos",
-  "blocoRemovidoPos", "ramais", "guid", "anotacaoOriginal", "anotacaoOffset"];
+  "blocoRemovidoPos", "ramais", "guid", "anotacaoOriginal", "anotacaoOffset", "escalaAnotacao", "anotacaoBBox"];
 
 const copiar = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 const horaAgora = () => new Date().toLocaleTimeString("pt-BR", { hour12: false });
@@ -47,6 +47,7 @@ export function resetarEditor() {
   ed.histIdx = -1;
   ed.alteracoes = [];
   ed.clipboard = null;
+  ed.clipboardDesenho = null;
   ed.layersOcultas = new Set();
   ed.mostrarDesenho = true;
   ed.filtros = {
@@ -63,6 +64,7 @@ export function resetarEditor() {
   ed.textoSelecionado = null;
   ed.textoDrag = null;
   ed.pendenteCabo = null;
+  ed.pendenteDesenho = null;
   ed.transacao = null;
   ed.desenhoExtra = [];
   if (S.projeto) {
@@ -95,7 +97,10 @@ function pushHistorico(desc, snap) {
 function snapChave(snap) {
   if (!snap) return "";
   const { desenho, ...resto } = snap;
-  return JSON.stringify(resto);
+  // Entidades desenhadas pelo usuario entram no undo/redo; o desenho base do
+  // DXF continua fora (volume alto e imutavel durante a edicao normal).
+  const usuario = (desenho || []).filter((e) => e && e.usuario);
+  return JSON.stringify(resto) + "|u:" + JSON.stringify(usuario);
 }
 export function executar(desc, fn, ctx) {
   if (!S.projeto) return undefined;
@@ -314,6 +319,7 @@ function dadosPoste(p) {
     estruturaDeclarada: p.estruturaDeclarada, anotacaoPos: p.anotacaoPos ? copiar(p.anotacaoPos) : null,
     blocoRemovidoPos: p.blocoRemovidoPos ? copiar(p.blocoRemovidoPos) : null, ramais: p.ramais || "",
     guid: p.guid || "", anotacaoOriginal: !!p.anotacaoOriginal,
+    escalaAnotacao: p.escalaAnotacao || 1,
   };
 }
 function dadosTrecho(t) {
@@ -360,7 +366,7 @@ export function colarNaPosicao(mundo) {
     d.numero = num++;
     d.x = mundo[0] + item.rx; d.y = mundo[1] + item.ry;
     d.encontradoNoDxf = false; d.blocoDxf = ""; d.semDados = false;
-    d.guid = ""; d.anotacaoOriginal = false; d.anotacaoPos = null;
+    d.guid = ""; d.anotacaoOriginal = false; d.anotacaoPos = null; d.anotacaoBBox = null;
     const p = criarPoste(d);
     S.projeto.postes.push(p);
     mapa.set(item.dados.numero, p);
@@ -378,7 +384,7 @@ export function colarNaPosicao(mundo) {
     const comp = Math.hypot(b.x - a.x, b.y - a.y);
     d.metragem = Math.max(1, Math.round(comp));
     d.fonte = "EDITOR";
-    d.guid = ""; d.anotacaoOriginal = false; d.anotacaoPos = null;
+    d.guid = ""; d.anotacaoOriginal = false; d.anotacaoPos = null; d.anotacaoBBox = null;
     const t = criarTrecho(d);
     S.projeto.trechos.push(t);
     novosTrechos.push(t);
@@ -410,7 +416,7 @@ export function dividirTrecho(idx, mundo) {
   d2.inicio = [split[0], split[1]]; d2.fim = copiar(pts[1]);
   d2.fonte = t.fonte || "EDITOR";
   d2.metragem = Math.max(1, Math.round(total * (1 - u)));
-  d2.guid = ""; d2.anotacaoOriginal = false; d2.anotacaoPos = null;
+  d2.guid = ""; d2.anotacaoOriginal = false; d2.anotacaoPos = null; d2.anotacaoBBox = null;
   const t2 = criarTrecho(d2);
   t.destino = novo.numero;
   t.fim = [split[0], split[1]];
@@ -522,7 +528,7 @@ export function deslocarParalelo(dist, lado = 1) {
     d.inicio = [pts[0][0] + nx, pts[0][1] + ny];
     d.fim = [pts[1][0] + nx, pts[1][1] + ny];
     d.fonte = "EDITOR";
-    d.guid = ""; d.anotacaoOriginal = false; d.anotacaoPos = null;
+    d.guid = ""; d.anotacaoOriginal = false; d.anotacaoPos = null; d.anotacaoBBox = null;
     S.projeto.trechos.push(criarTrecho(d));
     criados++;
   }
@@ -717,4 +723,76 @@ export function removerTextoEditor(idx) {
   if (idx == null || idx < 0 || idx >= S.projeto.textos.length) return false;
   S.projeto.textos.splice(idx, 1);
   return true;
+}
+
+/* ------------------------------------------------- desenho livre (CAD) ---- */
+let seqDesenhoUsuario = 0;
+const r4 = (v) => Math.round((Number(v) || 0) * 10000) / 10000;
+function aciDesenho(cor) {
+  const c = Number(cor);
+  return Number.isFinite(c) && c >= 1 && c <= 255 ? Math.round(c) : 7;
+}
+function idEntidadeUsuario() {
+  seqDesenhoUsuario++;
+  return "U" + Date.now().toString(36) + "-" + seqDesenhoUsuario;
+}
+function primPolyUsuario(pts, fechada, cor) {
+  return {
+    t: "poly",
+    pts: pts.map((p) => [r4(p[0]), r4(p[1])]),
+    closed: !!fechada, fill: false, aci: aciDesenho(cor), lt: 0, ltS: 1,
+  };
+}
+function entidadeUsuario(tipo, prims) {
+  return {
+    tipo, camada: "DESENHO", bloco: "", insercao: null,
+    usuario: true, origemUsuario: "desenho", uid: idEntidadeUsuario(), prims,
+  };
+}
+export function criarEntidadeLinha(a, b, cor = 7) {
+  return entidadeUsuario("LINE", [primPolyUsuario([a, b], false, cor)]);
+}
+export function criarEntidadePolilinha(pts, fechada, cor = 7) {
+  return entidadeUsuario("LWPOLYLINE", [primPolyUsuario(pts, fechada, cor)]);
+}
+export function criarEntidadeRetangulo(a, b, cor = 7) {
+  const x1 = Math.min(a[0], b[0]), x2 = Math.max(a[0], b[0]);
+  const y1 = Math.min(a[1], b[1]), y2 = Math.max(a[1], b[1]);
+  return entidadeUsuario("LWPOLYLINE", [primPolyUsuario(
+    [[x1, y1], [x2, y1], [x2, y2], [x1, y2]], true, cor
+  )]);
+}
+export function criarEntidadeCirculo(centro, raio, cor = 7) {
+  const r = Math.max(0.01, r4(raio));
+  return entidadeUsuario("CIRCLE", [{
+    t: "circle", c: [r4(centro[0]), r4(centro[1])], r,
+    fill: false, aci: aciDesenho(cor), lt: 0, ltS: 1,
+  }]);
+}
+export function pontosArco(centro, raio, a0, a1) {
+  const c = [Number(centro[0]) || 0, Number(centro[1]) || 0];
+  const r = Math.max(0.01, Number(raio) || 0.01);
+  let ini = ((Number(a0) || 0) % 360 + 360) % 360;
+  let fim = ((Number(a1) || 0) % 360 + 360) % 360;
+  let sweep = fim - ini;
+  if (sweep <= 0.0001) sweep += 360;
+  const passos = Math.max(8, Math.min(96, Math.ceil(sweep / 5)));
+  const pts = [];
+  for (let i = 0; i <= passos; i++) {
+    const ang = ((ini + sweep * (i / passos)) * Math.PI) / 180;
+    pts.push([c[0] + Math.cos(ang) * r, c[1] + Math.sin(ang) * r]);
+  }
+  return pts;
+}
+export function criarEntidadeArco(centro, raio, a0, a1, cor = 7) {
+  const r = Math.max(0.01, r4(raio));
+  const pts = pontosArco(centro, r, a0, a1);
+  return entidadeUsuario("ARC", [primPolyUsuario(pts, false, cor)]);
+}
+export function adicionarEntidadeDesenho(ent) {
+  if (!S.projeto || !ent) return null;
+  if (!Array.isArray(S.projeto.desenho)) S.projeto.desenho = [];
+  S.projeto.desenho.push(ent);
+  S.projeto._desenhoRev = (S.projeto._desenhoRev || 0) + 1;
+  return ent;
 }

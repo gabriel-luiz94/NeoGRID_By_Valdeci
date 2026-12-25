@@ -9,6 +9,7 @@ import { candidatosBarramento, aplicarBarramento, obterPostesBase } from "./base
 import { listaLayers, deslocarParalelo, adicionarTextoEditor, atualizarTextoEditor, removerTextoEditor } from "./editor.js";
 import { buscarEstruturas, ESTRUTURAS } from "./estruturas-catalogo.js";
 import { ACOES_ATALHO, atalhoDe, definirAtalho, restaurarAtalhosPadrao, comboDoEvento } from "./atalhos.js";
+import { diagnosticarCompatibilidade } from "./diagnostico.js";
 
 export function criarModais(ctx) {
 /* ------------------------------------------------------------- modais ----- */
@@ -134,6 +135,7 @@ function abrirModalPoste(numero) {
       <div class="ep-field full"><span>Realocar a retirar (REALOCAR_REMOVER · ESTRUTURAS_REALOCAR_REMOVER) — realocadas retiradas deste poste; saem riscadas com X abaixo da bolha</span>
         <span class="ep-check-line"><input type="checkbox" id="epFPostRealocaRemFlag" ${p.realocarRemover ? "checked" : ""}> Realocar a retirar neste poste</span>
         <div class="ep-sugg-wrap"><input type="text" id="epFPostRealocaRem" autocomplete="off" value="${escapeHtml((p.estruturasRealocarRemover || []).join(", "))}" placeholder="Ex.: LD"><div class="ep-sugg-list" id="epSugRealocaRemList"></div></div></div>
+      <label class="ep-field"><span>Escala da anotação (1 = CadSuite)</span><input type="number" id="epFPostEscala" min="0.25" max="4" step="0.05" value="${Math.max(0.25, Math.min(4, Number(p.escalaAnotacao) || 1))}"></label>
       <label class="ep-field full"><span>Barramento (base operacional)</span><input type="text" id="epFPostBarr" value="${escapeHtml(p.baterramento || "")}" placeholder="Digite ou use Vincular barramento"></label>
       <label class="ep-field full"><span>Ramais (um por linha; ex.: RT 03 AA)</span><textarea id="epFPostRamais" rows="2" placeholder="RT 03 AA&#10;RM 02 BC">${escapeHtml(p.ramais || "")}</textarea></label>
     </div>${sug}
@@ -199,6 +201,7 @@ function abrirModalPoste(numero) {
         estruturasRealocarRemover,
         baterramento: String(bg.querySelector("#epFPostBarr").value || "").trim(),
         ramais: String(bg.querySelector("#epFPostRamais").value || "").replace(/\r/g, "").trim(),
+        escalaAnotacao: Math.max(0.25, Math.min(4, parseFloat(String(bg.querySelector("#epFPostEscala").value || "1").replace(",", ".")) || 1)),
       };
       fecharModal();
       const novaAltura = valores.altura > 0 ? valores.altura : 12;
@@ -230,6 +233,7 @@ function abrirModalPoste(numero) {
         p.estruturasRealocarRemover = valores.estruturasRealocarRemover;
         p.baterramento = valores.baterramento;
         p.ramais = valores.ramais;
+        p.escalaAnotacao = valores.escalaAnotacao;
         p.semDados = false;
         if (mudou) p.anotacaoOriginal = false;
         revalidarEstruturas(S.projeto);
@@ -259,6 +263,7 @@ function abrirModalCabo(idx) {
       <label class="ep-field"><span>Metragem (m)</span><input type="number" id="epFCaboMet" min="0" step="1" value="${t.metragem || ""}"></label>
       <label class="ep-field"><span>Condutor (eProject)</span><input type="text" id="epFCaboCond" value="${escapeHtml(t.condutor || "")}"></label>
       <label class="ep-field"><span>Fases</span><input type="text" id="epFCaboFases" value="${escapeHtml(t.fases || "")}"></label>
+      <label class="ep-field"><span>Escala da anotação (1 = CadSuite)</span><input type="number" id="epFCaboEscala" min="0.25" max="4" step="0.05" value="${Math.max(0.25, Math.min(4, Number(t.escalaAnotacao) || 1))}"></label>
       <label class="ep-field full"><span>Descrição final no desenho</span><input type="text" id="epFCaboDesc" value="${escapeHtml(t.descricao || "")}"></label>
       <label class="ep-field full"><span>Usar cabo do catálogo CadSuite (opcional)</span><select id="epFCaboCat">${optsCat}</select></label>
       ${t.condutorRemover ? `<label class="ep-field full"><span>Descrição a retirar</span><input type="text" id="epFCaboDescRem" value="${escapeHtml(t.descricaoRemover || "")}"></label>` : ""}
@@ -288,6 +293,7 @@ function abrirModalCabo(idx) {
         fases: bg.querySelector("#epFCaboFases").value.trim(),
         descricao: bg.querySelector("#epFCaboDesc").value.trim(),
         descRem: bg.querySelector("#epFCaboDescRem") ? bg.querySelector("#epFCaboDescRem").value.trim() : "",
+        escalaAnotacao: Math.max(0.25, Math.min(4, parseFloat(String(bg.querySelector("#epFCaboEscala").value || "1").replace(",", ".")) || 1)),
         metRaw,
       };
       fecharModal();
@@ -306,6 +312,7 @@ function abrirModalCabo(idx) {
         if (mudou) t.anotacaoOriginal = false;
         if (valores.descRem) t.descricaoRemover = valores.descRem;
         t.metragem = novaMet;
+        t.escalaAnotacao = valores.escalaAnotacao;
         const auto = descricaoFinal(t.condutor, t.rede, t.fases);
         if (auto.descricao === t.descricao && auto.mapeamento === "exato") t.mapeamento = "exato";
         else if (t.descricao === String(t.condutor || "").trim() && auto.mapeamento === "original") t.mapeamento = "original";
@@ -943,10 +950,159 @@ function abrirModalAtalhos() {
   });
 }
 
+function abrirModalAjuda() {
+  const at = (id) => escapeHtml(atalhoDe(id) || "");
+  const html = `
+    <h2>Guia rápido</h2>
+    <div class="ep-modal-sub">Do arquivo do eProject ao DXF pronto para o CadSuite, com editor 2D no estilo CAD.</div>
+    <div class="ep-help-grid">
+      <section class="ep-help-card">
+        <h4>1 · Abrir e analisar</h4>
+        <p>Escolha o <b>DXF/DWG</b> do eProject e o <b>XLSX</b> (opcional quando o DXF já tem os dados) e clique em <b>Analisar</b>.
+        Para começar do zero, use <b>Novo desenho</b>. O DWG é convertido internamente (acadrust), sem instalar CAD.
+        Abra o <b>Diagnóstico</b> para ver o que foi reconhecido.</p>
+        <h4>2 · Editar a rede</h4>
+        <p>Use <b>Selecionar</b> para arrastar postes, cabos, bolhas e textos. Use as ferramentas <b>Poste</b>, <b>Cabo MT</b>, <b>Cabo BT</b>,
+        <b>Dividir</b>, <b>Aparar</b> e <b>Estender</b> para alterar a rede. Postes e cabos abrem edição com duplo clique.</p>
+        <h4>3 · Desenhar no programa</h4>
+        <p>As ferramentas <b>Linha</b>, <b>Polilinha</b>, <b>Retângulo</b>, <b>Círculo</b> e <b>Arco</b> criam geometria livre na camada
+        <b>DESENHO</b>. Selecione e arraste para mover, use os grips para editar vértices, <b>Ctrl+E</b> para girar,
+        <b>Ctrl+C</b>/<b>Ctrl+V</b> para duplicar e <b>Del</b> para excluir.
+        Tudo vai para o DXF final e para o JSON.</p>
+      </section>
+      <section class="ep-help-card">
+        <h4>Atalhos essenciais</h4>
+        <div class="ep-help-keys">
+          <span><kbd>${at("selecionar")}</kbd> Selecionar</span>
+          <span><kbd>${at("mover")}</kbd> Mover</span>
+          <span><kbd>${at("poste")}</kbd> Poste</span>
+          <span><kbd>${at("cabo-mt")}</kbd> Cabo MT</span>
+          <span><kbd>${at("cabo-bt")}</kbd> Cabo BT</span>
+          <span><kbd>${at("texto")}</kbd> Texto</span>
+          <span><kbd>${at("linha")}</kbd> Linha</span>
+          <span><kbd>${at("polilinha")}</kbd> Polilinha</span>
+          <span><kbd>${at("retangulo")}</kbd> Retângulo</span>
+          <span><kbd>${at("circulo")}</kbd> Círculo</span>
+          <span><kbd>${at("arco")}</kbd> Arco</span>
+          <span><kbd>${at("enquadrar")}</kbd> Enquadrar</span>
+          <span><kbd>${at("snap")}</kbd> Snap</span>
+          <span><kbd>${at("grade")}</kbd> Grade</span>
+          <span><kbd>${at("orto")}</kbd> Orto</span>
+          <span><kbd>${at("desfazer")}</kbd> Desfazer</span>
+          <span><kbd>${at("comando")}</kbd> Comando</span>
+          <span><kbd>${at("ajuda")}</kbd> Guia rápido</span>
+        </div>
+        <h4>Navegação</h4>
+        <p>Roda do mouse = zoom · botão do meio (ou Espaço + arrastar) = mover a vista · duplo clique = editar ·
+        <b>Esc</b> cancela a ferramenta atual · <b>Enter</b> conclui a polilinha.</p>
+        <p>Na linha de comando funcionam <b>LINHA</b>, <b>PL</b>, <b>REC</b>, <b>CI</b>, <b>ARCO</b>, <b>POSTE</b>, <b>CABOMT</b>,
+        <b>DIAGNOSTICO</b> e <b>AJUDA</b>. Digite <b>AJUDA</b> na linha para abrir este guia.</p>
+      </section>
+    </div>
+    <div class="ep-modal-actions">
+      <div class="left"><button class="ep-btn small" id="epAjudaAtalhos" type="button">Configurar atalhos</button></div>
+      <button class="ep-btn" data-fechar type="button">Fechar</button>
+    </div>`;
+  abrirModal(html, (bg) => {
+    bg.querySelector("#epAjudaAtalhos")?.addEventListener("click", () => abrirModalAtalhos());
+  });
+}
+
+function abrirModalDiagnostico() {
+  const d = diagnosticarCompatibilidade({
+    dxfTexto: S.dxf && S.dxf.text,
+    dxfRes: S.dxfRes || null,
+    xls: S.xlsRes || null,
+    projeto: S.projeto || null,
+    dwgInfo: S.dwgInfo || (S.dxf && S.dxf.dwgInfo) || null,
+  });
+  const badge = (ok, txt) => `<span class="ep-diag-badge ${ok ? "ok" : "warn"}">${escapeHtml(txt)}</span>`;
+  const sec = (titulo, corpo, estado) => `
+    <section class="ep-diag-sec">
+      <div class="ep-diag-head"><h4>${escapeHtml(titulo)}</h4>${estado || ""}</div>
+      ${corpo}
+    </section>`;
+  let html = `
+    <h2>Diagnóstico de compatibilidade</h2>
+    <div class="ep-modal-sub">Confere o que o Pre-processador reconhece no DWG/DXF/XLSX e valida o DXF gerado (round-trip).</div>`;
+  if (!d.dwg && !d.dxf && !d.xlsx) {
+    html += `<div class="ep-info-box">Nenhum arquivo carregado. Abra o DXF/DWG e o XLSX e rode a análise para ver o diagnóstico completo.</div>`;
+  }
+  // DWG
+  if (d.dwg) {
+    html += sec("DWG", `<p><b>${escapeHtml(d.dwg.nome)}</b> convertido para DXF via <b>${escapeHtml(d.dwg.conversor)}</b>.
+      A conversão nativa usa <code>acadrust</code> (não exige CAD instalado). Se a leitura falhar, o programa tenta ODA File Converter / Teigha / dwg2dxf.</p>`,
+      badge(true, "convertido"));
+  } else {
+    html += sec("DWG", `<p class="ep-diag-muted">Nenhum DWG carregado nesta sessão. Formatos DWG são abertos pela conversão nativa <code>acadrust</code> (R12 a 2018) com fallback para conversores externos instalados.</p>`, badge(false, "não usado"));
+  }
+  // DXF
+  if (d.dxf) {
+    const chips = (d.dxf.tipos || []).map(([t, n]) =>
+      `<span class="ep-diag-chip ${ENTIDADES_OK.has(t) ? "" : "warn"}">${escapeHtml(t)} <b>${n}</b></span>`).join("");
+    const lim = (d.dxf.naoSuportadas || []).length
+      ? `<div class="ep-diag-list">${d.dxf.naoSuportadas.map((x) =>
+        `<div><b>${escapeHtml(x.tipo)} (${x.qtd})</b> — ${escapeHtml(x.nota)}</div>`).join("")}</div>`
+      : `<p class="ep-diag-ok">Todos os tipos de entidade encontrados são reconhecidos pelo visualizador.</p>`;
+    html += sec("DXF",
+      `<p>Versão <b>${escapeHtml(d.dxf.versao || "?")}</b> · <b>${d.dxf.total}</b> entidade(s) na seção ENTITIES` +
+      (d.dxf.blocos || d.dxf.cabos ? ` · <b>${d.dxf.blocos}</b> poste(s) e <b>${d.dxf.cabos}</b> cabo(s) reconhecidos` : "") +
+      ` · XDATA CadSuite: <b>${d.dxf.xdataCadsuite ? "sim" : "não"}</b> · linetypes: <b>${d.dxf.ltDefs || 0}</b></p>
+       <div class="ep-diag-chips">${chips || '<span class="ep-diag-muted">Sem entidades em ENTITIES.</span>'}</div>
+       ${lim}`,
+      badge((d.dxf.naoSuportadas || []).length === 0, (d.dxf.naoSuportadas || []).length ? `${d.dxf.naoSuportadas.length} tipo(s) limitado(s)` : "compatível"));
+  } else {
+    html += sec("DXF", `<p class="ep-diag-muted">Nenhum DXF carregado.</p>`, "");
+  }
+  // XLSX
+  if (d.xlsx) {
+    html += sec("XLSX",
+      `<p><b>${d.xlsx.abas}</b> abas · <b>${d.xlsx.postes}</b> postes · <b>${d.xlsx.redes}</b> linhas de rede
+       (<b>${d.xlsx.redesSemDados}</b> sem condutor/operação) · <b>${d.xlsx.estruturas}</b> estruturas · <b>${d.xlsx.equipamentos}</b> equipamentos
+       · UTM zona <b>${escapeHtml(d.xlsx.utmZona != null ? String(d.xlsx.utmZona) : "—")}</b></p>` +
+      ((d.xlsx.faltando || []).length
+        ? `<p class="ep-diag-warn">Abas opcionais ausentes: ${escapeHtml(d.xlsx.faltando.join(", "))}</p>`
+        : `<p class="ep-diag-ok">Todas as abas esperadas foram encontradas.</p>`),
+      badge((d.xlsx.faltando || []).length === 0, "lido"));
+  } else {
+    html += sec("XLSX", `<p class="ep-diag-muted">Nenhum XLSX carregado (opcional quando o DXF já contém os dados).</p>`, "");
+  }
+  // Saída
+  if (d.saida) {
+    if (d.saida.erro) {
+      html += sec("Saída gerada", `<p class="ep-diag-warn">Falha ao gerar/validar o DXF: ${escapeHtml(d.saida.erro)}</p>`, badge(false, "erro"));
+    } else {
+      const chipsOut = (d.saida.tipos || []).slice(0, 14).map(([t, n]) =>
+        `<span class="ep-diag-chip">${escapeHtml(t)} <b>${n}</b></span>`).join("");
+      html += sec("Saída gerada (DXF CadSuite)",
+        `<p>DXF AC1015 · <b>${(d.saida.bytes / 1024).toFixed(0)} KB</b> · <b>${d.saida.entidades}</b> entidade(s) ·
+         XDATA CadSuite: <b>${d.saida.xdataCadsuite ? "sim" : "não"}</b></p>
+         <p>Esperado: <b>${d.saida.postes}</b> postes, <b>${d.saida.trechos}</b> cabos, <b>${d.saida.textos}</b> textos livres,
+         <b>${d.saida.desenhoUsuario}</b> desenho(s) do editor.<br>
+         Relido do DXF gerado: <b>${d.saida.postesRelidos}</b> postes, <b>${d.saida.cabosRelidos}</b> cabos.</p>
+         <div class="ep-diag-chips">${chipsOut}</div>
+         ${d.saida.roundTripOk
+           ? `<p class="ep-diag-ok">Round-trip conferido: o DXF gerado relê a mesma quantidade de postes e cabos.</p>`
+           : `<p class="ep-diag-warn">Divergência no round-trip: confira postes/cabos relidos acima.</p>`}`,
+        badge(d.saida.roundTripOk, d.saida.roundTripOk ? "round-trip OK" : "revisar"));
+    }
+  } else {
+    html += sec("Saída gerada (DXF CadSuite)", `<p class="ep-diag-muted">Clique em <b>Analisar</b> para gerar e validar a saída.</p>`, "");
+  }
+  html += `<div class="ep-modal-actions"><div class="left"></div><button class="ep-btn" data-fechar type="button">Fechar</button></div>`;
+  abrirModal(html);
+}
+
+const ENTIDADES_OK = new Set([
+  "LINE", "LWPOLYLINE", "POLYLINE", "VERTEX", "SEQEND", "CIRCLE", "ARC", "ELLIPSE",
+  "SOLID", "TRACE", "3DFACE", "POINT", "HATCH", "TEXT", "MTEXT", "ATTRIB", "INSERT",
+]);
+
 return {
   abrirModalPoste, abrirModalCabo, fecharModal,
   abrirModalVincularBarramento, abrirModalVincularTodos, abrirModalCabosLote,
   abrirModalOffset, abrirModalCamadas, abrirModalAlteracoes, abrirModalPonte,
   abrirModalFind, abrirModalArruamento, abrirModalTexto, abrirModalTextoDxf, abrirModalAtalhos,
+  abrirModalAjuda, abrirModalDiagnostico,
 };
 }

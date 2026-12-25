@@ -73,8 +73,10 @@ export function criarPoste(d) {
     encontradoNoDxf: !!d.encontradoNoDxf, semDados: !!d.semDados,
     blocoDxf: d.blocoDxf || "", escalaX: d.escalaX || 1, escalaY: d.escalaY || 1,
     baterramento: d.baterramento || "", baseVinculo: d.baseVinculo || null, anotacaoPos: d.anotacaoPos || null,
+    anotacaoBBox: Array.isArray(d.anotacaoBBox) ? d.anotacaoBBox.slice() : null,
     blocoRemovidoPos: d.blocoRemovidoPos || null, ramais: d.ramais || "",
     guid: d.guid || "", anotacaoOriginal: !!d.anotacaoOriginal, anotacaoOffset: d.anotacaoOffset || null,
+    escalaAnotacao: Number(d.escalaAnotacao) > 0 ? Math.max(0.25, Math.min(4, Number(d.escalaAnotacao))) : 1,
     estruturasManter: d.estruturasManter || [], estruturasInstalar: d.estruturasInstalar || [],
     estruturasRemover: d.estruturasRemover || [],
     realocar: !!d.realocar, estruturasRealoca: d.estruturasRealoca || [],
@@ -129,6 +131,8 @@ export function criarTrecho(d) {
     mapeamento: d.mapeamento || "", mapeamentoRemover: d.mapeamentoRemover || "",
     avisoCondutor: d.avisoCondutor || "", guid: d.guid || "", anotacaoOriginal: !!d.anotacaoOriginal,
     anotacaoPos: d.anotacaoPos || null, anotacaoOffset: d.anotacaoOffset || null,
+    anotacaoBBox: Array.isArray(d.anotacaoBBox) ? d.anotacaoBBox.slice() : null,
+    escalaAnotacao: Number(d.escalaAnotacao) > 0 ? Math.max(0.25, Math.min(4, Number(d.escalaAnotacao))) : 1,
   };
   Object.defineProperty(t, "id", {
     get() { return `${this.rede}:P${this.origem}-P${this.destino}`; }, enumerable: true,
@@ -163,6 +167,7 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
     utmZona: xlsx ? xlsx.utmZona : null,
     hemisferio: xlsx ? xlsx.hemisferio : "S",
     blocosOriginais: dxf ? { ...(dxf.blocosGeometria || {}) } : {},
+    ltDefs: dxf ? { ...(dxf.ltDefs || {}) } : {},
     blocosCadsuite: BLOCOS_CADSUITE,
     textos: [],
     desenho: dxf ? (dxf.desenho || []).filter((e) => !camadaGerenciada(e)) : [],
@@ -250,7 +255,8 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
         baterramento: b.baterramento || "", ramais: b.ramais || "",
         encontradoNoDxf: true, blocoDxf: b.nome,
         escalaX: b.escalaX, escalaY: b.escalaY, guid: b.guid, anotacaoOriginal: b.anotacaoOriginal,
-        anotacaoPos: b.anotacaoPos || null,
+        anotacaoPos: b.anotacaoPos || null, anotacaoBBox: b.anotacaoBBox || null,
+        escalaAnotacao: b.escalaAnotacao || 1,
       }));
     }
     postes.sort((a, b) => a.numero - b.numero);
@@ -268,6 +274,8 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
         p.escalaX = b.escalaX; p.escalaY = b.escalaY;
         p.guid = b.guid || ""; p.anotacaoOriginal = !!b.anotacaoOriginal;
         p.anotacaoPos = b.anotacaoPos || null;
+        p.anotacaoBBox = Array.isArray(b.anotacaoBBox) ? b.anotacaoBBox.slice() : p.anotacaoBBox;
+        if (b.escalaAnotacao) p.escalaAnotacao = b.escalaAnotacao;
         p.realocar = !!b.realocar; p.estruturasRealoca = (b.estruturasRealoca || []).slice();
         p.realocarRemover = !!b.realocarRemover; p.estruturasRealocarRemover = (b.estruturasRealocarRemover || []).slice();
         if (p.semDados) {
@@ -295,6 +303,8 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
           p.escalaX = melhor.escalaX; p.escalaY = melhor.escalaY;
           p.guid = melhor.guid || ""; p.anotacaoOriginal = !!melhor.anotacaoOriginal;
           p.anotacaoPos = melhor.anotacaoPos || null;
+          p.anotacaoBBox = Array.isArray(melhor.anotacaoBBox) ? melhor.anotacaoBBox.slice() : p.anotacaoBBox;
+          if (melhor.escalaAnotacao) p.escalaAnotacao = melhor.escalaAnotacao;
           p.realocar = !!melhor.realocar; p.estruturasRealoca = (melhor.estruturasRealoca || []).slice();
           p.realocarRemover = !!melhor.realocarRemover; p.estruturasRealocarRemover = (melhor.estruturasRealocarRemover || []).slice();
           if (!p.estruturasTodas().length) {
@@ -382,6 +392,8 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
       t.inicio = c.inicio; t.fim = c.fim;
       t.guid = c.guid || ""; t.anotacaoOriginal = !!c.anotacaoOriginal;
       t.anotacaoPos = c.anotacaoPos || null;
+      t.anotacaoBBox = Array.isArray(c.anotacaoBBox) ? c.anotacaoBBox.slice() : t.anotacaoBBox;
+      if (c.escalaAnotacao) t.escalaAnotacao = c.escalaAnotacao;
       if (!t.condutor && c.condutor) { t.condutor = c.condutor; t.fases = t.fases || c.fases; }
       if (!t.condutorRemover && c.condutorRemover) {
         t.condutorRemover = c.condutorRemover; t.fasesRemover = t.fasesRemover || c.fasesRemover;
@@ -418,6 +430,7 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
         textoOriginal: c.texto, fonte: "DXF", inicio: c.inicio, fim: c.fim, metragem: c.metragem,
         metragemRemover: c.metragemRemover || null,
         guid: c.guid, anotacaoOriginal: c.anotacaoOriginal, anotacaoPos: c.anotacaoPos || null,
+        anotacaoBBox: c.anotacaoBBox || null, escalaAnotacao: c.escalaAnotacao || 1,
       });
       if (t.operacao === "Removendo" && !t.condutor && t.condutorRemover) {
         t.condutor = t.condutorRemover; t.fases = t.fasesRemover;
@@ -492,11 +505,11 @@ const CAMPOS_POSTE = ["numero", "x", "y", "rotacao", "operacao", "tipo", "materi
   "estruturasManter", "estruturasInstalar", "estruturasRemover", "equipamentos", "anguloExterno",
   "realocar", "estruturasRealoca", "realocarRemover", "estruturasRealocarRemover",
   "situacaoEstrutura", "familiaEstrutura", "estruturaSugerida", "estruturaDeclarada", "anotacaoPos",
-  "blocoRemovidoPos", "ramais", "guid", "anotacaoOriginal", "anotacaoOffset"];
+  "blocoRemovidoPos", "ramais", "guid", "anotacaoOriginal", "anotacaoOffset", "escalaAnotacao", "anotacaoBBox"];
 const CAMPOS_TRECHO = ["rede", "origem", "destino", "operacao", "condutor", "fases", "condutorRemover",
   "fasesRemover", "metragem", "metragemRemover", "textoOriginal", "distanciaGps", "distanciaTrena",
   "fonte", "inicio", "fim", "descricao", "descricaoRemover", "mapeamento", "mapeamentoRemover", "avisoCondutor",
-  "guid", "anotacaoOriginal", "anotacaoPos", "anotacaoOffset"];
+  "guid", "anotacaoOriginal", "anotacaoPos", "anotacaoOffset", "escalaAnotacao", "anotacaoBBox"];
 
 export function snapshotEditavel(projeto) {
   const copiar = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
@@ -562,6 +575,7 @@ export function projetoParaJson(projeto) {
       anguloExterno: p.anguloExterno, baterramento: p.baterramento || "",
       baseVinculo: p.baseVinculo || null, ramais: p.ramais || "",
       anotacaoPos: p.anotacaoPos || null, blocoRemovidoPos: p.blocoRemovidoPos || null,
+      escalaAnotacao: p.escalaAnotacao || 1,
     })),
     trechos: projeto.trechos.map((t) => ({
       id: t.id, rede: t.rede, origem: t.origem, destino: t.destino,
@@ -570,8 +584,14 @@ export function projetoParaJson(projeto) {
       metragemRemover: t.metragemRemover, textoOriginal: t.textoOriginal,
       fonte: t.fonte, inicio: t.inicio, fim: t.fim, descricao: t.descricao,
       descricaoRemover: t.descricaoRemover, mapeamento: t.mapeamento,
+      escalaAnotacao: t.escalaAnotacao || 1,
     })),
     textos: projeto.textos || [],
+    desenhoUsuario: (projeto.desenho || []).filter((e) => e && e.usuario).map((e) => ({
+      uid: e.uid || "", tipo: e.tipo, camada: e.camada || "DESENHO",
+      prims: (e.prims || []).map((p) => ({ t: p.t, pts: p.pts, closed: !!p.closed,
+        c: p.c, r: p.r, p: p.p, txt: p.txt, h: p.h, rot: p.rot, aci: p.aci || 7 })),
+    })),
     problemas: projeto.problemas,
     arruamento: projeto.arruamento ? {
       fonte: projeto.arruamento.fonte, vias: projeto.arruamento.vias,

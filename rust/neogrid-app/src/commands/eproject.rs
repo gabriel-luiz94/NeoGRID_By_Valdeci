@@ -250,3 +250,21 @@ pub async fn eproject_http_post(
     .await
 }
 
+#[tauri::command(rename_all = "camelCase")]
+pub fn eproject_calcular(payload: String) -> serde_json::Value {
+    let valor: serde_json::Value = match serde_json::from_str(&payload) {
+        Ok(v) => v,
+        Err(e) => return serde_json::json!({"ok": false, "error": format!("JSON invalido: {e}")}),
+    };
+    let modo = valor.get("modo").and_then(|v| v.as_str()).unwrap_or("rede").to_lowercase();
+    let resultado = if modo == "salvo" {
+        let conteudo = valor.get("conteudo").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        neogrid_calculo::recalcular_salvo(&conteudo)
+    } else {
+        neogrid_calculo::calcular_rede_payload(&valor)
+    };
+    match resultado {
+        Ok(r) => r,
+        Err(e) => serde_json::json!({"ok": false, "error": e}),
+    }
+}

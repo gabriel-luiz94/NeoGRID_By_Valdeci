@@ -147,6 +147,8 @@ import { listen } from '../../vendor/tauri/event.js';
         path: path || '',
         content: content == null ? '' : String(content),
       }),
+      eprojectCalcular: (payload) => invoke('eproject_calcular', { payload: payload || '' }),
+      
       eprojectHttpPost: (url, headers, body, timeoutMs) => invoke('eproject_http_post', {
         url: url || '',
         headers: headers || null,

@@ -7,10 +7,14 @@ export const LS = {
   modo: "neogrid_eproject_modo_blocos",
   mapa: "neogrid_eproject_mapa",
   ia: "neogrid_eproject_ia",
+  sidebar: "neogrid_eproject_sidebar",
+  calculo: "neogrid_eproject_calculo",
 };
 
 export const S = {
   dxf: null,          // { name, path, text }
+  dwgInfo: null,      // { nome, conversor, caminho } quando aberto via DWG
+  dxfRes: null,       // resultado de lerDxf usado na última análise
   xlsx: null,         // { name, path, buffer }
   xlsRes: null,
   projeto: null,
@@ -19,6 +23,8 @@ export const S = {
   filtroProb: "todos",
   filtroCabo: "todos",
   opcoes: { reconciliar: true, sugerirEstruturas: true, usarAnotacaoOriginal: false, toleranciaPoste: 5 },
+  sidebarOculta: false,
+  calculo: { resultado: null, carregando: false, erro: null, mostrarVisual: true, mostrarAngulos: true, area: "urbana", filtro: "todos", selecionado: null, desatualizado: false },
   mapa: { on: false, fonte: "esri", opacidade: 60, baseOn: false, baseOpacidade: 55, fundoClaro: false },
   base: null,
   baseRevisao: null,
@@ -30,6 +36,7 @@ export const S = {
     selecionados: new Set(),
     historico: [], histIdx: -1, alteracoes: [],
     clipboard: null,
+    clipboardDesenho: null,
     desenhoExtra: [],
     layersOcultas: new Set(),
     mostrarDesenho: true,
@@ -40,7 +47,10 @@ export const S = {
     marquee: null, arrastandoAnot: null, arrastandoAnotCabo: null, arrastandoRemovido: null, textoSelecionado: null, textoDrag: null,
     arrastando: null, arrastandoDxf: null, dxfSel: null,
     pendenteCabo: null,
+    pendenteDesenho: null,
+    corDesenho: 7,
     mouseMundo: null,
+    mouseScreen: null,
     atalhos: {},
     ponte: { ativo: false, caminho: "", ultimoMtime: 0, timer: 0, ultimoTexto: "" },
     arrastandoView: null,
@@ -95,6 +105,15 @@ export function carregarPreferencias() {
     const ia = JSON.parse(localStorage.getItem(LS.ia) || "null");
     if (ia) Object.assign(S.ia.cfg, ia);
   } catch (e) { /* */ }
+  try { S.sidebarOculta = localStorage.getItem(LS.sidebar) === "1"; } catch (e) { /* */ }
+  try {
+    const calc = JSON.parse(localStorage.getItem(LS.calculo) || "null");
+    if (calc) {
+      if (calc.area === "rural" || calc.area === "urbana") S.calculo.area = calc.area;
+      if (typeof calc.mostrarVisual === "boolean") S.calculo.mostrarVisual = calc.mostrarVisual;
+      if (typeof calc.mostrarAngulos === "boolean") S.calculo.mostrarAngulos = calc.mostrarAngulos;
+    }
+  } catch (e) { /* */ }
   sincronizarPreferenciasUI();
 }
 export function salvarOpcoes() {
@@ -130,6 +149,9 @@ export function sincronizarPreferenciasUI() {
     }
   }
   if ($("#epBuscaCabos")) $("#epBuscaCabos").value = S.filtroCaboTexto || "";
+  if ($("#epCalcArea")) $("#epCalcArea").value = S.calculo.area === "rural" ? "rural" : "urbana";
+  if ($("#epCalcVisual")) $("#epCalcVisual").checked = !!S.calculo.mostrarVisual;
+  if ($("#epCalcAngulos")) $("#epCalcAngulos").checked = !!S.calculo.mostrarAngulos;
   if ($("#epIaKey")) {
     $("#epIaKey").value = S.ia.cfg.apiKey || "";
     $("#epIaModel").value = S.ia.cfg.model || "";

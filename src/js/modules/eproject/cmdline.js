@@ -4,7 +4,7 @@ export const COMANDOS = [
   { nome: "POSTE", aliases: ["P", "PT"], desc: "Criar poste (opcional: POSTE x,y)", acao: "poste" },
   { nome: "CABOMT", aliases: ["C", "CMT", "LINHAMT"], desc: "Criar cabo MT (opcional: CABOMT P1 P2)", acao: "cabo-mt" },
   { nome: "CABOBT", aliases: ["B", "CBT", "LINHABT"], desc: "Criar cabo BT (opcional: CABOBT P1 P2)", acao: "cabo-bt" },
-  { nome: "CABO", aliases: ["CABO", "LINHA"], desc: "Criar cabo: CABO MT P1 P2 ou CABO BT P1 P2", acao: "cabo" },
+  { nome: "CABO", aliases: ["CABO", "CABOS"], desc: "Criar cabo: CABO MT P1 P2 ou CABO BT P1 P2", acao: "cabo" },
   { nome: "SELECIONAR", aliases: ["V", "SEL", "SELECT"], desc: "Ferramenta selecionar (ou SELECIONAR TUDO / NENHUM)", acao: "selecionar" },
   { nome: "MOVER", aliases: ["M", "MOVE"], desc: "Ferramenta mover postes", acao: "mover" },
   { nome: "DIVIDIR", aliases: ["D", "DIV", "SPLIT"], desc: "Dividir cabo", acao: "dividir" },
@@ -12,6 +12,11 @@ export const COMANDOS = [
   { nome: "ESTENDER", aliases: ["E", "EXTEND"], desc: "Estender cabo", acao: "estender" },
   { nome: "ANOTACAO", aliases: ["R", "ANOT", "MOVERANOT"], desc: "Mover a anotacao (bolha/texto) do poste no desenho", acao: "anotacao" },
   { nome: "TEXTO", aliases: ["T", "MTEXT", "TEXT"], desc: "Inserir texto MTEXT (opcional: TEXTO texto livre)", acao: "texto" },
+  { nome: "LINHA", aliases: ["L", "LINE"], desc: "Desenhar linha (clique nos pontos; Esc encerra)", acao: "linha" },
+  { nome: "POLILINHA", aliases: ["PL", "PLINE", "POLYLINE"], desc: "Desenhar polilinha (clique nos vertices; Enter conclui)", acao: "polilinha" },
+  { nome: "RETANGULO", aliases: ["REC", "RECT", "RECTANGLE"], desc: "Desenhar retangulo por dois cantos", acao: "retangulo" },
+  { nome: "CIRCULO", aliases: ["CI", "CIRC", "CIRCLE"], desc: "Desenhar circulo (centro e raio)", acao: "circulo" },
+  { nome: "ARCO", aliases: ["ARC"], desc: "Desenhar arco (centro, inicio e fim)", acao: "arco" },
   { nome: "DESFAZER", aliases: ["U", "UNDO"], desc: "Desfazer", acao: "desfazer" },
   { nome: "REFAZER", aliases: ["RE", "REDO"], desc: "Refazer", acao: "refazer" },
   { nome: "COPIAR", aliases: ["CO", "COPY"], desc: "Copiar selecao", acao: "copiar" },
@@ -19,6 +24,9 @@ export const COMANDOS = [
   { nome: "APAGAR", aliases: ["DEL", "ERASE", "EXCLUIR"], desc: "Excluir selecao/texto", acao: "excluir" },
   { nome: "ORGANIZAR", aliases: ["AUTO", "ORG"], desc: "Organizar anotacoes automaticamente", acao: "organizar" },
   { nome: "OFFSET", aliases: ["DESLOCAR", "OFF"], desc: "Offset paralelo dos cabos selecionados", acao: "offset" },
+  { nome: "CALCULAR", aliases: ["CALC", "CALCULO", "ESFORCO"], desc: "Calcular esforco da rede (motor Rust)", acao: "calcular" },
+  { nome: "ANOTMAIS", aliases: ["AUMENTARANOT", "ESCALA+"], desc: "Aumentar a escala da anotacao selecionada (+0,1)", acao: "anotMais" },
+  { nome: "ANOTMENOS", aliases: ["DIMINUIRANOT", "ESCALA-"], desc: "Diminuir a escala da anotacao selecionada (-0,1)", acao: "anotMenos" },
   { nome: "LOCALIZAR", aliases: ["FIND", "PROCURAR"], desc: "Localizar e substituir", acao: "find" },
   { nome: "CAMADAS", aliases: ["LAYERS", "FILTROS"], desc: "Camadas e filtros do desenho", acao: "camadas" },
   { nome: "ALTERACOES", aliases: ["HISTORY", "HIST"], desc: "Relatorio de alteracoes", acao: "alteracoes" },
@@ -27,14 +35,17 @@ export const COMANDOS = [
   { nome: "PONTE", aliases: ["NANOCAD", "BRIDGE"], desc: "Ponte nanoCAD", acao: "ponte" },
   { nome: "FUNDO", aliases: ["IMPORTARFUNDO", "BG"], desc: "Importar DXF de fundo", acao: "fundo" },
   { nome: "ANALISAR", aliases: ["PROCESSAR", "REANALISAR"], desc: "Analisar DXF + XLSX", acao: "analisar" },
+  { nome: "NOVO", aliases: ["NOVODESENHO", "LIMPARPROJETO"], desc: "Criar desenho vazio para desenhar no NeoGrid", acao: "novo" },
   { nome: "DXF", aliases: ["GERAR", "EXPORTAR"], desc: "Gerar DXF final", acao: "dxf" },
   { nome: "JSON", aliases: ["EXPORTARJSON"], desc: "Salvar JSON normalizado", acao: "json" },
   { nome: "ENQUADRAR", aliases: ["FIT", "ZOOM", "Z"], desc: "Enquadrar o desenho", acao: "enquadrar" },
   { nome: "SNAP", aliases: ["OSNAP"], desc: "Alternar snap em postes/cabos", acao: "snap" },
   { nome: "GRADE", aliases: ["GRID"], desc: "Alternar snap na grade", acao: "grade" },
   { nome: "ORTO", aliases: ["ORTHO"], desc: "Alternar orto", acao: "orto" },
-  { nome: "AJUDA", aliases: ["HELP", "?"], desc: "Listar comandos", acao: "ajuda" },
+  { nome: "AJUDA", aliases: ["HELP", "GUIA", "?"], desc: "Abrir o guia rapido de uso", acao: "ajuda" },
+  { nome: "DIAGNOSTICO", aliases: ["COMPATIBILIDADE", "CHECK", "DIAG"], desc: "Verificar compatibilidade DWG/DXF/XLSX e saidas", acao: "diagnostico" },
   { nome: "LIMPAR", aliases: ["CLEAR", "CLS"], desc: "Limpar a linha de comando", acao: "limpar" },
+  { nome: "PAINEL", aliases: ["SIDEBAR", "LATERAL"], desc: "Mostrar/ocultar o painel lateral", acao: "sidebar" },
 ];
 
 function normTxt(s) {
@@ -128,10 +139,6 @@ export function iniciarCommandLine(executar) {
     if (res.erro) { log(res.erro, "err"); return; }
     try {
       if (res.acao === "limpar") { limpar(); wrap.classList.add("has-history"); log("Linha de comando limpa.", "info"); return; }
-      if (res.acao === "ajuda") {
-        log("Comandos: " + COMANDOS.map((c) => c.nome).join(", "), "info");
-        return;
-      }
       const r = executar(res, { log, fecharSug, blur: () => input.blur() });
       if (r && typeof r.then === "function") r.catch((e) => log(String(e && e.message || e), "err"));
       else input.blur();

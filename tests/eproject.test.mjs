@@ -4,8 +4,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mapear, descricaoFinal } from "../src/js/modules/eproject/catalogo.js";
-import { lerDxf, escreverDxf } from "../src/js/modules/eproject/dxf.js";
-import { analisar, resumo, snapshotEditavel, restaurarEditavel, criarPoste } from "../src/js/modules/eproject/analise.js";
+import { lerDxf, escreverDxf, diagnosticoDxf } from "../src/js/modules/eproject/dxf.js";
+import { diagnosticarCompatibilidade } from "../src/js/modules/eproject/diagnostico.js";
+import { analisar, resumo, snapshotEditavel, restaurarEditavel, criarPoste, criarTrecho } from "../src/js/modules/eproject/analise.js";
 import { utmParaLatLon, latLonParaUtm } from "../src/js/modules/eproject/mapa.js";
 import { corAciAdaptativa } from "../src/js/modules/eproject/dxf.js";
 import { anotacaoPoste, anotacaoCabo, ANOT, bboxAnotacao, contextoAnotacoesCabos, linhasRamaisPoste } from "../src/js/modules/eproject/anotacao.js";
@@ -17,6 +18,7 @@ import { S } from "../src/js/modules/eproject/estado.js";
 import * as editor from "../src/js/modules/eproject/editor.js";
 import { linhasAnotacaoPoste, textoAnotacaoPosteDxf } from "../src/js/modules/eproject/anotacao.js";
 import { aplicarBarramento, distancia } from "../src/js/modules/eproject/base.js";
+import { pickEntidadeDxfAt } from "../src/js/modules/eproject/index.js";
 
 function dxfSintetico() {
   const L = [];
@@ -692,4 +694,213 @@ test("realocar estrutura: campos CadSuite, bolha com divisor/realocadas, guia vi
   restaurarEditavel(proj2, snap);
   assert.deepEqual(proj2.postes.find((q) => q.numero === 20).estruturasRealoca, ["LD"]);
   assert.equal(proj2.postes.find((q) => q.numero === 20).realocar, true);
+});
+
+
+function dxfHatchLt() {
+  const L = [];
+  const p = (c, v) => L.push(String(c), String(v));
+  p(0, "SECTION"); p(2, "TABLES");
+  p(0, "TABLE"); p(2, "LAYER");
+  p(0, "LAYER"); p(2, "06- CERCADO"); p(70, 0); p(62, 252); p(6, "CERCA");
+  p(0, "ENDTAB");
+  p(0, "TABLE"); p(2, "LTYPE");
+  p(0, "LTYPE"); p(2, "DASHED"); p(70, 0); p(3, "dash"); p(72, 65); p(73, 2); p(40, 0.75);
+  p(49, 0.5); p(74, 0); p(49, -0.25); p(74, 0);
+  p(0, "ENDTAB"); p(0, "ENDSEC");
+  p(0, "SECTION"); p(2, "BLOCKS");
+  p(0, "BLOCK"); p(2, "POSTE_X"); p(70, 0); p(10, 0); p(20, 0); p(30, 0);
+  p(0, "HATCH"); p(8, "0"); p(2, "JIS_WOOD"); p(70, 0); p(71, 0);
+  p(91, 1); p(92, 7); p(72, 0); p(73, 1); p(93, 4);
+  p(10, 0); p(20, 0); p(10, 2); p(20, 0); p(10, 2); p(20, 1); p(10, 0); p(20, 1);
+  p(97, 0); p(75, 1); p(76, 1); p(52, 0); p(41, 0.15);
+  p(78, 1); p(53, 45); p(43, 0.02); p(44, -0.005); p(45, -0.075); p(46, 0.075); p(79, 0); p(47, 0.008);
+  p(98, 1); p(10, 1); p(20, 0.5);
+  p(0, "ENDBLK");
+  p(0, "BLOCK"); p(2, "SECC_CERCA"); p(70, 0); p(10, 0); p(20, 0); p(30, 0);
+  p(0, "CIRCLE"); p(8, "0"); p(10, 0); p(20, 0); p(40, 1.49);
+  p(0, "LINE"); p(8, "0"); p(10, -1); p(20, 0); p(11, 1); p(21, 0);
+  p(0, "ENDBLK"); p(0, "ENDSEC");
+  p(0, "SECTION"); p(2, "ENTITIES");
+  p(0, "INSERT"); p(2, "POSTE_X"); p(8, "0"); p(10, 100); p(20, 200);
+  p(0, "INSERT"); p(2, "SECC_CERCA"); p(8, "06- CERCADO"); p(10, 300); p(20, 400);
+  p(0, "LINE"); p(8, "06- CERCADO"); p(10, 0); p(20, 0); p(11, 10); p(21, 0); p(6, "CERCA"); p(48, 2.5);
+  p(0, "SOLID"); p(8, "0"); p(10, 0); p(20, 0); p(11, 1); p(21, 0); p(12, 0); p(22, 1); p(13, 1); p(23, 1);
+  p(0, "ENDSEC"); p(0, "EOF");
+  return L.join("\n");
+}
+
+test("visualizador: hatch com padrao (JIS_WOOD), SOLID em ordem e linetype CERCA", () => {
+  const dxf = lerDxf(dxfHatchLt(), { toleranciaPoste: 5 });
+  assert.deepEqual(dxf.ltDefs.CERCA, { pattern: [1.2, -0.13, 0, -0.13], complex: true, marker: "X", markerScale: 0.25 });
+  assert.equal(dxf.ltDefs.DASHED.pattern.length, 2);
+  const poste = dxf.desenho.find((e) => e.bloco === "POSTE_X");
+  assert.ok(poste);
+  const h = poste.prims.find((p) => p.t === "hatch");
+  assert.ok(h, "hatch JIS_WOOD presente");
+  assert.equal(h.solid, false);
+  assert.equal(h.patternName, "JIS_WOOD");
+  assert.equal(h.loops.length, 1);
+  assert.deepEqual(h.loops[0], [[100, 200], [102, 200], [102, 201], [100, 201]]);
+  assert.equal(h.lines.length, 1);
+  assert.equal(h.lines[0].angle, 45);
+  assert.ok(Math.abs(h.lines[0].offset[0] + 0.075) < 1e-6);
+  const secc = dxf.desenho.find((e) => e.bloco === "SECC_CERCA");
+  assert.ok(secc && secc.prims.some((p) => p.t === "circle" && p.c[0] === 300 && p.r === 1.49));
+  const linha = dxf.desenho.find((e) => e.tipo === "LINE" && e.camada === "06- CERCADO");
+  assert.equal(linha.prims[0].lt, "CERCA");
+  assert.equal(linha.prims[0].ltS, 2.5);
+  const sol = dxf.desenho.find((e) => e.tipo === "SOLID");
+  assert.equal(sol.prims[0].fill, true);
+  assert.deepEqual(sol.prims[0].pts, [[0, 0], [1, 0], [1, 1], [0, 1]]);
+});
+
+test("visualizador: bolha da cerca (bloco) selecionavel pelo interior", () => {
+  const antigo = {
+    projeto: S.projeto, picks: S.picks, view: S.view,
+    mostrar: S.editor.mostrarDesenho,
+  };
+  try {
+    const ent = {
+      tipo: "INSERT", bloco: "SECC_CERCA", camada: "06- CERCADO", insercao: [10, 10],
+      prims: [
+        { t: "circle", c: [10, 10], r: 1.6, lt: "CERCA" },
+        { t: "poly", pts: [[9, 10], [11, 10]], closed: false },
+      ],
+    };
+    S.projeto = { desenho: [ent] };
+    S.view = { scale: 10, ox: 0, oy: 0 };
+    S.editor.mostrarDesenho = true;
+    // tela: centro (100,-100), raio 16 px
+    S.picks = { entidades: [{ entIdx: 0, x1: 80, y1: -120, x2: 120, y2: -80 }] };
+    const hit = pickEntidadeDxfAt(100, -100);
+    assert.ok(hit && hit.entIdx === 0, "clique no centro da bolha seleciona o bloco");
+    assert.equal(pickEntidadeDxfAt(125, -100), null, "fora do circulo nao seleciona");
+  } finally {
+    S.projeto = antigo.projeto; S.picks = antigo.picks; S.view = antigo.view;
+    S.editor.mostrarDesenho = antigo.mostrar;
+  }
+});
+
+test("anotacao: bolha proporcional ao CadSuite e escala individual por poste/cabo", () => {
+  const base = {
+    id: "P6", numero: 6, x: 100, y: 200, rotacao: 0, operacao: "Instalar",
+    tipo: "DT", altura: 12, esforco: "600", codigoDescricao: "120D",
+    estruturasManter: [], estruturasInstalar: [], estruturasRemover: [],
+    estruturasRealoca: [], estruturasRealocarRemover: [], ramais: "",
+  };
+  const ctx = { x: 100, y: 200, rotacao: 0, semiLargura: 2, semiAltura: 2 };
+  const an = anotacaoPoste(base, ctx);
+  assert.equal(an.linhas.length, 1);
+  assert.equal(an.linhas[0].texto, "120D");
+  assert.ok(Math.abs(an.bolha.altura - 2.5333333) < 0.002, "altura 2.533 (1.733 + 2*0.4)");
+  assert.ok(an.bolha.largura > 4.95 && an.bolha.largura < 5.35, "largura ~5.04 (DWG real 5.043)");
+  const p9 = { ...base, codigoDescricao: "12600D", estruturasInstalar: ["N3", "N1"] };
+  const an9 = anotacaoPoste(p9, ctx);
+  assert.equal(an9.linhas[0].texto, "12600D, N3, N1");
+  assert.ok(an9.bolha.largura > 13.1 && an9.bolha.largura < 13.9, "largura ~13.5 (DWG real 13.48)");
+  const an9x2 = anotacaoPoste({ ...p9, escalaAnotacao: 2 }, ctx);
+  assert.equal(an9x2.linhas[0].h, 2.6);
+  assert.ok(Math.abs(an9x2.bolha.altura - an9.bolha.altura * 2) < 1e-6);
+  assert.ok(Math.abs(an9x2.bolha.largura - an9.bolha.largura * 2) < 1e-6);
+
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  const p = criarPoste({ numero: 1, x: 0, y: 0, operacao: "Instalar", tipo: "DT", altura: 12, esforco: "600", escalaAnotacao: 1.5 });
+  assert.equal(p.escalaAnotacao, 1.5);
+  proj.postes.push(p);
+  S.projeto = proj;
+  editor.resetarEditor();
+  const snap = snapshotEditavel(proj);
+  p.escalaAnotacao = 0.75;
+  restaurarEditavel(proj, snap);
+  assert.equal(proj.postes[0].escalaAnotacao, 1.5);
+  const t = criarTrecho({ rede: "MT", origem: 1, destino: 2, operacao: "Instalando", condutor: "A", descricao: "A", escalaAnotacao: 1.25, inicio: [0, 0], fim: [10, 0] });
+  assert.equal(t.escalaAnotacao, 1.25);
+  const cab = anotacaoCabo({ ...t, escalaAnotacao: 1 }, { ini: [0, 0], fim: [10, 0] });
+  const cab2 = anotacaoCabo({ ...t, escalaAnotacao: 2 }, { ini: [0, 0], fim: [10, 0] });
+  assert.ok(Math.abs(cab2.alturaTexto - cab.alturaTexto * 2) < 1e-9);
+  assert.ok(Math.abs((cab2.bolha.x2 - cab2.bolha.x1) - (cab.bolha.x2 - cab.bolha.x1) * 2) < 1e-6);
+
+  proj.postes[0].escalaAnotacao = 2;
+  const dxf = escreverDxf(proj);
+  assert.match(dxf, /\n40\n2\.6\n/);
+  assert.match(dxf, /ESCALA_ANOTACAO\n1000\n2/);
+});
+
+
+test("fase C/D: atalho do painel lateral, comando CALCULAR e estado do calculo", () => {
+  const a = ACOES_ATALHO.find((x) => x.id === "sidebar");
+  assert.ok(a && a.padrao === "Ctrl+B");
+  assert.equal(resolverComando("PAINEL").acao, "sidebar");
+  assert.equal(resolverComando("CALCULAR").acao, "calcular");
+  assert.equal(resolverComando("CALC").acao, "calcular");
+  assert.equal(S.calculo.mostrarVisual, true);
+  assert.equal(S.calculo.area, "urbana");
+});
+
+test("desenho livre: criar linha/polilinha/retangulo/circulo/arco, undo/redo e DXF", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  S.projeto = proj;
+  editor.resetarEditor();
+  let criadas = [];
+  editor.executar("Desenhar formas", () => {
+    criadas = [
+      editor.adicionarEntidadeDesenho(editor.criarEntidadeLinha([0, 0], [10, 0], 7)),
+      editor.adicionarEntidadeDesenho(editor.criarEntidadePolilinha([[0, 0], [5, 5], [10, 0]], false, 1)),
+      editor.adicionarEntidadeDesenho(editor.criarEntidadeRetangulo([1, 1], [3, 2], 3)),
+      editor.adicionarEntidadeDesenho(editor.criarEntidadeCirculo([20, 20], 5, 7)),
+      editor.adicionarEntidadeDesenho(editor.criarEntidadeArco([0, 0], 5, 0, 90, 7)),
+    ];
+  }, {});
+  assert.equal(proj.desenho.length, 5);
+  assert.ok(criadas.every((e) => e && e.usuario && e.camada === "DESENHO"));
+  assert.equal(proj.desenho.filter((e) => e.usuario).length, 5);
+  const circ = proj.desenho.find((e) => e.tipo === "CIRCLE");
+  assert.equal(circ.prims[0].r, 5);
+  assert.equal(proj.desenho.find((e) => e.tipo === "ARC").prims[0].pts.length >= 8, true);
+
+  const saida = escreverDxf(proj);
+  assert.match(saida, /2\nDESENHO\n70\n0\n62\n7\n/);
+  assert.match(saida, /\n0\nLWPOLYLINE\n5\n[0-9A-F]+\n330\n1F\n100\nAcDbEntity\n8\nDESENHO\n/);
+  assert.match(saida, /\n0\nCIRCLE\n5\n[0-9A-F]+\n330\n1F\n100\nAcDbEntity\n8\nDESENHO\n/);
+  const back = lerDxf(saida, { toleranciaPoste: 5 });
+  assert.equal(back.desenho.length, 5);
+  assert.ok(back.desenho.some((e) => e.tipo === "CIRCLE" && Math.abs(e.prims[0].r - 5) < 1e-6));
+
+  assert.equal(editor.desfazer({}), true);
+  assert.equal(proj.desenho.length, 0);
+  assert.equal(editor.refazer({}), true);
+  assert.equal(proj.desenho.length, 5);
+});
+
+test("compatibilidade: diagnostico DWG/DXF/XLSX, comandos de desenho e round-trip", () => {
+  const texto = dxfSintetico();
+  const d = diagnosticoDxf(texto);
+  assert.equal(d.versao, "");
+  assert.ok(d.tipos.some(([t, n]) => t === "INSERT" && n === 2));
+  assert.ok(d.tipos.some(([t, n]) => t === "MTEXT" && n === 1));
+
+  const dxf = lerDxf(texto, { toleranciaPoste: 5 });
+  const projeto = analisar({ dxf: { ...dxf, caminho: "sintetico.dxf" }, xlsx: null, opcoes: {} });
+  const diag = diagnosticarCompatibilidade({
+    dxfTexto: texto, dxfRes: dxf, projeto,
+    xls: { abas: ["Postes", "Rede MT"], postes: [1, 2], redes: [1], redesSemDados: [], estruturas: [], equipamentos: [], faltando: [], utmZona: 24 },
+    dwgInfo: { nome: "TESTE.dwg", conversor: "acadrust" },
+  });
+  assert.equal(diag.dwg.conversor, "acadrust");
+  assert.equal(diag.dxf.blocos, 2);
+  assert.equal(diag.dxf.cabos, 1);
+  assert.equal(diag.xlsx.abas, 2);
+  assert.equal(diag.saida.roundTripOk, true);
+  assert.equal(diag.saida.postes, 2);
+  assert.equal(diag.saida.trechos, 1);
+
+  assert.equal(resolverComando("LINHA").acao, "linha");
+  assert.equal(resolverComando("PL").acao, "polilinha");
+  assert.equal(resolverComando("REC").acao, "retangulo");
+  assert.equal(resolverComando("CIRCULO").acao, "circulo");
+  assert.equal(resolverComando("ARC").acao, "arco");
+  assert.equal(resolverComando("DIAGNOSTICO").acao, "diagnostico");
+  assert.equal(resolverComando("NOVO").acao, "novo");
+  assert.ok(ACOES_ATALHO.some((x) => x.id === "linha" && x.padrao === "L"));
 });

@@ -2391,6 +2391,7 @@ dependencies = [
  "acadrust",
  "include_dir",
  "neogrid-build",
+ "neogrid-calculo",
  "neogrid-query",
  "rfd",
  "rusqlite",
@@ -2419,6 +2420,14 @@ dependencies = [
  "serde",
  "serde_json",
  "zip",
+]
+
+[[package]]
+name = "neogrid-calculo"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

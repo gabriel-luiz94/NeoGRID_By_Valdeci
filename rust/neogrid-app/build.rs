@@ -53,6 +53,7 @@ fn main() {
             "eproject_read_path",
             "eproject_convert_dwg",
             "eproject_http_post",
+            "eproject_calcular",
         ])),
     )
     .expect("tauri build");

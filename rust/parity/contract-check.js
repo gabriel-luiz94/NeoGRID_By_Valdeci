@@ -59,6 +59,7 @@ const EXPECTED = {
   eproject_read_path: ['path'],
   eproject_convert_dwg: ['path'],
   eproject_http_post: ['url', 'headers', 'body', 'timeoutMs'],
+  eproject_calcular: ['payload'],
 };
 
 let fails = 0;

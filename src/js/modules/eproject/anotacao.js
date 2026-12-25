@@ -10,6 +10,9 @@
 export const ANOT = {
   alturaTexto: 1.3,
   fatorEntrelinha: 1.35,
+  /* O MTEXT do CadSuite (nanoCAD) tem caixa de texto ~4/3 da altura nominal:
+     altura 1.3 -> caixa real 1.7333, usada nas folgas da bolha. */
+  fatorCaixaTexto: 4 / 3,
   raioFilete: 0.5,
   margemX: 0.5,
   margemY: 0.4,
@@ -20,6 +23,34 @@ export const ANOT = {
   corRotulo: 5,
   corRisco: 1,
 };
+
+/* Larguras dos caracteres da Arial/Helvetica em milesimos de "em".
+   O CadSuite mede o MTEXT pela fonte real (calibracao 1.08) e o texto
+   armazenado tem caixa/em = 4/3 da altura nominal. Esta tabela reproduz
+   as larguras reais observadas no DWG (ex.: "120D" -> 4.043, "12600D, N3, N1" -> 12.48). */
+const LARGURAS_ARIAL = {
+  " ": 278, "!": 278, '"': 355, "#": 556, "$": 556, "%": 889, "&": 667, "'": 191,
+  "(": 333, ")": 333, "*": 389, "+": 584, ",": 278, "-": 333, ".": 278, "/": 278,
+  "0": 556, "1": 556, "2": 556, "3": 556, "4": 556, "5": 556, "6": 556, "7": 556,
+  "8": 556, "9": 556, ":": 278, ";": 278, "<": 584, "=": 584, ">": 584, "?": 556,
+  "@": 1015, "A": 667, "B": 667, "C": 722, "D": 722, "E": 667, "F": 611, "G": 778,
+  "H": 722, "I": 278, "J": 500, "K": 667, "L": 556, "M": 833, "N": 722, "O": 778,
+  "P": 667, "Q": 778, "R": 722, "S": 667, "T": 611, "U": 722, "V": 667, "W": 944,
+  "X": 667, "Y": 667, "Z": 611, "[": 278, "\\": 278, "]": 278, "^": 469, "_": 556,
+  "`": 333, "a": 556, "b": 556, "c": 500, "d": 556, "e": 556, "f": 278, "g": 556,
+  "h": 556, "i": 222, "j": 222, "k": 500, "l": 222, "m": 833, "n": 556, "o": 556,
+  "p": 556, "q": 556, "r": 333, "s": 500, "t": 278, "u": 556, "v": 500, "w": 722,
+  "x": 500, "y": 500, "z": 500, "{": 334, "|": 260, "}": 334, "~": 584,
+};
+function larguraCaractereArial(ch) {
+  const w = LARGURAS_ARIAL[ch];
+  if (w != null) return w;
+  // Acentos: usa a largura da letra base; demais simbolos caem na media.
+  const base = String(ch || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const wb = LARGURAS_ARIAL[base];
+  if (wb != null) return wb;
+  return /[a-z]/.test(base) ? 556 : 667;
+}
 
 function juntarLista(lista) {
   const vistos = [];
@@ -72,8 +103,20 @@ export function linhasRamaisPoste(p) {
 }
 
 function linhasComCorPoste(p) {
-  const out = [{ texto: p.codigoDescricao, cor: 7, grupo: "codigo" }];
-  for (const l of dividir(estruturasDaAnotacao(p), 3)) out.push({ texto: l, cor: 7, grupo: "estrutura" });
+  const out = [];
+  const codigo = String(p.codigoDescricao || "").trim();
+  const secao = estruturasDaAnotacao(p).filter((s) => String(s || "").trim().toUpperCase() !== codigo.toUpperCase());
+  // No CadSuite a descricao/estruturas e um unico texto ("12600D, N3, N1")
+  // quebrado em linhas de ate 3 itens (codigo incluido). Mantem o rotulo
+  // separado apenas quando o codigo nao parece codigo de poste (ex.: "P12").
+  const pareceCodigo = /^\d+(?:FV|D|R)$/i.test(codigo);
+  if (pareceCodigo) {
+    const itens = [codigo].concat(secao).filter(Boolean);
+    for (const l of dividir(itens, 3)) out.push({ texto: l, cor: 7, grupo: "codigo" });
+  } else {
+    if (codigo) out.push({ texto: codigo, cor: 7, grupo: "codigo" });
+    for (const l of dividir(secao, 3)) out.push({ texto: l, cor: 7, grupo: "estrutura" });
+  }
   const bar = String(p.baterramento || "").trim();
   if (bar) out.push({ texto: bar, cor: 7, grupo: "barramento" });
   for (const r of linhasRamaisPoste(p)) out.push({ texto: r, cor: 3, grupo: "ramal" });
@@ -105,7 +148,17 @@ export function textoAnotacaoPosteDxf(p) {
 
 export function larguraTexto(txt, h = ANOT.alturaTexto) {
   const s = String(txt || "");
-  return Math.max(h * 0.35, s.length * h * ANOT.fatorLargura);
+  if (!s) return Math.max(h * 0.35, 0.1);
+  let soma = 0;
+  for (let i = 0; i < s.length; i++) soma += larguraCaractereArial(s[i]);
+  const em = h * ANOT.fatorCaixaTexto;
+  // 1.02 calibra a tabela Arial contra o ActualWidth medio do nanoCAD/CadSuite.
+  return Math.max(h * 0.35, (soma / 1000) * em * 1.02);
+}
+export function escalaAnotacaoValida(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return 1;
+  return Math.max(0.25, Math.min(4, n));
 }
 
 /* Monta a geometria completa da anotacao em coordenadas de mundo.
@@ -115,8 +168,10 @@ export function anotacaoPoste(p, ctx = {}) {
   const y = Number(ctx.y ?? p.y) || 0;
   const rotDeg = Number(ctx.rotacao ?? p.rotacao) || 0;
   const rot = (rotDeg * Math.PI) / 180;
-  const h = ANOT.alturaTexto;
+  const esc = escalaAnotacaoValida(ctx.escala != null ? ctx.escala : p.escalaAnotacao);
+  const h = ANOT.alturaTexto * esc;
   const passo = h * ANOT.fatorEntrelinha;
+  const hCaixa = h * ANOT.fatorCaixaTexto;
   const comBolha = p.operacao === "Instalar" || p.operacao === "Substituir";
 
   /* Secoes da anotacao:
@@ -133,8 +188,12 @@ export function anotacaoPoste(p, ctx = {}) {
   };
   if (!comBolha) {
     add(p.id, ANOT.corRotulo, "texto");
+    const codigoParece = /^\d+(?:FV|D|R)$/i.test(String(p.codigoDescricao || "").trim());
     for (const item of linhasComCorPoste(p)) {
-      add(item.texto, item.cor, "texto", { riscado: p.operacao === "Remover" && item.grupo === "estrutura" });
+      add(item.texto, item.cor, "texto", {
+        riscado: p.operacao === "Remover" &&
+          (item.grupo === "estrutura" || (codigoParece && item.grupo === "codigo")),
+      });
     }
   } else {
     for (const item of linhasComCorPoste(p)) add(item.texto, item.cor, "bolha");
@@ -154,22 +213,22 @@ export function anotacaoPoste(p, ctx = {}) {
   const textW = Math.max(h * 0.5, ...linhas.map((l) => larguraTexto(l.texto, h)));
   const semiLargura = Number(ctx.semiLargura) || 2.0;
   const semiAltura = Number(ctx.semiAltura) || 2.0;
-  const margemX = comBolha ? ANOT.margemX : 0.15;
-  const margemY = comBolha ? ANOT.margemY : 0.15;
-  const separacaoRemovidas = 0.35;
+  const margemX = (comBolha ? ANOT.margemX : 0.15) * esc;
+  const margemY = (comBolha ? ANOT.margemY : 0.15) * esc;
+  const separacaoRemovidas = 0.44 * esc;
 
   let boxW = textW + 2 * margemX;
   let boxH, totalH;
   if (comBolha) {
     const nb = Math.max(1, bolhaLinhas.length);
-    const totalHb = (nb - 1) * passo + h;
+    const totalHb = (nb - 1) * passo + hCaixa;
     boxH = totalHb + 2 * margemY;
-    const nr = removidas.length;
-    const totalHr = nr ? (nr - 1) * passo + h : 0;
-    totalH = boxH + (nr ? separacaoRemovidas + totalHr : 0);
+    // As linhas removidas ficam abaixo da bolha; a bolha permanece centrada
+    // na ancora (centro) da anotacao.
+    totalH = boxH;
   } else {
     const n = linhas.length;
-    boxH = Math.max(1, n - 1) * passo + h + 2 * margemY;
+    boxH = Math.max(1, n - 1) * passo + hCaixa + 2 * margemY;
     totalH = boxH;
   }
 
@@ -218,14 +277,14 @@ export function anotacaoPoste(p, ctx = {}) {
     const bLeft = cx - boxW / 2, bRight = cx + boxW / 2;
     const raio = Math.max(0, Math.min(ANOT.raioFilete, Math.min(boxW, boxH) / 2 - 0.001));
     saida.bolha = { esquerda: bLeft, direita: bRight, base: bBase, topo: bTop, raio, largura: boxW, altura: boxH };
-    saida.rotulo = { texto: p.id, cor: ANOT.corRotulo, x: bLeft, y: bTop + ANOT.folgaRotulo, h, alinhamento: "bl" };
+    saida.rotulo = { texto: p.id, cor: ANOT.corRotulo, x: bLeft, y: bTop + ANOT.folgaRotulo * esc, h, alinhamento: "bl" };
 
     const primeiroRealoca = bolhaLinhas.findIndex((l) => l.realoca);
-    let ly = bTop - margemY - h / 2;
+    let ly = bTop - margemY - hCaixa / 2;
     for (const l of bolhaLinhas) { pushLinha(l, ly); ly -= passo; }
     if (primeiroRealoca > 0) {
-      const yAntes = bTop - margemY - h / 2 - (primeiroRealoca - 1) * passo;
-      const yDepois = bTop - margemY - h / 2 - primeiroRealoca * passo;
+      const yAntes = bTop - margemY - hCaixa / 2 - (primeiroRealoca - 1) * passo;
+      const yDepois = bTop - margemY - hCaixa / 2 - primeiroRealoca * passo;
       const yDiv = (yAntes + yDepois) / 2;
       saida.divisor = { x1: bLeft, y1: yDiv, x2: bRight, y2: yDiv };
     }
@@ -240,7 +299,7 @@ export function anotacaoPoste(p, ctx = {}) {
       x2: x, y2: y,
     };
   } else {
-    let ly = cy + totalH / 2 - margemY - h / 2;
+    let ly = cy + totalH / 2 - margemY - hCaixa / 2;
     for (const l of linhas) { pushLinha(l, ly); ly -= passo; }
     if (p.operacao === "Manter") {
       const first = saida.linhas[0];
@@ -383,14 +442,15 @@ export function anotacaoCabo(t, opts = {}) {
   const normalAng = ang + (mt ? Math.PI / 2 : -Math.PI / 2);
   const nx = Math.cos(normalAng), ny = Math.sin(normalAng);
   const meio = [(ini[0] + fim[0]) / 2, (ini[1] + fim[1]) / 2];
-  const H = ANOT_CABO.alturaTexto;
+  const esc = escalaAnotacaoValida(opts.escala != null ? opts.escala : t.escalaAnotacao);
+  const H = ANOT_CABO.alturaTexto * esc;
   const alturaLinha = H * 1.2;
-  const passo = alturaLinha + 0.55;
-  const afastExtra = (totalMt > 0 && totalBt > 0) ? 1.5 : 0;
+  const passo = alturaLinha + 0.55 * esc;
+  const afastExtra = (totalMt > 0 && totalBt > 0) ? 1.5 * esc : 0;
   const lado = mt ? 1 : -1;
-  const extraY = idx * (2 * alturaLinha + 1.0) * lado;
-  const extraYSubst = idx * (3 * alturaLinha + 1.5) * lado;
-  const baseDist = ANOT_CABO.afastamento + afastExtra + 1.5 * alturaLinha;
+  const extraY = idx * (2 * alturaLinha + 1.0 * esc) * lado;
+  const extraYSubst = idx * (3 * alturaLinha + 1.5 * esc) * lado;
+  const baseDist = (ANOT_CABO.afastamento + 1.5 * alturaLinha) * esc + afastExtra;
   const op = t.operacao;
   const instalando = op === "Instalando";
   const substituindo = op === "Substituindo";
@@ -399,18 +459,18 @@ export function anotacaoCabo(t, opts = {}) {
   const cor = 7;
   const desc = String(t.descricao || t.condutor || "").trim() || "SEM CONDUTOR";
   const metros = `${Number(t.metragem) || 0} m`;
-  const medir = (txt) => Math.max(H * 0.35, String(txt).length * H * 0.62);
+  const medir = (txt) => larguraTexto(txt, H);
   const saida = {
     tipo: "cabo", descricao: desc, metragem: metros,
     elementos: [], bolha: null, riscos: [], guia: null,
-    angulo: (ang * 180) / Math.PI, alturaTexto: H, alturaLinha,
+    angulo: (ang * 180) / Math.PI, alturaTexto: H, alturaLinha, escala: esc,
   };
   const addTexto = (texto, ponto, elemento) => {
     if (!texto) return;
-    saida.elementos.push({ texto, x: ponto[0], y: ponto[1], h: H, cor, rot: 0, elemento: elemento || "" });
+    saida.elementos.push({ texto, x: ponto[0], y: ponto[1], h: H, largura: medir(texto), cor, rot: 0, elemento: elemento || "" });
   };
   const criarX = (texto, centro) => {
-    const meiaW = medir(texto) / 2 + ANOT_CABO.folgaRisco;
+    const meiaW = medir(texto) / 2 + ANOT_CABO.folgaRisco * esc;
     const meiaH = alturaLinha / 2;
     const box = { x1: centro[0] - meiaW, y1: centro[1] - meiaH, x2: centro[0] + meiaW, y2: centro[1] + meiaH };
     saida.riscos.push({ x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y2, cor: 1 });
@@ -418,16 +478,16 @@ export function anotacaoCabo(t, opts = {}) {
     return box;
   };
   const criarBolha = (texto, centro) => {
-    const meiaW = medir(texto) / 2 + ANOT_CABO.folgaBolha;
-    const meiaH = alturaLinha / 2 + ANOT_CABO.folgaBolhaVertical;
+    const meiaW = medir(texto) / 2 + ANOT_CABO.folgaBolha * esc;
+    const meiaH = alturaLinha / 2 + ANOT_CABO.folgaBolhaVertical * esc;
     const box = { x1: centro[0] - meiaW, y1: centro[1] - meiaH, x2: centro[0] + meiaW, y2: centro[1] + meiaH };
-    box.raio = Math.max(0, Math.min(0.5, Math.min(box.x2 - box.x1, box.y2 - box.y1) / 2 - 0.001));
+    box.raio = Math.max(0, Math.min(0.5 * esc, Math.min(box.x2 - box.x1, box.y2 - box.y1) / 2 - 0.001));
     return box;
   };
 
   if (substituindo) {
     const pontoRem = [meio[0] + baseDist * nx, meio[1] + baseDist * ny + extraYSubst];
-    const pontoInst = [pontoRem[0], pontoRem[1] + alturaLinha + 0.5];
+    const pontoInst = [pontoRem[0], pontoRem[1] + alturaLinha + 0.5 * esc];
     const descRem = String(t.descricaoRemover || t.condutorRemover || "").trim();
     let boxBolha = null;
     if (descRem) {
@@ -454,7 +514,7 @@ export function anotacaoCabo(t, opts = {}) {
   } else if (removendo) {
     box = criarX(desc, ponto);
   } else {
-    const meiaW = medir(desc) / 2 + ANOT_CABO.folgaRisco;
+    const meiaW = medir(desc) / 2 + ANOT_CABO.folgaRisco * esc;
     const meiaH = alturaLinha / 2;
     box = { x1: ponto[0] - meiaW, y1: ponto[1] - meiaH, x2: ponto[0] + meiaW, y2: ponto[1] + meiaH };
   }
