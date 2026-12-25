@@ -1,15 +1,17 @@
-'use strict';
+﻿'use strict';
 // Audita o contrato adapter (desktop-tauri.js) x backend (commands.rs).
 // Tabela explicita: command -> args esperados (camelCase, via rename_all).
 const fs = require('fs');
 const path = require('path');
 
-// Raiz do repositório (este script vive em rust/parity).
+// Raiz do repositÃ³rio (este script vive em rust/parity).
 const ROOT = path.resolve(__dirname, '..', '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
 const adapter = read('src/js/core/desktop-tauri.js');
-const backend = read('rust/neogrid-app/src/commands.rs');
+const commandsDir = path.join(ROOT, 'rust/neogrid-app/src/commands');
+const backend = fs.readdirSync(commandsDir).filter((f) => f.endsWith('.rs'))
+  .map((f) => fs.readFileSync(path.join(commandsDir, f), 'utf8')).join('\n');
 
 const EXPECTED = {
   file_save: ['title', 'defaultName', 'filters', 'content'],
@@ -52,12 +54,17 @@ const EXPECTED = {
   ruas_pack_export: [],
   ruas_pack_download: [],
   ruas_pack_cancel: [],
+  eproject_open_file: ['kind'],
+  eproject_save_text: ['path', 'content'],
+  eproject_read_path: ['path'],
+  eproject_convert_dwg: ['path'],
+  eproject_http_post: ['url', 'headers', 'body', 'timeoutMs'],
 };
 
 let fails = 0;
-// comandos registrados no generate_handler!
-const registered = [...backend.matchAll(/commands::(\w+)/g)].map((m) => m[1]);
 const inMain = read('rust/neogrid-app/src/main.rs');
+// comandos registrados no generate_handler!
+const registered = [...inMain.matchAll(/commands(?:::\w+)*::(\w+)/g)].map((m) => m[1]);
 function sentArgs(cmd) {
   const tag = `invoke('${cmd}'`;
   const at = adapter.indexOf(tag);
@@ -100,7 +107,7 @@ for (const [cmd, args] of Object.entries(EXPECTED)) {
     fails++;
     continue;
   }
-  if (!inMain.includes(`commands::${cmd}`)) {
+  if (!new RegExp(`commands(?:::\\w+)*::${cmd}\\b`).test(inMain)) {
     console.log(`FAIL nao registrado no handler: ${cmd}`);
     fails++;
     continue;
@@ -133,11 +140,11 @@ console.log(fails ? `\n${fails} FALHAS` : '\nCONTRATO OK');
 const mainRs = read('rust/neogrid-app/src/main.rs');
 const buildRs = read('rust/neogrid-app/build.rs');
 const cap = JSON.parse(read('rust/neogrid-app/capabilities/default.json'));
-// Só o bloco do `generate_handler![]` conta como command registrado
-// (o `main.rs` também chama funções internas como `commands::migrate_*`).
+// SÃ³ o bloco do `generate_handler![]` conta como command registrado
+// (o `main.rs` tambÃ©m chama funÃ§Ãµes internas como `commands::migrate_*`).
 const handlerBlocks = [...mainRs.matchAll(/generate_handler!\[([\s\S]*?)\]/g)].map((m) => m[1]);
 const handlerCmds = [
-  ...new Set(handlerBlocks.flatMap((b) => [...b.matchAll(/commands::(\w+)/g)].map((m) => m[1]))),
+  ...new Set(handlerBlocks.flatMap((b) => [...b.matchAll(/commands(?:::\w+)*::(\w+)/g)].map((m) => m[1]))),
 ];
 const manifestBlock = buildRs.slice(buildRs.indexOf('.commands(&['));
 const manifestCmds = [...manifestBlock.slice(0, manifestBlock.indexOf('])')).matchAll(/"([\w-]+)"/g)].map((m) => m[1]);
@@ -171,7 +178,7 @@ if (!cap.remote?.urls?.some((u) => u.includes('localhost'))) {
   console.log('FAIL capability sem remote.urls para localhost');
   fails++;
 } else {
-  console.log('ok   remote.urls localhost (porta efêmera)');
+  console.log('ok   remote.urls localhost (porta efÃªmera)');
 }
 console.log(fails ? `\n${fails} FALHAS TOTAIS` : '\nTUDO OK (contrato + ACL)');
 process.exit(fails ? 1 : 0);

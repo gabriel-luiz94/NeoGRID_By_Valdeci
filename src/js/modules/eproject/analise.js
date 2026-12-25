@@ -1,0 +1,566 @@
+/* Analise/reconciliacao eProject -> CadSuite (porte de core/analyzer.py,
+   core/models.py, core/structures.py e core/sessao.py). */
+
+import BLOCOS_CADSUITE from "./blocos-template.js";
+import { ehCamadaRede } from "./dxf.js";
+import {
+  descricaoFinal, sugerirEstruturas, apontarDivergencias,
+} from "./catalogo.js";
+
+/* Entidades que o Pre-processador substitui pelo padrao CadSuite (postes,
+   anotacoes e rede): o visualizador desenha o resto do DXF como esta. */
+function camadaGerenciada(e) {
+  if (!e) return false;
+  const camada = e.camada, tipo = e.tipo || "";
+  const up = String(camada || "").trim().toUpperCase();
+  const b = String(e.bloco || "").toUpperCase();
+  const papel = String(e.papel || "").toUpperCase();
+  const elem = String(e.elemento || "").toUpperCase();
+  if (e.vinculoProjeto) return false; // anotacao/cabo/poste mapeado: mantem o desenho original
+  if (tipo === "INSERT" && (b.startsWith("POSTE") || b.startsWith("CS_") || papel === "POSTE")) return true;
+  if (papel === "PONTO_POSTE") return true;
+  if (up === "TEXTOS EXISTENTES" || up === "TEXTOS A IMPLANTAR" || up === "TEXTOS A REMOVER") return true;
+  if (up === "POSTE_INSTALANDO" || up === "POSTE_EXISTENTE" || up === "POSTE_REMOVENDO" || up === "POSTE_REALOCANDO") {
+    if (papel === "PR" || papel === "ATR") return false; // acessorios do poste
+    if (up === "POSTE_REALOCANDO" && ["ANOTACAO", "BOLHA", "GUIA", "DIVISOR", "PONTO"].includes(papel)) return false;
+    return true;
+  }
+  if (ehCamadaRede(camada) && !up.includes("U.M") && !up.includes("USO MUTUO")) {
+    if (papel === "CABO" && !(tipo === "LINE" && elem === "VAO")) return false;
+    return true;
+  }
+  return false;
+}
+
+export function normalizarTipoPoste(tipo, material = "") {
+  const t = String(tipo || "").trim().toUpperCase();
+  const m = String(material || "").trim().toUpperCase();
+  if (t.includes("FIBRA") || m.includes("FIBRA") || t === "FV" || t === "FLY") return "Fibra";
+  if (t.includes("CIRCULAR") || t === "R" || t === "CIRC") return "Circular";
+  return "DT";
+}
+export function sufixoTipo(tipo) {
+  return tipo === "Circular" ? "R" : tipo === "Fibra" ? "FV" : "D";
+}
+export function tipoBloco(tipo) {
+  return tipo === "Circular" ? "R" : tipo === "Fibra" ? "FV" : "DT";
+}
+export function blocoPoste(p, operacao) {
+  const op = operacao || p.operacao;
+  const suf = op === "Manter" ? "E" : op === "Remover" ? "R" : "I";
+  return `POSTE_${tipoBloco(p.tipo)}_${suf}`;
+}
+export function normalizarOperacaoPoste(txt) {
+  const t = String(txt || "").trim().toUpperCase();
+  if (t.includes("SUBSTITU")) return "Substituir";
+  if (t.includes("REMOV")) return "Remover";
+  if (t.includes("MANTER") || t.includes("EXIST")) return "Manter";
+  return "Instalar";
+}
+export function normalizarOperacaoCabo(txt) {
+  const t = String(txt || "").trim().toUpperCase();
+  if (t.includes("SUBSTITU")) return "Substituindo";
+  if (t.includes("REMOV")) return "Removendo";
+  if (t.includes("MANTER") || t.includes("EXIST")) return "Existente";
+  return "Instalando";
+}
+
+export function criarPoste(d) {
+  const p = {
+    numero: d.numero, x: d.x || 0, y: d.y || 0, rotacao: d.rotacao || 0,
+    operacao: d.operacao || "Instalar", tipo: d.tipo || "DT", material: d.material || "",
+    altura: d.altura || 12, esforco: d.esforco || "", observacao: d.observacao || "",
+    encontradoNoDxf: !!d.encontradoNoDxf, semDados: !!d.semDados,
+    blocoDxf: d.blocoDxf || "", escalaX: d.escalaX || 1, escalaY: d.escalaY || 1,
+    baterramento: d.baterramento || "", baseVinculo: d.baseVinculo || null, anotacaoPos: d.anotacaoPos || null,
+    blocoRemovidoPos: d.blocoRemovidoPos || null, ramais: d.ramais || "",
+    guid: d.guid || "", anotacaoOriginal: !!d.anotacaoOriginal, anotacaoOffset: d.anotacaoOffset || null,
+    estruturasManter: d.estruturasManter || [], estruturasInstalar: d.estruturasInstalar || [],
+    estruturasRemover: d.estruturasRemover || [], equipamentos: d.equipamentos || [],
+    anguloExterno: null, situacaoEstrutura: "", familiaEstrutura: "",
+    estruturaSugerida: "", estruturaDeclarada: "",
+  };
+  Object.defineProperty(p, "id", { get() { return "P" + this.numero; }, enumerable: true });
+  Object.defineProperty(p, "esforcoTxt", { get() { return String(this.esforco || "").trim() || "600"; }, enumerable: true });
+  Object.defineProperty(p, "codigoDescricao", {
+    get() { return `${this.altura || 12}${this.esforcoTxt}${sufixoTipo(this.tipo)}`; }, enumerable: true,
+  });
+  Object.defineProperty(p, "blocoCadsuite", {
+    get() { return blocoPoste(this, this.operacao); }, enumerable: true,
+  });
+  Object.defineProperty(p, "blocoRemovidoCadsuite", {
+    get() { return this.operacao === "Substituir" ? blocoPoste(this, "Remover") : ""; }, enumerable: true,
+  });
+  p.estruturasTodas = function () {
+    const vistas = [];
+    for (const lista of [this.estruturasManter, this.estruturasInstalar, this.estruturasRemover]) {
+      for (const e of lista || []) {
+        const t = String(e || "").trim();
+        if (t && !vistas.includes(t)) vistas.push(t);
+      }
+    }
+    return vistas;
+  };
+  p.resumoEstruturas = function () {
+    const partes = [];
+    if (this.estruturasManter.length) partes.push("M: " + this.estruturasManter.join(", "));
+    if (this.estruturasInstalar.length) partes.push("I: " + this.estruturasInstalar.join(", "));
+    if (this.estruturasRemover.length) partes.push("R: " + this.estruturasRemover.join(", "));
+    return partes.join(" | ");
+  };
+  return p;
+}
+
+export function criarTrecho(d) {
+  const t = {
+    rede: d.rede || "MT", origem: d.origem, destino: d.destino,
+    operacao: d.operacao || "Instalando", condutor: d.condutor || "",
+    fases: d.fases || "", condutorRemover: d.condutorRemover || "",
+    fasesRemover: d.fasesRemover || "", metragem: d.metragem ?? null,
+    metragemRemover: d.metragemRemover ?? null, textoOriginal: d.textoOriginal || "",
+    distanciaGps: d.distanciaGps || 0, distanciaTrena: d.distanciaTrena || 0,
+    fonte: d.fonte || "", inicio: d.inicio || null, fim: d.fim || null,
+    descricao: d.descricao || "", descricaoRemover: d.descricaoRemover || "",
+    mapeamento: d.mapeamento || "", mapeamentoRemover: d.mapeamentoRemover || "",
+    avisoCondutor: d.avisoCondutor || "", guid: d.guid || "", anotacaoOriginal: !!d.anotacaoOriginal,
+    anotacaoPos: d.anotacaoPos || null, anotacaoOffset: d.anotacaoOffset || null,
+  };
+  Object.defineProperty(t, "id", {
+    get() { return `${this.rede}:P${this.origem}-P${this.destino}`; }, enumerable: true,
+  });
+  return t;
+}
+
+function distancia(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1]); }
+function chaveCabo(rede, a, b, op) {
+  return `${String(rede).toUpperCase()}:${Math.min(a, b)}:${Math.max(a, b)}:${op}`;
+}
+function normalizarEstruturasB(lista) {
+  let alt = 0;
+  for (let i = 0; i < lista.length; i++) {
+    const t = String(lista[i] || "").trim();
+    if (/^B[1-4]$/i.test(t)) { lista[i] = t.toUpperCase() + "-MT"; alt++; }
+  }
+  return alt;
+}
+
+export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
+  const op = {
+    reconciliar: opcoes.reconciliar !== false,
+    sugerirEstruturas: opcoes.sugerirEstruturas !== false,
+    usarAnotacaoOriginal: !!opcoes.usarAnotacaoOriginal,
+    toleranciaPoste: Number(opcoes.toleranciaPoste) || 5.0,
+  };
+  const projeto = {
+    postes: [], trechos: [], problemas: [], avisos: [],
+    abas: xlsx ? [...xlsx.abas] : [],
+    utmZona: xlsx ? xlsx.utmZona : null,
+    hemisferio: xlsx ? xlsx.hemisferio : "S",
+    blocosOriginais: dxf ? { ...(dxf.blocosGeometria || {}) } : {},
+    blocosCadsuite: BLOCOS_CADSUITE,
+    textos: [],
+    desenho: dxf ? (dxf.desenho || []).filter((e) => !camadaGerenciada(e)) : [],
+    origemDxf: dxf && dxf.caminho ? dxf.caminho : "",
+    origemXlsx: xlsx && xlsx.caminho ? xlsx.caminho : "",
+    adicionarProblema(categoria, severidade, referencia, mensagem) {
+      this.problemas.push({ categoria, severidade, referencia, mensagem });
+    },
+    poste(numero) { return this.postes.find((p) => p.numero === numero) || null; },
+    trechoPorId(id) {
+      const alvo = String(id || "").toUpperCase();
+      return this.trechos.find((t) => t.id.toUpperCase() === alvo) || null;
+    },
+    contagemProblemas() {
+      const c = { erro: 0, aviso: 0, info: 0 };
+      for (const p of this.problemas) c[p.severidade] = (c[p.severidade] || 0) + 1;
+      return c;
+    },
+  };
+
+  if (xlsx) {
+    for (const falta of xlsx.faltando || []) {
+      projeto.adicionarProblema("aba_ausente", "aviso", falta, "Aba/estrutura esperada não encontrada no XLSX: " + falta);
+    }
+    if (xlsx.redesSemDados && xlsx.redesSemDados.length) {
+      const ex = xlsx.redesSemDados.slice(0, 6).join(", ") + (xlsx.redesSemDados.length > 6 ? "..." : "");
+      projeto.adicionarProblema("rede_sem_dados", "aviso", "XLSX",
+        `${xlsx.redesSemDados.length} linha(s) de rede sem operação/condutor no XLSX ignorada(s): ${ex}`);
+    }
+  }
+  if (dxf) {
+    for (const av of dxf.avisos || []) projeto.avisos.push(av);
+    if (dxf.cabosDxfSemPoste) {
+      projeto.adicionarProblema("cabo_dxf_sem_poste", "erro", "DXF",
+        `${dxf.cabosDxfSemPoste} cabo(s) no DXF sem poste localizado na ponta (ignorado(s)).`);
+    }
+    if (dxf.cabosUmIgnorados) {
+      projeto.adicionarProblema("cabo_uso_mutuo", "info", "DXF",
+        `${dxf.cabosUmIgnorados} entidade(s) 'REDE U.M' (uso mútuo) ignorada(s).`);
+    }
+  }
+
+  /* ------------------------------- postes -------------------------------- */
+  const postes = [];
+  const blocos = dxf ? dxf.blocos || [] : [];
+  const porNumeroBloco = new Map();
+  for (const b of blocos) if (b.numero > 0 && !porNumeroBloco.has(b.numero)) porNumeroBloco.set(b.numero, b);
+
+  if (xlsx) {
+    for (const row of xlsx.postes || []) {
+      const p = criarPoste({
+        numero: row.numero, x: row.x, y: row.y, operacao: row.operacao,
+        tipo: normalizarTipoPoste(row.tipo, row.material), material: row.material,
+        altura: row.altura, esforco: row.esforco, observacao: row.observacao,
+        semDados: row.semDados,
+      });
+      postes.push(p);
+    }
+    for (const e of xlsx.estruturas || []) {
+      const p = postes.find((q) => q.numero === e.numero);
+      if (!p) continue;
+      const opn = String(e.operacao || "").trim().toUpperCase();
+      if (opn.includes("INSTAL")) p.estruturasInstalar.push(e.estrutura);
+      else if (opn.includes("REMOV")) p.estruturasRemover.push(e.estrutura);
+      else p.estruturasManter.push(e.estrutura);
+    }
+    for (const eq of xlsx.equipamentos || []) {
+      const p = postes.find((q) => q.numero === eq.numero);
+      if (p) p.equipamentos.push(eq);
+    }
+  }
+  if (!postes.length && blocos.length) {
+    const vistos = new Set();
+    for (const b of blocos) {
+      if (b.numero <= 0 || vistos.has(b.numero)) continue;
+      vistos.add(b.numero);
+      postes.push(criarPoste({
+        numero: b.numero, x: b.x, y: b.y, rotacao: b.rotacao,
+        operacao: normalizarOperacaoPoste(b.operacao), tipo: normalizarTipoPoste(b.tipo),
+        altura: b.altura || 12, esforco: b.esforco || "600",
+        estruturasManter: b.estruturasManter || [], estruturasInstalar: b.estruturasInstalar || [],
+        estruturasRemover: b.estruturasRemover || [],
+        baterramento: b.baterramento || "", ramais: b.ramais || "",
+        encontradoNoDxf: true, blocoDxf: b.nome,
+        escalaX: b.escalaX, escalaY: b.escalaY, guid: b.guid, anotacaoOriginal: b.anotacaoOriginal,
+        anotacaoPos: b.anotacaoPos || null,
+      }));
+    }
+    postes.sort((a, b) => a.numero - b.numero);
+    projeto.adicionarProblema("postes_do_dxf", "info", "DXF",
+      `${postes.length} poste(s) lido(s) dos blocos do DXF (sem XLSX).`);
+  }
+
+  if (dxf && blocos.length) {
+    const semTipo = new Set(dxf.pontosSemTipo || []);
+    for (const p of postes) {
+      let b = porNumeroBloco.get(p.numero);
+      if (b) {
+        p.x = b.x; p.y = b.y; p.rotacao = b.rotacao;
+        p.encontradoNoDxf = true; p.blocoDxf = b.nome;
+        p.escalaX = b.escalaX; p.escalaY = b.escalaY;
+        p.guid = b.guid || ""; p.anotacaoOriginal = !!b.anotacaoOriginal;
+        p.anotacaoPos = b.anotacaoPos || null;
+        if (p.semDados) {
+          p.operacao = normalizarOperacaoPoste(b.operacao);
+          if (b.tipo) p.tipo = normalizarTipoPoste(b.tipo);
+          if (b.altura) p.altura = b.altura;
+          if (b.esforco) p.esforco = b.esforco;
+        }
+        if (!p.estruturasTodas().length) {
+          p.estruturasManter = (b.estruturasManter || []).slice();
+          p.estruturasInstalar = (b.estruturasInstalar || []).slice();
+          p.estruturasRemover = (b.estruturasRemover || []).slice();
+        }
+        if (!String(p.baterramento || "").trim() && b.baterramento) p.baterramento = b.baterramento;
+        if (!String(p.ramais || "").trim() && b.ramais) p.ramais = b.ramais;
+      } else if (p.x !== 0 || p.y !== 0) {
+        let melhor = null, melhorD = op.toleranciaPoste;
+        for (const cand of blocos) {
+          const d = Math.hypot(cand.x - p.x, cand.y - p.y);
+          if (d < melhorD) { melhorD = d; melhor = cand; }
+        }
+        if (melhor) {
+          p.x = melhor.x; p.y = melhor.y; p.rotacao = melhor.rotacao;
+          p.encontradoNoDxf = true; p.blocoDxf = melhor.nome;
+          p.escalaX = melhor.escalaX; p.escalaY = melhor.escalaY;
+          p.guid = melhor.guid || ""; p.anotacaoOriginal = !!melhor.anotacaoOriginal;
+          p.anotacaoPos = melhor.anotacaoPos || null;
+          if (!p.estruturasTodas().length) {
+            p.estruturasManter = (melhor.estruturasManter || []).slice();
+            p.estruturasInstalar = (melhor.estruturasInstalar || []).slice();
+            p.estruturasRemover = (melhor.estruturasRemover || []).slice();
+          }
+          if (!String(p.baterramento || "").trim() && melhor.baterramento) p.baterramento = melhor.baterramento;
+          if (!String(p.ramais || "").trim() && melhor.ramais) p.ramais = melhor.ramais;
+        }
+      }
+      if (semTipo.has(p.numero)) {
+        projeto.adicionarProblema("poste_tipo_nao_identificado", "aviso", p.id,
+          `Ponto ${p.id} sem tipo de poste no eProject (TIPO PG NAO IDENTIFICADO); usando padrão 12m/600 daN. Edite o poste na visualização se necessário.`);
+      } else if (!p.encontradoNoDxf) {
+        projeto.adicionarProblema("poste_sem_bloco_dxf", "aviso", p.id,
+          `Poste ${p.id} não localizado no DXF (usando coordenadas do XLSX).`);
+      }
+    }
+    if (xlsx && (xlsx.postes || []).length) {
+      const nums = new Set(postes.filter((p) => p.encontradoNoDxf).map((p) => p.numero));
+      const sobrando = blocos.filter((b) => !nums.has(b.numero)).length;
+      if (sobrando > 0) {
+        projeto.adicionarProblema("bloco_dxf_sem_poste", "info", "DXF",
+          `${sobrando} bloco(s) de poste no DXF sem correspondência no XLSX.`);
+      }
+    }
+  }
+
+  let alteradasB = 0;
+  for (const p of postes) {
+    if (!p.altura || p.altura <= 0) p.altura = 12;
+    if (!String(p.esforco || "").trim()) p.esforco = "600";
+    if (p.semDados) {
+      projeto.adicionarProblema("poste_sem_dados", "info", p.id,
+        `Ponto ${p.id} sem dados de poste no XLSX; usando padrão 12m/600 daN.`);
+    }
+    for (const lista of [p.estruturasManter, p.estruturasInstalar, p.estruturasRemover]) {
+      alteradasB += normalizarEstruturasB(lista);
+    }
+    if (!p.estruturasTodas().length) {
+      projeto.adicionarProblema("poste_sem_estrutura", "info", p.id,
+        `Poste ${p.id} sem estrutura informada no XLSX.`);
+    }
+  }
+  if (alteradasB) projeto.avisos.push(`${alteradasB} estrutura(s) B (curta) normalizada(s) como -MT.`);
+  projeto.postes = postes.sort((a, b) => a.numero - b.numero);
+
+  /* ------------------------------- trechos ------------------------------- */
+  const posNum = new Map(projeto.postes.map((p) => [p.numero, p]));
+  const trechos = [];
+  const cabosDxf = dxf ? dxf.cabos || [] : [];
+  const usadosDxf = new Set();
+  const linhasXlsx = xlsx ? xlsx.redes || [] : [];
+
+  for (const linha of linhasXlsx) {
+    const a = posNum.get(linha.origem), b = posNum.get(linha.destino);
+    if (!a || !b) {
+      projeto.adicionarProblema("rede_poste_ausente", "erro", `${linha.rede}:P${linha.origem}-P${linha.destino}`,
+        `Trecho ${linha.rede} P${linha.origem}-P${linha.destino} cita poste inexistente na planilha Postes.`);
+      continue;
+    }
+    const t = criarTrecho({
+      rede: linha.rede, origem: linha.origem, destino: linha.destino, operacao: linha.operacao,
+      condutor: linha.condutor, fases: linha.fases,
+      condutorRemover: linha.condutorRemover, fasesRemover: linha.fasesRemover,
+      distanciaGps: linha.distanciaGps, distanciaTrena: linha.distanciaTrena,
+    });
+    if (t.operacao === "Removendo" && !t.condutor && t.condutorRemover) {
+      t.condutor = t.condutorRemover; t.fases = t.fasesRemover;
+      t.condutorRemover = ""; t.fasesRemover = "";
+    }
+    const chave = chaveCabo(t.rede, t.origem, t.destino, t.operacao);
+    let idxMatch = -1;
+    for (let i = 0; i < cabosDxf.length; i++) {
+      if (usadosDxf.has(i)) continue;
+      const c = cabosDxf[i];
+      if (c.orfao || c.origem <= 0 || c.destino <= 0) continue;
+      if (chaveCabo(c.rede, c.origem, c.destino, c.operacao) === chave) { idxMatch = i; break; }
+    }
+    if (idxMatch >= 0) {
+      usadosDxf.add(idxMatch);
+      const c = cabosDxf[idxMatch];
+      t.fonte = "XLSX+DXF"; t.textoOriginal = c.texto;
+      t.inicio = c.inicio; t.fim = c.fim;
+      t.guid = c.guid || ""; t.anotacaoOriginal = !!c.anotacaoOriginal;
+      t.anotacaoPos = c.anotacaoPos || null;
+      if (!t.condutor && c.condutor) { t.condutor = c.condutor; t.fases = t.fases || c.fases; }
+      if (!t.condutorRemover && c.condutorRemover) {
+        t.condutorRemover = c.condutorRemover; t.fasesRemover = t.fasesRemover || c.fasesRemover;
+      }
+      if (t.distanciaTrena > 0) t.metragem = Math.floor(t.distanciaTrena + 0.5);
+      else if (c.metragem) t.metragem = c.metragem;
+      else if (t.distanciaGps > 0) t.metragem = Math.floor(t.distanciaGps + 0.5);
+      if (!t.metragemRemover && c.metragemRemover) t.metragemRemover = c.metragemRemover;
+    } else {
+      t.fonte = "XLSX";
+      t.inicio = [a.x, a.y]; t.fim = [b.x, b.y];
+      if (t.distanciaTrena > 0) t.metragem = Math.floor(t.distanciaTrena + 0.5);
+      else if (t.distanciaGps > 0) t.metragem = Math.floor(t.distanciaGps + 0.5);
+      if (cabosDxf.length && op.reconciliar) {
+        projeto.adicionarProblema("rede_xlsx_sem_dxf", "info", t.id,
+          `Trecho ${t.id} do XLSX sem cabo correspondente no DXF (usando centros dos postes).`);
+      }
+    }
+    if (!t.metragem) t.metragem = Math.max(1, Math.floor(distancia(t.inicio, t.fim) + 0.5));
+    trechos.push(t);
+  }
+
+  if (cabosDxf.length) {
+    for (let i = 0; i < cabosDxf.length; i++) {
+      if (usadosDxf.has(i)) continue;
+      const c = cabosDxf[i];
+      if (c.orfao || c.origem <= 0 || c.destino <= 0) continue;
+      const a = posNum.get(c.origem), b = posNum.get(c.destino);
+      if (!a || !b) continue;
+      const t = criarTrecho({
+        rede: c.rede, origem: c.origem, destino: c.destino, operacao: c.operacao,
+        condutor: c.condutor, fases: c.fases,
+        condutorRemover: c.condutorRemover, fasesRemover: c.fasesRemover,
+        textoOriginal: c.texto, fonte: "DXF", inicio: c.inicio, fim: c.fim, metragem: c.metragem,
+        metragemRemover: c.metragemRemover || null,
+        guid: c.guid, anotacaoOriginal: c.anotacaoOriginal, anotacaoPos: c.anotacaoPos || null,
+      });
+      if (t.operacao === "Removendo" && !t.condutor && t.condutorRemover) {
+        t.condutor = t.condutorRemover; t.fases = t.fasesRemover;
+        t.condutorRemover = ""; t.fasesRemover = "";
+      }
+      if (!t.metragem) t.metragem = Math.max(1, Math.floor(distancia(t.inicio, t.fim) + 0.5));
+      if (linhasXlsx.length && op.reconciliar) {
+        projeto.adicionarProblema("rede_dxf_sem_xlsx", "aviso", t.id,
+          `Cabo ${t.id} encontrado apenas no DXF (${c.texto || c.condutor}); importado do DXF.`);
+      }
+      trechos.push(t);
+    }
+  }
+
+  const semEquiv = new Map();
+  for (const t of trechos) {
+    if (op.usarAnotacaoOriginal) {
+      t.descricao = String(t.condutor || "").trim();
+      t.mapeamento = "original";
+    } else {
+      const r = descricaoFinal(t.condutor, t.rede, t.fases);
+      t.descricao = r.descricao; t.mapeamento = r.mapeamento; t.avisoCondutor = r.aviso || "";
+    }
+    if (t.condutorRemover) {
+      if (op.usarAnotacaoOriginal) {
+        t.descricaoRemover = String(t.condutorRemover).trim();
+        t.mapeamentoRemover = "original";
+      } else {
+        const r = descricaoFinal(t.condutorRemover, t.rede, t.fasesRemover);
+        t.descricaoRemover = r.descricao; t.mapeamentoRemover = r.mapeamento;
+      }
+    }
+    if (!String(t.condutor || "").trim()) {
+      projeto.adicionarProblema("cabo_sem_condutor", "erro", t.id,
+        `Trecho ${t.id} sem tipo de condutor (XLSX/DXF).`);
+      t.descricao = String(t.textoOriginal || "").trim() || "SEM CONDUTOR";
+      t.mapeamento = "original";
+    } else if (t.mapeamento === "original" && !op.usarAnotacaoOriginal) {
+      const k = `${t.rede} ${String(t.condutor).toUpperCase()}`;
+      if (!semEquiv.has(k)) semEquiv.set(k, []);
+      semEquiv.get(k).push(t.id);
+    }
+    if (t.condutorRemover && t.mapeamentoRemover === "original" && !op.usarAnotacaoOriginal) {
+      const k = `${t.rede} ${String(t.condutorRemover).toUpperCase()}`;
+      if (!semEquiv.has(k)) semEquiv.set(k, []);
+      semEquiv.get(k).push(t.id);
+    }
+  }
+  for (const [k, ids] of Array.from(semEquiv.entries()).sort()) {
+    const [rede, cond] = k.split(" ");
+    projeto.adicionarProblema("condutor_sem_equivalencia", "info", `${rede} ${cond}`,
+      `Condutor '${cond}' (${rede}) sem equivalência exata no catálogo CadSuite em ${ids.length} trecho(s); mantida a anotação original. Você pode editar a descrição na visualização.`);
+  }
+  projeto.trechos = trechos;
+
+  if (op.sugerirEstruturas) {
+    sugerirEstruturas(projeto);
+    apontarDivergencias(projeto);
+  }
+  return projeto;
+}
+
+export function revalidarEstruturas(projeto) {
+  projeto.problemas = projeto.problemas.filter((p) => p.categoria !== "estrutura_divergente");
+  sugerirEstruturas(projeto);
+  apontarDivergencias(projeto);
+}
+
+/* Snapshot do estado editavel (postes/trechos) para Undo/Redo e copias. */
+const CAMPOS_POSTE = ["numero", "x", "y", "rotacao", "operacao", "tipo", "material", "altura", "esforco",
+  "observacao", "encontradoNoDxf", "semDados", "blocoDxf", "escalaX", "escalaY", "baterramento",
+  "estruturasManter", "estruturasInstalar", "estruturasRemover", "equipamentos", "anguloExterno",
+  "situacaoEstrutura", "familiaEstrutura", "estruturaSugerida", "estruturaDeclarada", "anotacaoPos",
+  "blocoRemovidoPos", "ramais", "guid", "anotacaoOriginal", "anotacaoOffset"];
+const CAMPOS_TRECHO = ["rede", "origem", "destino", "operacao", "condutor", "fases", "condutorRemover",
+  "fasesRemover", "metragem", "metragemRemover", "textoOriginal", "distanciaGps", "distanciaTrena",
+  "fonte", "inicio", "fim", "descricao", "descricaoRemover", "mapeamento", "mapeamentoRemover", "avisoCondutor",
+  "guid", "anotacaoOriginal", "anotacaoPos", "anotacaoOffset"];
+
+export function snapshotEditavel(projeto) {
+  const copiar = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+  return {
+    textos: copiar(projeto.textos || []),
+    desenho: (projeto.desenho || []).slice(),
+    desenhoRev: projeto._desenhoRev || 0,
+    postes: projeto.postes.map((p) => {
+      const o = {};
+      for (const k of CAMPOS_POSTE) o[k] = copiar(p[k]);
+      o.baseVinculo = p.baseVinculo ? copiar(p.baseVinculo) : null;
+      return o;
+    }),
+    trechos: projeto.trechos.map((t) => {
+      const o = {};
+      for (const k of CAMPOS_TRECHO) o[k] = copiar(t[k]);
+      return o;
+    }),
+  };
+}
+
+export function restaurarEditavel(projeto, snap, semRevalidar) {
+  if (!projeto || !snap) return;
+  projeto.postes = (snap.postes || []).map((d) => criarPoste(d));
+  projeto.trechos = (snap.trechos || []).map((d) => criarTrecho(d));
+  projeto.textos = JSON.parse(JSON.stringify(snap.textos || []));
+  if (Array.isArray(snap.desenho)) projeto.desenho = snap.desenho.slice();
+  projeto._desenhoRev = snap.desenhoRev || 0;
+  if (!semRevalidar) revalidarEstruturas(projeto);
+}
+
+export function resumo(projeto) {
+  const cont = projeto.contagemProblemas();
+  return {
+    postes: projeto.postes.length,
+    postesNoDxf: projeto.postes.filter((p) => p.encontradoNoDxf).length,
+    trechos: projeto.trechos.length,
+    trechosMt: projeto.trechos.filter((t) => t.rede === "MT").length,
+    trechosBt: projeto.trechos.filter((t) => t.rede === "BT").length,
+    originais: projeto.trechos.filter((t) => t.mapeamento === "original").length,
+    convertidos: projeto.trechos.filter((t) => t.mapeamento === "exato").length,
+    erros: cont.erro || 0,
+    avisos: (cont.aviso || 0) + projeto.avisos.length,
+    infos: cont.info || 0,
+  };
+}
+
+export function projetoParaJson(projeto) {
+  return {
+    origemDxf: projeto.origemDxf, origemXlsx: projeto.origemXlsx,
+    utmZona: projeto.utmZona, utmHemisferio: projeto.hemisferio,
+    abas: projeto.abas, resumo: resumo(projeto), avisos: projeto.avisos,
+    postes: projeto.postes.map((p) => ({
+      id: p.id, numero: p.numero, x: p.x, y: p.y, rotacao: p.rotacao,
+      operacao: p.operacao, tipo: p.tipo, material: p.material, altura: p.altura,
+      esforco: p.esforcoTxt, codigo: p.codigoDescricao, observacao: p.observacao,
+      encontradoNoDxf: p.encontradoNoDxf, blocoDxf: p.blocoDxf,
+      blocoCadsuite: p.blocoCadsuite, estruturasManter: p.estruturasManter,
+      estruturasInstalar: p.estruturasInstalar, estruturasRemover: p.estruturasRemover,
+      estruturaSugerida: p.estruturaSugerida, situacaoEstrutura: p.situacaoEstrutura,
+      anguloExterno: p.anguloExterno, baterramento: p.baterramento || "",
+      baseVinculo: p.baseVinculo || null, ramais: p.ramais || "",
+      anotacaoPos: p.anotacaoPos || null, blocoRemovidoPos: p.blocoRemovidoPos || null,
+    })),
+    trechos: projeto.trechos.map((t) => ({
+      id: t.id, rede: t.rede, origem: t.origem, destino: t.destino,
+      operacao: t.operacao, condutor: t.condutor, fases: t.fases,
+      condutorRemover: t.condutorRemover, metragem: t.metragem,
+      metragemRemover: t.metragemRemover, textoOriginal: t.textoOriginal,
+      fonte: t.fonte, inicio: t.inicio, fim: t.fim, descricao: t.descricao,
+      descricaoRemover: t.descricaoRemover, mapeamento: t.mapeamento,
+    })),
+    textos: projeto.textos || [],
+    problemas: projeto.problemas,
+    arruamento: projeto.arruamento ? {
+      fonte: projeto.arruamento.fonte, vias: projeto.arruamento.vias,
+      extensaoKm: projeto.arruamento.extensaoKm, nomes: projeto.arruamento.nomesCount,
+    } : null,
+  };
+}

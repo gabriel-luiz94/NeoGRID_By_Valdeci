@@ -140,6 +140,19 @@ import { listen } from '../../vendor/tauri/event.js';
           try { listener(event.payload); } catch { /* listener do app */ }
         });
       },
+      eprojectOpenFile: (kind) => invoke('eproject_open_file', { kind: kind || null }),
+      eprojectReadPath: (path) => invoke('eproject_read_path', { path: path || '' }),
+      eprojectConvertDwg: (path) => invoke('eproject_convert_dwg', { path: path || '' }),
+      eprojectSaveText: (path, content) => invoke('eproject_save_text', {
+        path: path || '',
+        content: content == null ? '' : String(content),
+      }),
+      eprojectHttpPost: (url, headers, body, timeoutMs) => invoke('eproject_http_post', {
+        url: url || '',
+        headers: headers || null,
+        body: body == null ? '' : String(body),
+        timeoutMs: timeoutMs || null,
+      }),
       getPathForFile: () => '',
     };
   } catch {

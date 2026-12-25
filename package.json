@@ -21,7 +21,8 @@
     "e2e:projeto": "node rust/parity/e2e-projeto.js",
     "test:coord": "node rust/parity/coord-teste.mjs",
     "e2e:busca": "node rust/parity/e2e-busca.js",
-    "e2e:print": "node rust/parity/e2e-print.js"
+    "e2e:print": "node rust/parity/e2e-print.js",
+    "test:js": "node --test tests/eproject.test.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.7.0"

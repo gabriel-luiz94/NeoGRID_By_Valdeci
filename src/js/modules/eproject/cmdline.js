@@ -1,0 +1,175 @@
+/* Linha de comando estilo CAD do editor 2D (com autocomplete e historico). */
+
+export const COMANDOS = [
+  { nome: "POSTE", aliases: ["P", "PT"], desc: "Criar poste (opcional: POSTE x,y)", acao: "poste" },
+  { nome: "CABOMT", aliases: ["C", "CMT", "LINHAMT"], desc: "Criar cabo MT (opcional: CABOMT P1 P2)", acao: "cabo-mt" },
+  { nome: "CABOBT", aliases: ["B", "CBT", "LINHABT"], desc: "Criar cabo BT (opcional: CABOBT P1 P2)", acao: "cabo-bt" },
+  { nome: "CABO", aliases: ["CABO", "LINHA"], desc: "Criar cabo: CABO MT P1 P2 ou CABO BT P1 P2", acao: "cabo" },
+  { nome: "SELECIONAR", aliases: ["V", "SEL", "SELECT"], desc: "Ferramenta selecionar (ou SELECIONAR TUDO / NENHUM)", acao: "selecionar" },
+  { nome: "MOVER", aliases: ["M", "MOVE"], desc: "Ferramenta mover postes", acao: "mover" },
+  { nome: "DIVIDIR", aliases: ["D", "DIV", "SPLIT"], desc: "Dividir cabo", acao: "dividir" },
+  { nome: "APARAR", aliases: ["A", "TRIM"], desc: "Aparar cabo", acao: "aparar" },
+  { nome: "ESTENDER", aliases: ["E", "EXTEND"], desc: "Estender cabo", acao: "estender" },
+  { nome: "ANOTACAO", aliases: ["R", "ANOT", "REALOCAR"], desc: "Realocar anotacao do poste", acao: "anotacao" },
+  { nome: "TEXTO", aliases: ["T", "MTEXT", "TEXT"], desc: "Inserir texto MTEXT (opcional: TEXTO texto livre)", acao: "texto" },
+  { nome: "DESFAZER", aliases: ["U", "UNDO"], desc: "Desfazer", acao: "desfazer" },
+  { nome: "REFAZER", aliases: ["RE", "REDO"], desc: "Refazer", acao: "refazer" },
+  { nome: "COPIAR", aliases: ["CO", "COPY"], desc: "Copiar selecao", acao: "copiar" },
+  { nome: "COLAR", aliases: ["PASTE", "COL"], desc: "Colar", acao: "colar" },
+  { nome: "APAGAR", aliases: ["DEL", "ERASE", "EXCLUIR"], desc: "Excluir selecao/texto", acao: "excluir" },
+  { nome: "ORGANIZAR", aliases: ["AUTO", "ORG"], desc: "Organizar anotacoes automaticamente", acao: "organizar" },
+  { nome: "OFFSET", aliases: ["DESLOCAR", "OFF"], desc: "Offset paralelo dos cabos selecionados", acao: "offset" },
+  { nome: "LOCALIZAR", aliases: ["FIND", "PROCURAR"], desc: "Localizar e substituir", acao: "find" },
+  { nome: "CAMADAS", aliases: ["LAYERS", "FILTROS"], desc: "Camadas e filtros do desenho", acao: "camadas" },
+  { nome: "ALTERACOES", aliases: ["HISTORY", "HIST"], desc: "Relatorio de alteracoes", acao: "alteracoes" },
+  { nome: "ATALHOS", aliases: ["SHORTCUTS", "TECLAS"], desc: "Configurar atalhos de teclado", acao: "atalhos" },
+  { nome: "ARRUAMENTO", aliases: ["RUAS", "STREETS"], desc: "Gerar arruamento OSM", acao: "arruamento" },
+  { nome: "PONTE", aliases: ["NANOCAD", "BRIDGE"], desc: "Ponte nanoCAD", acao: "ponte" },
+  { nome: "FUNDO", aliases: ["IMPORTARFUNDO", "BG"], desc: "Importar DXF de fundo", acao: "fundo" },
+  { nome: "ANALISAR", aliases: ["PROCESSAR", "REANALISAR"], desc: "Analisar DXF + XLSX", acao: "analisar" },
+  { nome: "DXF", aliases: ["GERAR", "EXPORTAR"], desc: "Gerar DXF final", acao: "dxf" },
+  { nome: "JSON", aliases: ["EXPORTARJSON"], desc: "Salvar JSON normalizado", acao: "json" },
+  { nome: "ENQUADRAR", aliases: ["FIT", "ZOOM", "Z"], desc: "Enquadrar o desenho", acao: "enquadrar" },
+  { nome: "SNAP", aliases: ["OSNAP"], desc: "Alternar snap em postes/cabos", acao: "snap" },
+  { nome: "GRADE", aliases: ["GRID"], desc: "Alternar snap na grade", acao: "grade" },
+  { nome: "ORTO", aliases: ["ORTHO"], desc: "Alternar orto", acao: "orto" },
+  { nome: "AJUDA", aliases: ["HELP", "?"], desc: "Listar comandos", acao: "ajuda" },
+  { nome: "LIMPAR", aliases: ["CLEAR", "CLS"], desc: "Limpar a linha de comando", acao: "limpar" },
+];
+
+function normTxt(s) {
+  return String(s || "").toUpperCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
+}
+
+export function buscarComandos(termo, limite = 8) {
+  const q = normTxt(termo).trim();
+  if (!q) return COMANDOS.slice(0, limite);
+  const starts = [], contem = [];
+  for (const c of COMANDOS) {
+    if (c.nome.startsWith(q) || c.aliases.some((a) => a.startsWith(q))) starts.push(c);
+    else if (c.nome.includes(q) || c.desc.toUpperCase().includes(q) || c.aliases.some((a) => a.includes(q))) contem.push(c);
+  }
+  return starts.concat(contem).slice(0, limite);
+}
+
+export function resolverComando(linha) {
+  const raw = String(linha || "").trim();
+  if (!raw) return { erro: "Digite um comando." };
+  const partes = raw.split(/\s+/);
+  const token = normTxt(partes[0]);
+  const resto = raw.slice(partes[0].length).trim();
+  let cmd = null;
+  for (const c of COMANDOS) {
+    if (c.nome === token || c.aliases.includes(token)) { cmd = c; break; }
+  }
+  if (!cmd) return { erro: `Comando desconhecido: ${partes[0]} (digite AJUDA).` };
+  return { cmd, acao: cmd.acao, args: resto ? resto.split(/\s+/) : [], resto: resto || "", raw };
+}
+
+function parseCoordenada(txt) {
+  const s = String(txt || "").trim().replace(/^@/, "");
+  const m = s.match(/^(-?\d+(?:[.,]\d+)?)\s*[,; ]\s*(-?\d+(?:[.,]\d+)?)$/);
+  if (!m) return null;
+  const x = parseFloat(m[1].replace(",", "."));
+  const y = parseFloat(m[2].replace(",", "."));
+  return Number.isFinite(x) && Number.isFinite(y) ? [x, y] : null;
+}
+
+export function iniciarCommandLine(executar) {
+  const wrap = document.getElementById("epCmdline");
+  const input = document.getElementById("epCmdInput");
+  const histBox = document.getElementById("epCmdHistory");
+  const sugBox = document.getElementById("epCmdSuggest");
+  const btnClear = document.getElementById("epCmdLimpar");
+  if (!wrap || !input || !histBox || !sugBox) return null;
+  let hist = [], histIdx = -1, sugestoes = [], sugIdx = -1;
+
+  const log = (texto, tipo) => {
+    const div = document.createElement("div");
+    div.className = "ep-cmd-line" + (tipo ? " " + tipo : "");
+    div.textContent = texto;
+    histBox.appendChild(div);
+    while (histBox.children.length > 80) histBox.removeChild(histBox.firstChild);
+    histBox.scrollTop = histBox.scrollHeight;
+    wrap.classList.add("has-history");
+  };
+  const limpar = () => { histBox.innerHTML = ""; wrap.classList.remove("has-history"); fecharSug(); };
+  const fecharSug = () => { sugBox.classList.remove("open"); sugestoes = []; sugIdx = -1; };
+  const renderSug = () => {
+    const termo = input.value.trim().split(/\s+/)[0] || "";
+    if (!termo || /\s/.test(input.value.trim())) { fecharSug(); return; }
+    sugestoes = buscarComandos(termo, 8);
+    if (!sugestoes.length) { fecharSug(); return; }
+    sugIdx = 0;
+    sugBox.innerHTML = "";
+    sugestoes.forEach((c, i) => {
+      const item = document.createElement("div");
+      item.className = "ep-cmd-sug-item" + (i === 0 ? " active" : "");
+      item.innerHTML = `<b>${c.nome}</b><span>${c.aliases.filter((a) => a !== c.nome).slice(0, 2).join(", ")}</span><em>${c.desc}</em>`;
+      item.addEventListener("mousedown", (ev) => { ev.preventDefault(); input.value = c.nome; fecharSug(); input.focus(); });
+      sugBox.appendChild(item);
+    });
+    sugBox.classList.add("open");
+  };
+  const marcarSug = () => {
+    Array.from(sugBox.children).forEach((el, i) => el.classList.toggle("active", i === sugIdx));
+    if (sugBox.children[sugIdx]) sugBox.children[sugIdx].scrollIntoView({ block: "nearest" });
+  };
+  const executarAtual = () => {
+    const texto = input.value.trim();
+    if (!texto) return;
+    log("› " + texto, "cmd");
+    fecharSug();
+    hist.unshift(texto);
+    if (hist.length > 80) hist.pop();
+    histIdx = -1;
+    input.value = "";
+    const res = resolverComando(texto);
+    if (res.erro) { log(res.erro, "err"); return; }
+    try {
+      if (res.acao === "limpar") { limpar(); wrap.classList.add("has-history"); log("Linha de comando limpa.", "info"); return; }
+      if (res.acao === "ajuda") {
+        log("Comandos: " + COMANDOS.map((c) => c.nome).join(", "), "info");
+        return;
+      }
+      const r = executar(res, { log, fecharSug, blur: () => input.blur() });
+      if (r && typeof r.then === "function") r.catch((e) => log(String(e && e.message || e), "err"));
+      else input.blur();
+    } catch (e) { log(String(e && e.message || e), "err"); }
+  };
+
+  input.addEventListener("input", renderSug);
+  input.addEventListener("focus", renderSug);
+  input.addEventListener("blur", () => setTimeout(fecharSug, 120));
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      if (sugBox.classList.contains("open") && sugIdx >= 0 && sugestoes[sugIdx] && normTxt(input.value.trim()) !== sugestoes[sugIdx].nome) {
+        // se ha espaco (args), executa direto; senao completa a sugestao escolhida
+        if (!/\s/.test(input.value.trim())) { input.value = sugestoes[sugIdx].nome; fecharSug(); return; }
+      }
+      executarAtual();
+      return;
+    }
+    if (ev.key === "ArrowDown" && sugBox.classList.contains("open")) { ev.preventDefault(); sugIdx = Math.min(sugestoes.length - 1, sugIdx + 1); marcarSug(); return; }
+    if (ev.key === "ArrowUp" && sugBox.classList.contains("open")) { ev.preventDefault(); sugIdx = Math.max(0, sugIdx - 1); marcarSug(); return; }
+    if (ev.key === "Tab" && sugBox.classList.contains("open") && sugestoes[sugIdx]) { ev.preventDefault(); input.value = sugestoes[sugIdx].nome; fecharSug(); return; }
+    if (ev.key === "ArrowUp" && !sugBox.classList.contains("open")) {
+      if (hist.length) { histIdx = Math.min(hist.length - 1, histIdx + 1); input.value = hist[histIdx]; setTimeout(renderSug, 0); } ev.preventDefault(); return;
+    }
+    if (ev.key === "ArrowDown" && !sugBox.classList.contains("open")) {
+      if (histIdx > 0) { histIdx--; input.value = hist[histIdx]; } else { histIdx = -1; input.value = ""; } ev.preventDefault(); return;
+    }
+    if (ev.key === "Escape") { ev.preventDefault(); fecharSug(); input.blur(); document.getElementById("epCanvas")?.focus(); return; }
+  });
+  btnClear?.addEventListener("click", limpar);
+  // clique no canvas mantem foco no canvas
+  return {
+    focar: () => { input.focus(); input.select(); },
+    executar: (texto) => { input.value = texto; executarAtual(); },
+    log,
+    limpar,
+    historico: () => hist.slice(),
+    parseCoordenada,
+  };
+}

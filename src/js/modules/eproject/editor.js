@@ -1,0 +1,711 @@
+/* Editor de rede eletrica 2D do Pre-processador:
+   historico (undo/redo), snap, operacoes de poste/cabo, copiar/colar,
+   dividir/aparar/estender, offset e utilitarios de camadas. */
+
+import { S, acharPoste, acharTrecho } from "./estado.js";
+import {
+  snapshotEditavel, restaurarEditavel, revalidarEstruturas,
+  criarPoste, criarTrecho,
+} from "./analise.js";
+import { descricaoFinal } from "./catalogo.js";
+import { anotacaoPoste, bboxAnotacao, ANOT, larguraTexto } from "./anotacao.js";
+
+const CAMPOS_T = ["rede", "origem", "destino", "operacao", "condutor", "fases", "condutorRemover",
+  "fasesRemover", "metragem", "metragemRemover", "textoOriginal", "distanciaGps", "distanciaTrena",
+  "fonte", "inicio", "fim", "descricao", "descricaoRemover", "mapeamento", "mapeamentoRemover", "avisoCondutor",
+  "guid", "anotacaoOriginal", "anotacaoPos", "anotacaoOffset"];
+const CAMPOS_P = ["operacao", "tipo", "material", "altura", "esforco", "observacao", "baterramento",
+  "estruturasManter", "estruturasInstalar", "estruturasRemover", "equipamentos", "anguloExterno",
+  "situacaoEstrutura", "familiaEstrutura", "estruturaSugerida", "estruturaDeclarada", "anotacaoPos",
+  "blocoRemovidoPos", "ramais", "guid", "anotacaoOriginal", "anotacaoOffset"];
+
+const copiar = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+const horaAgora = () => new Date().toLocaleTimeString("pt-BR", { hour12: false });
+const chavePoste = (n) => "poste:" + n;
+const chaveTrecho = (i) => "trecho:" + i;
+
+export function pontoTrecho(t) {
+  const a = acharPoste(t.origem), b = acharPoste(t.destino);
+  const ini = t.inicio || (a ? [a.x, a.y] : null);
+  const fim = t.fim || (b ? [b.x, b.y] : null);
+  return ini && fim ? [ini, fim] : null;
+}
+export function recalcularMetragem(t) {
+  const pts = pontoTrecho(t);
+  if (!pts) return;
+  const d = Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]);
+  t.metragem = Math.max(1, Math.round(d));
+}
+
+export function resetarEditor() {
+  const ed = S.editor;
+  ed.ferramenta = "select";
+  ed.selecionados = new Set();
+  ed.historico = [];
+  ed.histIdx = -1;
+  ed.alteracoes = [];
+  ed.clipboard = null;
+  ed.layersOcultas = new Set();
+  ed.mostrarDesenho = true;
+  ed.filtros = {
+    anotacoes0: true, pontoFoto: true, redeUm: true,
+    textosMapa: false, cercas: false, simbolos: false, trafos: false, arruamento: false,
+  };
+  ed.marquee = null;
+  ed.arrastando = null;
+  ed.arrastandoAnot = null;
+  ed.arrastandoAnotCabo = null;
+  ed.arrastandoDxf = null;
+  ed.dxfSel = null;
+  ed.arrastandoRemovido = null;
+  ed.textoSelecionado = null;
+  ed.textoDrag = null;
+  ed.pendenteCabo = null;
+  ed.transacao = null;
+  ed.desenhoExtra = [];
+  if (S.projeto) {
+    ed.historico = [{ desc: "Carga inicial", snap: snapshotEditavel(S.projeto) }];
+    ed.histIdx = 0;
+  }
+}
+
+function registrar(desc) {
+  const ed = S.editor;
+  ed.alteracoes.push({ hora: horaAgora(), desc });
+  if (ed.alteracoes.length > 1000) ed.alteracoes.splice(0, ed.alteracoes.length - 1000);
+}
+function baseHistorico() {
+  const ed = S.editor;
+  if (!ed.historico.length && S.projeto) {
+    ed.historico = [{ desc: "Carga inicial", snap: snapshotEditavel(S.projeto) }];
+    ed.histIdx = 0;
+  }
+}
+function pushHistorico(desc, snap) {
+  const ed = S.editor;
+  baseHistorico();
+  ed.historico = ed.historico.slice(0, ed.histIdx + 1);
+  ed.historico.push({ desc, snap });
+  if (ed.historico.length > 120) ed.historico.shift();
+  ed.histIdx = ed.historico.length - 1;
+}
+
+function snapChave(snap) {
+  if (!snap) return "";
+  const { desenho, ...resto } = snap;
+  return JSON.stringify(resto);
+}
+export function executar(desc, fn, ctx) {
+  if (!S.projeto) return undefined;
+  baseHistorico();
+  const antesJson = snapChave(snapshotEditavel(S.projeto));
+  const r = fn();
+  const snap = snapshotEditavel(S.projeto);
+  if (snapChave(snap) === antesJson) return r;
+  pushHistorico(desc, snap);
+  registrar(desc);
+  if (ctx && ctx.after) ctx.after();
+  return r;
+}
+
+export function desfazer(ctx) {
+  const ed = S.editor;
+  if (!S.projeto || ed.histIdx <= 0) {
+    ctx?.toast?.("Desfazer", "Nada para desfazer.");
+    return false;
+  }
+  const atual = ed.historico[ed.histIdx];
+  ed.histIdx--;
+  restaurarEditavel(S.projeto, ed.historico[ed.histIdx].snap);
+  registrar("Desfazer: " + atual.desc);
+  ed.pendenteCabo = null; ed.marquee = null; ed.arrastando = null;
+  ctx?.after?.();
+  return true;
+}
+export function refazer(ctx) {
+  const ed = S.editor;
+  if (!S.projeto || ed.histIdx >= ed.historico.length - 1) {
+    ctx?.toast?.("Refazer", "Nada para refazer.");
+    return false;
+  }
+  ed.histIdx++;
+  const alvo = ed.historico[ed.histIdx];
+  restaurarEditavel(S.projeto, alvo.snap);
+  registrar("Refazer: " + alvo.desc);
+  ed.pendenteCabo = null; ed.marquee = null; ed.arrastando = null;
+  ctx?.after?.();
+  return true;
+}
+
+export function iniciarTransacao() {
+  const ed = S.editor;
+  if (!S.projeto) return;
+  ed.transacao = { antes: snapshotEditavel(S.projeto), antesJson: snapChave(snapshotEditavel(S.projeto)) };
+}
+export function finalizarTransacao(desc, ctx) {
+  const ed = S.editor;
+  if (!ed.transacao) return false;
+  const t = ed.transacao;
+  const snap = snapshotEditavel(S.projeto);
+  ed.transacao = null;
+  if (snapChave(snap) === t.antesJson) return false;
+  pushHistorico(desc, snap);
+  registrar(desc);
+  if (ctx && ctx.after) ctx.after();
+  return true;
+}
+export function cancelarTransacao(ctx) {
+  const ed = S.editor;
+  if (!ed.transacao) return;
+  restaurarEditavel(S.projeto, ed.transacao.antes);
+  ed.transacao = null;
+  if (ctx && ctx.after) ctx.after();
+}
+
+export function proximoNumero() {
+  let max = 0;
+  for (const p of S.projeto?.postes || []) if (p.numero > max) max = p.numero;
+  return max + 1;
+}
+
+export function snapMundo(mundo, opts = {}) {
+  const ed = S.editor;
+  const x = mundo[0], y = mundo[1];
+  if (opts.semSnap) return { x, y, tipo: null };
+  if (!S.projeto) return { x, y, tipo: null };
+  const tol = (opts.tolPx || 10) / Math.max(1e-6, S.view.scale || 1);
+  let melhor = null, melhorD = tol;
+  if (ed.snapOn) {
+    const excluir = opts.excluirPostes || null;
+    for (const p of S.projeto.postes) {
+      if (excluir && excluir.has(p.numero)) continue;
+      const d = Math.hypot(p.x - x, p.y - y);
+      if (d < melhorD) { melhorD = d; melhor = { x: p.x, y: p.y, tipo: "poste", numero: p.numero }; }
+    }
+    for (const t of S.projeto.trechos) {
+      const pts = pontoTrecho(t);
+      if (!pts) continue;
+      if (!(excluir && excluir.has(t.origem))) {
+        const d = Math.hypot(pts[0][0] - x, pts[0][1] - y);
+        if (d < melhorD) { melhorD = d; melhor = { x: pts[0][0], y: pts[0][1], tipo: "cabo" }; }
+      }
+      if (!(excluir && excluir.has(t.destino))) {
+        const d = Math.hypot(pts[1][0] - x, pts[1][1] - y);
+        if (d < melhorD) { melhorD = d; melhor = { x: pts[1][0], y: pts[1][1], tipo: "cabo" }; }
+      }
+    }
+  }
+  if (melhor) return melhor;
+  if (ed.gridOn && opts.usarGrade !== false) {
+    const g = ed.gridPasso || 1;
+    return { x: Math.round(x / g) * g, y: Math.round(y / g) * g, tipo: "grade" };
+  }
+  return { x, y, tipo: null };
+}
+
+export function criarPosteEditor(x, y, opts = {}) {
+  if (!S.projeto) return null;
+  const base = {};
+  for (const k of CAMPOS_P) if (opts[k] !== undefined) base[k] = copiar(opts[k]);
+  const p = criarPoste({
+    numero: opts.numero != null ? opts.numero : proximoNumero(),
+    x, y, rotacao: opts.rotacao || 0, operacao: opts.operacao || "Instalar",
+    tipo: opts.tipo || "DT", altura: opts.altura || 12, esforco: opts.esforco || "600",
+    encontradoNoDxf: false, semDados: false, blocoDxf: "", escalaX: 1, escalaY: 1,
+    ...base,
+  });
+  S.projeto.postes.push(p);
+  S.projeto.postes.sort((a, b) => a.numero - b.numero);
+  revalidarEstruturas(S.projeto);
+  return p;
+}
+
+function condutorPadraoRede(rede) {
+  const freq = new Map();
+  for (const t of S.projeto?.trechos || []) {
+    if (t.rede !== rede) continue;
+    const c = String(t.condutor || "").trim();
+    if (c) freq.set(c, (freq.get(c) || 0) + 1);
+  }
+  let melhor = "", max = 0;
+  for (const [c, n] of freq) if (n > max) { max = n; melhor = c; }
+  return melhor;
+}
+
+export function criarCaboEditor(rede, origemNum, destinoNum) {
+  if (!S.projeto) return null;
+  const a = acharPoste(origemNum), b = acharPoste(destinoNum);
+  if (!a || !b || a.numero === b.numero) return null;
+  const comp = Math.hypot(a.x - b.x, a.y - b.y);
+  if (comp < 0.01) return null;
+  const cond = condutorPadraoRede(rede);
+  const auto = cond ? descricaoFinal(cond, rede, "") : { descricao: "", mapeamento: "manual" };
+  const t = criarTrecho({
+    rede, origem: a.numero, destino: b.numero, operacao: "Instalando",
+    condutor: cond, fases: "", metragem: Math.max(1, Math.round(comp)),
+    fonte: "EDITOR", inicio: [a.x, a.y], fim: [b.x, b.y],
+    descricao: auto.descricao, mapeamento: auto.mapeamento, avisoCondutor: auto.aviso || "",
+  });
+  S.projeto.trechos.push(t);
+  revalidarEstruturas(S.projeto);
+  return t;
+}
+
+export function removerSelecionados() {
+  if (!S.projeto) return { postes: 0, trechos: 0 };
+  const sel = S.editor.selecionados;
+  const nums = new Set(), idxs = new Set();
+  for (const k of sel) {
+    if (k.startsWith("poste:")) nums.add(Number(k.slice(6)));
+    else if (k.startsWith("trecho:")) idxs.add(Number(k.slice(7)));
+  }
+  const antesT = S.projeto.trechos.length;
+  S.projeto.trechos = S.projeto.trechos.filter((t, i) =>
+    !idxs.has(i) && !nums.has(t.origem) && !nums.has(t.destino));
+  const antesP = S.projeto.postes.length;
+  S.projeto.postes = S.projeto.postes.filter((p) => !nums.has(p.numero));
+  revalidarEstruturas(S.projeto);
+  return { postes: antesP - S.projeto.postes.length, trechos: antesT - S.projeto.trechos.length };
+}
+
+/* Move postes a partir de um snapshot-base (usado no arrasto ao vivo). */
+export function moverPostesComBase(snapBase, numeros, dx, dy) {
+  if (!S.projeto || !snapBase) return;
+  restaurarEditavel(S.projeto, snapBase, true);
+  const set = new Set(numeros);
+  const deslocaAnot = (obj) => {
+    if (Array.isArray(obj.anotacaoPos)) obj.anotacaoPos = [obj.anotacaoPos[0] + dx, obj.anotacaoPos[1] + dy];
+    if (Array.isArray(obj.anotacaoOffset)) obj.anotacaoOffset = [obj.anotacaoOffset[0] + dx, obj.anotacaoOffset[1] + dy];
+  };
+  for (const p of S.projeto.postes) {
+    if (set.has(p.numero)) {
+      deslocaAnot(p);
+      p.x += dx; p.y += dy;
+    }
+  }
+  for (const t of S.projeto.trechos) {
+    const toca = set.has(t.origem) || set.has(t.destino);
+    if (!toca) continue;
+    deslocaAnot(t);
+    if (set.has(t.origem) && t.inicio) t.inicio = [t.inicio[0] + dx, t.inicio[1] + dy];
+    if (set.has(t.destino) && t.fim) t.fim = [t.fim[0] + dx, t.fim[1] + dy];
+    recalcularMetragem(t);
+  }
+  revalidarEstruturas(S.projeto);
+}
+
+function dadosPoste(p) {
+  return {
+    numero: p.numero, x: p.x, y: p.y, rotacao: p.rotacao, operacao: p.operacao,
+    tipo: p.tipo, material: p.material, altura: p.altura, esforco: p.esforco,
+    observacao: p.observacao, encontradoNoDxf: p.encontradoNoDxf, semDados: p.semDados,
+    blocoDxf: p.blocoDxf, escalaX: p.escalaX, escalaY: p.escalaY, baterramento: p.baterramento,
+    baseVinculo: p.baseVinculo ? copiar(p.baseVinculo) : null,
+    estruturasManter: copiar(p.estruturasManter || []),
+    estruturasInstalar: copiar(p.estruturasInstalar || []),
+    estruturasRemover: copiar(p.estruturasRemover || []),
+    equipamentos: copiar(p.equipamentos || []),
+    anguloExterno: p.anguloExterno, situacaoEstrutura: p.situacaoEstrutura,
+    familiaEstrutura: p.familiaEstrutura, estruturaSugerida: p.estruturaSugerida,
+    estruturaDeclarada: p.estruturaDeclarada, anotacaoPos: p.anotacaoPos ? copiar(p.anotacaoPos) : null,
+    blocoRemovidoPos: p.blocoRemovidoPos ? copiar(p.blocoRemovidoPos) : null, ramais: p.ramais || "",
+    guid: p.guid || "", anotacaoOriginal: !!p.anotacaoOriginal,
+  };
+}
+function dadosTrecho(t) {
+  const d = {};
+  for (const k of CAMPOS_T) d[k] = copiar(t[k]);
+  return d;
+}
+
+export function copiarSelecao() {
+  if (!S.projeto) return 0;
+  const sel = S.editor.selecionados;
+  const postes = [];
+  for (const k of sel) {
+    if (!k.startsWith("poste:")) continue;
+    const p = acharPoste(Number(k.slice(6)));
+    if (p) postes.push(p);
+  }
+  if (!postes.length) return 0;
+  const anchor = [postes[0].x, postes[0].y];
+  const nums = new Set(postes.map((p) => p.numero));
+  const trechos = [];
+  for (let i = 0; i < S.projeto.trechos.length; i++) {
+    const t = S.projeto.trechos[i];
+    const marcado = sel.has(chaveTrecho(i));
+    if (!marcado && !(nums.has(t.origem) && nums.has(t.destino))) continue;
+    if (!nums.has(t.origem) || !nums.has(t.destino)) continue;
+    trechos.push(dadosTrecho(t));
+  }
+  S.editor.clipboard = {
+    postes: postes.map((p) => ({ dados: dadosPoste(p), rx: p.x - anchor[0], ry: p.y - anchor[1] })),
+    trechos,
+  };
+  return postes.length;
+}
+
+export function colarNaPosicao(mundo) {
+  const clip = S.editor.clipboard;
+  if (!S.projeto || !clip || !clip.postes?.length) return null;
+  const mapa = new Map();
+  const novosPostes = [];
+  let num = proximoNumero();
+  for (const item of clip.postes) {
+    const d = copiar(item.dados);
+    d.numero = num++;
+    d.x = mundo[0] + item.rx; d.y = mundo[1] + item.ry;
+    d.encontradoNoDxf = false; d.blocoDxf = ""; d.semDados = false;
+    d.guid = ""; d.anotacaoOriginal = false; d.anotacaoPos = null;
+    const p = criarPoste(d);
+    S.projeto.postes.push(p);
+    mapa.set(item.dados.numero, p);
+    novosPostes.push(p);
+  }
+  S.projeto.postes.sort((a, b) => a.numero - b.numero);
+  const novosTrechos = [];
+  for (const td of clip.trechos || []) {
+    const a = mapa.get(td.origem), b = mapa.get(td.destino);
+    if (!a || !b) continue;
+    const d = copiar(td);
+    d.origem = a.numero; d.destino = b.numero;
+    d.inicio = [a.x, a.y]; d.fim = [b.x, b.y];
+    d.distanciaGps = 0; d.distanciaTrena = 0;
+    const comp = Math.hypot(b.x - a.x, b.y - a.y);
+    d.metragem = Math.max(1, Math.round(comp));
+    d.fonte = "EDITOR";
+    d.guid = ""; d.anotacaoOriginal = false; d.anotacaoPos = null;
+    const t = criarTrecho(d);
+    S.projeto.trechos.push(t);
+    novosTrechos.push(t);
+  }
+  revalidarEstruturas(S.projeto);
+  return { postes: novosPostes, trechos: novosTrechos };
+}
+
+export function dividirTrecho(idx, mundo) {
+  if (!S.projeto) return null;
+  const t = S.projeto.trechos[idx];
+  if (!t) return null;
+  const pts = pontoTrecho(t);
+  if (!pts) return null;
+  const [a, b] = pts;
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const l2 = dx * dx + dy * dy;
+  if (l2 < 1e-9) return null;
+  let u = ((mundo[0] - a[0]) * dx + (mundo[1] - a[1]) * dy) / l2;
+  u = Math.max(0.05, Math.min(0.95, u));
+  const split = [a[0] + dx * u, a[1] + dy * u];
+  const opPoste = { Instalando: "Instalar", Removendo: "Remover", Existente: "Manter", Substituindo: "Substituir" }[t.operacao] || "Instalar";
+  const novo = criarPosteEditor(split[0], split[1], { operacao: opPoste });
+  if (!novo) return null;
+  const d2 = dadosTrecho(t);
+  const comp = Math.hypot(dx, dy);
+  const total = Number(t.metragem) || Math.max(1, Math.round(comp));
+  d2.origem = novo.numero; d2.destino = t.destino;
+  d2.inicio = [split[0], split[1]]; d2.fim = copiar(pts[1]);
+  d2.fonte = t.fonte || "EDITOR";
+  d2.metragem = Math.max(1, Math.round(total * (1 - u)));
+  d2.guid = ""; d2.anotacaoOriginal = false; d2.anotacaoPos = null;
+  const t2 = criarTrecho(d2);
+  t.destino = novo.numero;
+  t.fim = [split[0], split[1]];
+  t.metragem = Math.max(1, Math.round(total * u));
+  t.guid = ""; t.anotacaoOriginal = false;
+  S.projeto.trechos.push(t2);
+  revalidarEstruturas(S.projeto);
+  return { poste: novo, trechoIdx: S.projeto.trechos.length - 1, t2 };
+}
+
+function interseccaoSeg(a, b, c, d) {
+  const rx = b[0] - a[0], ry = b[1] - a[1];
+  const sx = d[0] - c[0], sy = d[1] - c[1];
+  const den = rx * sy - ry * sx;
+  if (Math.abs(den) < 1e-10) return null;
+  const t = ((c[0] - a[0]) * sy - (c[1] - a[1]) * sx) / den;
+  const u = ((c[0] - a[0]) * ry - (c[1] - a[1]) * rx) / den;
+  if (t <= 1e-4 || t >= 1 - 1e-4 || u < -1e-4 || u > 1 + 1e-4) return null;
+  return { t, u, p: [a[0] + t * rx, a[1] + t * ry] };
+}
+
+export function apararTrecho(idx, mundo) {
+  if (!S.projeto) return false;
+  const t = S.projeto.trechos[idx];
+  if (!t) return false;
+  const pts = pontoTrecho(t);
+  if (!pts) return false;
+  const [a, b] = pts;
+  const pertoIni = Math.hypot(mundo[0] - a[0], mundo[1] - a[1]) <= Math.hypot(mundo[0] - b[0], mundo[1] - b[1]);
+  let melhor = null;
+  for (let j = 0; j < S.projeto.trechos.length; j++) {
+    if (j === idx) continue;
+    const p2 = pontoTrecho(S.projeto.trechos[j]);
+    if (!p2) continue;
+    const it = interseccaoSeg(a, b, p2[0], p2[1]);
+    if (!it) continue;
+    if (!melhor || (pertoIni ? it.t < melhor.t : it.t > melhor.t)) melhor = it;
+  }
+  if (!melhor) return false;
+  if (pertoIni) t.inicio = melhor.p; else t.fim = melhor.p;
+  t.anotacaoOriginal = false;
+  recalcularMetragem(t);
+  return true;
+}
+
+export function estenderTrecho(idx, mundo) {
+  if (!S.projeto) return false;
+  const t = S.projeto.trechos[idx];
+  if (!t) return false;
+  const pts = pontoTrecho(t);
+  if (!pts) return false;
+  const [a, b] = pts;
+  const pontaIni = Math.hypot(mundo[0] - a[0], mundo[1] - a[1]) <= Math.hypot(mundo[0] - b[0], mundo[1] - b[1]);
+  const tip = pontaIni ? a : b;
+  const base = pontaIni ? b : a;
+  const len = Math.hypot(tip[0] - base[0], tip[1] - base[1]);
+  if (len < 1e-9) return false;
+  const dir = [(tip[0] - base[0]) / len, (tip[1] - base[1]) / len];
+  let melhorS = Infinity, alvo = null;
+  // intersecta outros trechos
+  for (let j = 0; j < S.projeto.trechos.length; j++) {
+    if (j === idx) continue;
+    const p2 = pontoTrecho(S.projeto.trechos[j]);
+    if (!p2) continue;
+    const c = p2[0], d = p2[1];
+    const sx = d[0] - c[0], sy = d[1] - c[1];
+    const den = dir[0] * sy - dir[1] * sx;
+    if (Math.abs(den) < 1e-10) continue;
+    const qx = c[0] - tip[0], qy = c[1] - tip[1];
+    const s = (qx * sy - qy * sx) / den;
+    const u = (qx * dir[1] - qy * dir[0]) / den;
+    if (s > 0.01 && s < melhorS && u >= -1e-4 && u <= 1 + 1e-4) {
+      melhorS = s; alvo = [tip[0] + dir[0] * s, tip[1] + dir[1] * s];
+    }
+  }
+  // postes a frente
+  const excluir = new Set([t.origem, t.destino]);
+  for (const p of S.projeto.postes) {
+    if (excluir.has(p.numero)) continue;
+    const vx = p.x - tip[0], vy = p.y - tip[1];
+    const s = vx * dir[0] + vy * dir[1];
+    if (s <= 0.01 || s >= melhorS) continue;
+    const perp = Math.abs(vx * dir[1] - vy * dir[0]);
+    if (perp <= 0.35) { melhorS = s; alvo = [p.x, p.y]; }
+  }
+  if (!alvo) return false;
+  if (pontaIni) t.inicio = alvo; else t.fim = alvo;
+  t.anotacaoOriginal = false;
+  recalcularMetragem(t);
+  return true;
+}
+
+export function deslocarParalelo(dist, lado = 1) {
+  if (!S.projeto || !dist) return 0;
+  const sel = S.editor.selecionados;
+  const idxs = [];
+  for (const k of sel) if (k.startsWith("trecho:")) idxs.push(Number(k.slice(7)));
+  let criados = 0;
+  for (const idx of idxs) {
+    const t = S.projeto.trechos[idx];
+    if (!t) continue;
+    const pts = pontoTrecho(t);
+    if (!pts) continue;
+    const dx = pts[1][0] - pts[0][0], dy = pts[1][1] - pts[0][1];
+    const comp = Math.hypot(dx, dy);
+    if (comp < 1e-9) continue;
+    const nx = -(dy / comp) * dist * lado, ny = (dx / comp) * dist * lado;
+    const d = dadosTrecho(t);
+    d.inicio = [pts[0][0] + nx, pts[0][1] + ny];
+    d.fim = [pts[1][0] + nx, pts[1][1] + ny];
+    d.fonte = "EDITOR";
+    d.guid = ""; d.anotacaoOriginal = false; d.anotacaoPos = null;
+    S.projeto.trechos.push(criarTrecho(d));
+    criados++;
+  }
+  if (criados) revalidarEstruturas(S.projeto);
+  return criados;
+}
+
+export function entidadeVisivel(ent) {
+  if (!ent) return false;
+  const camada = String(ent.camada || "0");
+  const up = camada.trim().toUpperCase();
+  if (S.editor.layersOcultas && S.editor.layersOcultas.has(camada)) return false;
+  const f = S.editor.filtros || {};
+  if (f.anotacoes0 && camada.trim() === "0") return false;
+  if (f.pontoFoto && up === "PONTO FOTO") return false;
+  if (f.redeUm && (up.startsWith("REDE U.M") || up.includes("USO MUTUO") || up.includes("USO MÚTUO"))) return false;
+  if (f.textosMapa && up === "TEXTOS MAPA") return false;
+  if (f.cercas && up === "CERCA") return false;
+  if (f.simbolos && up === "SIMBOLOS") return false;
+  if (f.trafos && up === "TRAFO") return false;
+  return true;
+}
+
+function blocoOficial(p) {
+  const nome = p.blocoCadsuite || "";
+  return (S.projeto && S.projeto.blocosCadsuite && S.projeto.blocosCadsuite[nome]) || null;
+}
+function bboxRotacionado(bb, x, y, rotDeg) {
+  const cx = (bb[0] + bb[2]) / 2, cy = (bb[1] + bb[3]) / 2;
+  const hw = (bb[2] - bb[0]) / 2, hh = (bb[3] - bb[1]) / 2;
+  const r = ((rotDeg || 0) * Math.PI) / 180;
+  const cos = Math.cos(r), sin = Math.sin(r);
+  let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+  for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+    const px = cx + sx * hw, py = cy + sy * hh;
+    const wx = x + px * cos - py * sin, wy = y + px * sin + py * cos;
+    if (wx < x1) x1 = wx; if (wy < y1) y1 = wy;
+    if (wx > x2) x2 = wx; if (wy > y2) y2 = wy;
+  }
+  return { x1, y1, x2, y2 };
+}
+function bboxPrimsEnt(ent) {
+  let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+  const add = (a, b) => { if (a < x1) x1 = a; if (b < y1) y1 = b; if (a > x2) x2 = a; if (b > y2) y2 = b; };
+  for (const pr of ent.prims || []) {
+    if (pr.t === "poly") for (const q of pr.pts || []) add(q[0], q[1]);
+    else if (pr.t === "circle") { add(pr.c[0] - pr.r, pr.c[1] - pr.r); add(pr.c[0] + pr.r, pr.c[1] + pr.r); }
+    else if (pr.t === "point") add(pr.p[0], pr.p[1]);
+    else if (pr.t === "text") {
+      const w = Math.max(pr.h, (pr.txt || "").length * pr.h * 0.6);
+      add(pr.p[0], pr.p[1]); add(pr.p[0] + w, pr.p[1] + pr.h);
+    }
+  }
+  if (!Number.isFinite(x1)) return null;
+  return { x1, y1, x2, y2 };
+}
+function areaIntersec(a, b) {
+  const w = Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1);
+  const h = Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1);
+  return w > 0 && h > 0 ? w * h : 0;
+}
+function obstaculosAnotacao() {
+  const lista = [];
+  for (const p of S.projeto?.postes || []) {
+    const bl = blocoOficial(p);
+    const bb = (bl && bl.bbox) || [-2, -1.75, 2, 1.75];
+    const r = bboxRotacionado(bb, p.x, p.y, p.rotacao || 0);
+    lista.push({ x1: r.x1 - 0.3, y1: r.y1 - 0.3, x2: r.x2 + 0.3, y2: r.y2 + 0.3 });
+  }
+  for (const t of S.projeto?.trechos || []) {
+    const pts = pontoTrecho(t);
+    if (!pts) continue;
+    lista.push({
+      x1: Math.min(pts[0][0], pts[1][0]) - 0.4, y1: Math.min(pts[0][1], pts[1][1]) - 0.4,
+      x2: Math.max(pts[0][0], pts[1][0]) + 0.4, y2: Math.max(pts[0][1], pts[1][1]) + 0.4,
+    });
+  }
+  const addDesenho = (ents) => {
+    for (const ent of ents || []) {
+      if (!entidadeVisivel(ent)) continue;
+      const bb = bboxPrimsEnt(ent);
+      if (bb) lista.push(bb);
+    }
+  };
+  addDesenho(S.projeto?.desenho || []);
+  for (const bg of S.editor.desenhoExtra || []) addDesenho(bg.desenho || []);
+  return lista;
+}
+
+/* Reposiciona as anotacoes automaticamente para nao sobrepor postes, cabos,
+   outras anotacoes ou elementos do desenho de fundo. */
+export function organizarAnotacoes() {
+  if (!S.projeto) return 0;
+  const obstaculos = obstaculosAnotacao();
+  const colocadas = [];
+  let total = 0;
+  const postes = S.projeto.postes.slice().sort((a, b) => (b.estruturasTodas?.().length || 0) - (a.estruturasTodas?.().length || 0));
+  for (const p of postes) {
+    const bl = blocoOficial(p);
+    const bb = (bl && bl.bbox) || [-2, -1.75, 2, 1.75];
+    const semiL = (bb[2] - bb[0]) / 2, semiA = (bb[3] - bb[1]) / 2;
+    const rot = Number(p.rotacao) || 0;
+    const ctxBase = { x: p.x, y: p.y, rotacao: rot, semiLargura: semiL, semiAltura: semiA };
+    const defeito = anotacaoPoste(p, ctxBase);
+    const defBBox = bboxAnotacao(defeito) || { x1: p.x, y1: p.y, x2: p.x, y2: p.y };
+    const defC = defeito.centro || [(defBBox.x1 + defBBox.x2) / 2, (defBBox.y1 + defBBox.y2) / 2];
+    const candidatos = [{ cx: defC[0], cy: defC[1], custoExtra: 0 }];
+    const dists = [7, 10, 14, 19, 25];
+    for (const dist of dists) {
+      for (let k = 0; k < 12; k++) {
+        const ang = ((rot + k * 30) * Math.PI) / 180;
+        candidatos.push({ cx: p.x + Math.cos(ang) * dist, cy: p.y + Math.sin(ang) * dist, custoExtra: dist * 0.25 + k * 0.02 });
+      }
+    }
+    let melhor = null, melhorScore = Infinity;
+    for (const cand of candidatos) {
+      const an = anotacaoPoste(p, { ...ctxBase, pos: [cand.cx, cand.cy] });
+      const box = bboxAnotacao(an);
+      if (!box) continue;
+      let score = cand.custoExtra;
+      for (const ob of obstaculos) {
+        const a = areaIntersec(box, ob);
+        if (a > 0) score += a * 12;
+      }
+      for (const ob of colocadas) {
+        const a = areaIntersec(box, ob);
+        if (a > 0) score += a * 40 + 4;
+      }
+      // distancia do centro da anotacao ate o poste
+      score += Math.hypot(cand.cx - p.x, cand.cy - p.y) * 0.08;
+      if (score < melhorScore) { melhorScore = score; melhor = { box, centro: [cand.cx, cand.cy], custoExtra: cand.custoExtra }; }
+    }
+    if (melhor) {
+      p.anotacaoPos = [Math.round(melhor.centro[0] * 100) / 100, Math.round(melhor.centro[1] * 100) / 100];
+      p.anotacaoOriginal = false;
+      colocadas.push({ x1: melhor.box.x1 - 0.35, y1: melhor.box.y1 - 0.35, x2: melhor.box.x2 + 0.35, y2: melhor.box.y2 + 0.35 });
+      total++;
+    }
+  }
+  return total;
+}
+
+export function listaLayers() {
+  const mapa = new Map();
+  const add = (lista) => {
+    for (const e of lista || []) {
+      const nome = String(e.camada || "0");
+      if (!mapa.has(nome)) mapa.set(nome, { nome, total: 0, oculta: S.editor.layersOcultas.has(nome) });
+      mapa.get(nome).total++;
+    }
+  };
+  add(S.projeto?.desenho || []);
+  for (const bg of S.editor.desenhoExtra || []) add(bg.desenho || []);
+  return Array.from(mapa.values()).sort((a, b) => a.nome.localeCompare(b.nome));
+}
+
+export { chavePoste, chaveTrecho };
+
+
+/* ------------------------------------------------------------ MTEXT livre -- */
+export function adicionarTextoEditor(dados) {
+  if (!S.projeto) return null;
+  if (!Array.isArray(S.projeto.textos)) S.projeto.textos = [];
+  const t = {
+    id: "T" + Date.now().toString(36) + Math.floor(Math.random() * 1000),
+    x: Number(dados.x) || 0, y: Number(dados.y) || 0,
+    rot: Number(dados.rot) || 0, h: Number(dados.h) > 0 ? Number(dados.h) : 2.5,
+    cor: Number(dados.cor) || 7, texto: String(dados.texto || ""), layer: "TEXTOS",
+  };
+  S.projeto.textos.push(t);
+  return t;
+}
+export function atualizarTextoEditor(idx, dados) {
+  if (!S.projeto || !Array.isArray(S.projeto.textos)) return null;
+  const t = S.projeto.textos[idx];
+  if (!t) return null;
+  if (dados.x != null) t.x = Number(dados.x);
+  if (dados.y != null) t.y = Number(dados.y);
+  if (dados.rot != null) t.rot = Number(dados.rot) || 0;
+  if (dados.h != null && Number(dados.h) > 0) t.h = Number(dados.h);
+  if (dados.cor != null) t.cor = Number(dados.cor) || 7;
+  if (dados.texto != null) t.texto = String(dados.texto);
+  return t;
+}
+export function removerTextoEditor(idx) {
+  if (!S.projeto || !Array.isArray(S.projeto.textos)) return false;
+  if (idx == null || idx < 0 || idx >= S.projeto.textos.length) return false;
+  S.projeto.textos.splice(idx, 1);
+  return true;
+}

@@ -107,6 +107,8 @@ function openPanel() {
     if (bounds?.isValid()) {
       deps.mapView.map.fitBounds(bounds.pad(0.06), { animate: true, maxZoom: 18 });
     }
+    // A área da prancha está definida: as opções de marcação aparecem no mapa.
+    deps.markup?.ativar({ silencioso: true });
   }, 200);
 }
 

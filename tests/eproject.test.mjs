@@ -1,0 +1,632 @@
+/* Testes unitarios do nucleo JS do Pre-processador eProject (Node test runner).
+   Rodar com: npm run test:js */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mapear, descricaoFinal } from "../src/js/modules/eproject/catalogo.js";
+import { lerDxf, escreverDxf } from "../src/js/modules/eproject/dxf.js";
+import { analisar, resumo, snapshotEditavel, restaurarEditavel, criarPoste } from "../src/js/modules/eproject/analise.js";
+import { utmParaLatLon, latLonParaUtm } from "../src/js/modules/eproject/mapa.js";
+import { corAciAdaptativa } from "../src/js/modules/eproject/dxf.js";
+import { anotacaoPoste, anotacaoCabo, ANOT, bboxAnotacao, contextoAnotacoesCabos, linhasRamaisPoste } from "../src/js/modules/eproject/anotacao.js";
+import { carregarAtalhos, normalizarCombo, definirAtalho, acaoDoEvento, ACOES_ATALHO } from "../src/js/modules/eproject/atalhos.js";
+import { resolverComando, buscarComandos, COMANDOS } from "../src/js/modules/eproject/cmdline.js";
+import { buscarEstruturas, ESTRUTURAS } from "../src/js/modules/eproject/estruturas-catalogo.js";
+import { bufferLinha } from "../src/js/modules/eproject/arruamento.js";
+import { S } from "../src/js/modules/eproject/estado.js";
+import * as editor from "../src/js/modules/eproject/editor.js";
+import { linhasAnotacaoPoste, textoAnotacaoPosteDxf } from "../src/js/modules/eproject/anotacao.js";
+import { aplicarBarramento, distancia } from "../src/js/modules/eproject/base.js";
+
+function dxfSintetico() {
+  const L = [];
+  const p = (c, v) => L.push(String(c), String(v));
+  p(0, "SECTION"); p(2, "BLOCKS");
+  p(0, "BLOCK"); p(2, "PosteDtProjetado"); p(70, 0); p(10, 0); p(20, 0); p(30, 0);
+  p(0, "LINE"); p(8, "0"); p(10, 0); p(20, 0); p(11, 2); p(21, 0);
+  p(0, "CIRCLE"); p(8, "0"); p(10, 1); p(20, 0); p(40, 0.5);
+  p(0, "ENDBLK");
+  p(0, "BLOCK"); p(2, "PosteDtExistente"); p(70, 0); p(10, 0); p(20, 0); p(30, 0);
+  p(0, "LINE"); p(8, "0"); p(10, -1); p(20, 0); p(11, 1); p(21, 0);
+  p(0, "ENDBLK");
+  p(0, "ENDSEC");
+  p(0, "SECTION"); p(2, "ENTITIES");
+  p(0, "INSERT"); p(2, "PosteDtExistente"); p(8, "0"); p(10, 0); p(20, 0); p(50, 0);
+  p(0, "INSERT"); p(2, "PosteDtProjetado"); p(8, "0"); p(10, 50); p(20, 0); p(50, 0);
+  p(0, "TEXT"); p(8, "PONTO FOTO"); p(10, 0); p(20, 0); p(40, 1); p(1, "P1");
+  p(0, "TEXT"); p(8, "PONTO FOTO"); p(10, 50); p(20, 0); p(40, 1); p(1, "P2");
+  p(0, "LWPOLYLINE"); p(8, "REDE PRIMARIA - Instalar"); p(90, 2); p(70, 0);
+  p(10, 0); p(20, 0); p(10, 50); p(20, 0);
+  p(0, "MTEXT"); p(8, "REDE PRIMARIA - Instalar"); p(10, 25); p(20, 3); p(40, 1); p(1, "50m MT ABC#P70 13.8kV");
+  p(0, "ENDSEC"); p(0, "EOF");
+  return L.join("\n");
+}
+
+test("catalogo: equivalencia exata converte; sem equivalencia mantem original", () => {
+  assert.equal(mapear("P70", "MT", "ABC").label, "3xA70P(7,94)-13,8kV");
+  assert.equal(mapear("CA1/0", "MT", "ABC").label, null);
+  assert.equal(descricaoFinal("CA1/0", "MT", "ABC").descricao, "CA1/0");
+  assert.equal(descricaoFinal("CA1/0", "MT", "ABC").mapeamento, "original");
+  assert.equal(mapear("M35", "BT", "AN").label, "PB35");
+  assert.equal(mapear("CA4", "BT", "AN").label, "1xA04(04)");
+});
+
+test("UTM inverso confere com o eProject (zona 24S)", () => {
+  const [lat, lon] = utmParaLatLon(770041.2442196949, 9005096.426549442, 24, true);
+  assert.ok(Math.abs(lat - -8.99227848039318) < 1e-6, `lat=${lat}`);
+  assert.ok(Math.abs(lon - -36.54393114599197) < 1e-6, `lon=${lon}`);
+});
+
+test("DXF do eProject: blocos, cabos, analise e escrita com XDATA", () => {
+  const dxf = lerDxf(dxfSintetico(), { toleranciaPoste: 5 });
+  assert.equal(dxf.blocos.length, 2);
+  assert.equal(dxf.cabos.length, 1);
+  assert.equal(dxf.blocosGeometria.PosteDtProjetado.prims.length, 2);
+  assert.ok(dxf.blocosGeometria.PosteDtProjetado.bbox);
+
+  const projeto = analisar({ dxf: { ...dxf, caminho: "sintetico.dxf" }, xlsx: null, opcoes: {} });
+  const r = resumo(projeto);
+  assert.equal(r.postes, 2);
+  assert.equal(r.trechos, 1);
+  assert.equal(r.convertidos, 1);
+  assert.equal(projeto.trechos[0].descricao, "3xA70P(7,94)-13,8kV");
+  assert.equal(projeto.trechos[0].metragem, 50);
+  // 1 vizinho MT em cada ponta => Fim de linha => N3 (família aberta)
+  assert.equal(projeto.postes[0].estruturaSugerida, "N3");
+
+  const saida = escreverDxf(projeto);
+  assert.match(saida, /POSTE_DT_E/);
+  assert.match(saida, /POSTE_DT_I/);
+  assert.match(saida, /CADSUITE/);
+  assert.match(saida, /AC1015/);
+  // Entidades dos blocos com cor ByBlock: herdam a cor da camada do INSERT no CAD.
+  assert.match(saida, /\n62\n0\n100\nAcDbLine/);
+  // Camadas de poste com cor 7 (branco/preto adaptativo), como no CadSuite.
+  assert.match(saida, /2\nPOSTE_INSTALANDO\n70\n0\n62\n7\n/);
+  assert.match(saida, /2\nPOSTE_EXISTENTE\n70\n0\n62\n7\n/);
+  assert.match(saida, /2\nPOSTE_REMOVENDO\n70\n0\n62\n7\n/);
+  // INSERT do poste com cor 7 (bloco branco/preto adaptativo no CAD); anotacao padrao CadSuite.
+  assert.match(saida, /\n62\n7\n100\nAcDbBlockReference\n2\nPOSTE_DT_/);
+  // Altura unica 1.3, bolha (polilinha fechada cor 7) e textos cor 7/5.
+  assert.doesNotMatch(saida, /\n40\n1\.2\n/);
+  assert.match(saida, /\n40\n1\.3\n/);
+  assert.match(saida, /\n62\n7\n100\nAcDbPolyline\n90\n8\n70\n1\n/);
+  assert.match(saida, /\n62\n5\n100\nAcDbMText\n[\s\S]{0,80}\n40\n1\.3\n/);
+  // Visualizador: DXF cru guarda todas as entidades com cor/linetype resolvidas.
+  assert.ok(dxf.desenho.length >= 5, "desenho=" + dxf.desenho.length);
+  const poly = dxf.desenho.find((e) => e.tipo === "LWPOLYLINE");
+  assert.ok(poly && poly.prims[0].aci != null && poly.prims[0].lt);
+  // A analise remove do visualizador o que o CadSuite substitui (postes, rede, anotacoes cruas).
+  assert.ok(Array.isArray(projeto.desenho));
+  assert.ok(!projeto.desenho.some((e) => e.tipo === "INSERT" && /^POSTE/i.test(e.bloco)));
+  assert.ok(projeto.desenho.some((e) => e.tipo === "TEXT" && e.camada === "PONTO FOTO"));
+});
+
+test("UTM ida e volta e anotacao do poste com barramento", () => {
+  const [x, y] = latLonParaUtm(-8.99227848039318, -36.54393114599197, 24, true);
+  assert.ok(Math.abs(x - 770041.2442196949) < 0.01, `x=${x}`);
+  assert.ok(Math.abs(y - 9005096.426549442) < 0.01, `y=${y}`);
+  const p = {
+    operacao: "Manter", codigoDescricao: "P12", estruturasManter: ["N3", "X1", "A2", "B3", "C4"],
+    estruturasInstalar: [], estruturasRemover: [], baterramento: "H044357",
+  };
+  assert.equal(textoAnotacaoPosteDxf(p), "P12\\PN3, X1, A2\\PB3, C4\\PH044357");
+  p.operacao = "Substituir";
+  p.estruturasInstalar = ["N4", "X1"];
+  assert.equal(linhasAnotacaoPoste(p).join(" | "), "P12 | N4, X1 | H044357");
+  p.operacao = "Remover";
+  p.estruturasRemover = ["N3"];
+  assert.equal(linhasAnotacaoPoste(p).join(" | "), "P12 | N3 | H044357");
+});
+
+test("cor 7 adaptativa: branca no escuro, preta no claro", () => {
+  assert.equal(corAciAdaptativa(7, false), "#f8fafc");
+  assert.equal(corAciAdaptativa(7, true), "#0b0d12");
+  assert.equal(corAciAdaptativa(1, true), "#ff6b6b");
+  assert.equal(corAciAdaptativa(5, false), "#60a5fa");
+});
+
+test("anotacao CadSuite: bolha + guia para instalar/substituir, texto solto e X para remover", () => {
+  assert.equal(ANOT.alturaTexto, 1.3);
+  const base = { id: "P12", x: 100, y: 200, rotacao: 0, codigoDescricao: "12m 600D",
+    estruturasManter: [], estruturasInstalar: ["N3", "N4", "N5", "N6"], estruturasRemover: ["B1"], baterramento: "H044357" };
+  const inst = anotacaoPoste({ ...base, operacao: "Instalar" }, { semiLargura: 2, semiAltura: 1.75 });
+  assert.ok(inst.bolha);
+  assert.equal(inst.bolha.raio, 0.5);
+  assert.ok(inst.guia);
+  assert.equal(inst.guia.x2, 100);
+  assert.equal(inst.guia.y2, 200);
+  assert.equal(inst.rotulo.texto, "P12");
+  assert.equal(inst.rotulo.cor, 5);
+  assert.ok(inst.linhas.every((l) => l.h === 1.3 && l.cor === 7));
+  assert.ok(inst.guia.x1 > 100 && Math.abs(inst.guia.y1 - inst.bolha.base) < 0.2);
+
+  const mant = anotacaoPoste({ ...base, operacao: "Manter" }, { semiLargura: 2, semiAltura: 1.75 });
+  assert.equal(mant.bolha, null);
+  assert.equal(mant.tipo, "solta");
+  assert.equal(mant.linhas[0].texto, "P12");
+  assert.equal(mant.linhas[0].cor, 5);
+  assert.ok(mant.sublinhado);
+  assert.ok(mant.linhas.every((l) => l.h === 1.3));
+
+  const rem = anotacaoPoste({ ...base, operacao: "Remover", estruturasRemover: ["N3"] }, { semiLargura: 2, semiAltura: 1.75 });
+  assert.equal(rem.bolha, null);
+  assert.ok(rem.linhas.some((l) => l.cor === 7 && l.riscado));
+  assert.ok(rem.linhas.filter((l) => l.texto === "N3").every((l) => l.riscado));
+  assert.ok(rem.riscos.length >= 2);
+
+  const sub = anotacaoPoste({ ...base, operacao: "Substituir" }, { semiLargura: 2, semiAltura: 1.75 });
+  assert.ok(sub.bolha && sub.guia);
+  assert.ok(sub.linhas.some((l) => l.riscado));
+  assert.ok(sub.riscos.length >= 2);
+});
+
+test("vinculo de barramento da base preenche o poste e preserva vinculo", () => {
+  const poste = { id: "P12", x: 100, y: 200 };
+  const cand = { id: "44357", barramento: "H044357", x: 110, y: 200, dist: distancia(poste, { x: 110, y: 200 }) };
+  assert.equal(cand.dist, 10);
+  assert.equal(aplicarBarramento(poste, cand), true);
+  assert.equal(poste.baterramento, "H044357");
+  assert.equal(poste.baseVinculo.id, "44357");
+  assert.equal(poste.baseVinculo.dist, 10);
+  assert.equal(aplicarBarramento(poste, null), false);
+});
+
+test("analise: operacao Remover usa condutor a retirar", () => {
+  const L = [];
+  const p = (c, v) => L.push(String(c), String(v));
+  p(0, "SECTION"); p(2, "ENTITIES");
+  p(0, "INSERT"); p(2, "PosteDtExistente"); p(8, "0"); p(10, 0); p(20, 0);
+  p(0, "INSERT"); p(2, "PosteDtExistente"); p(8, "0"); p(10, 50); p(20, 0);
+  p(0, "TEXT"); p(8, "PONTO FOTO"); p(10, 0); p(20, 0); p(1, "P1");
+  p(0, "TEXT"); p(8, "PONTO FOTO"); p(10, 50); p(20, 0); p(1, "P2");
+  p(0, "LWPOLYLINE"); p(8, "REDE PRIMARIA - Remover"); p(90, 2); p(70, 0); p(10, 0); p(20, 0); p(10, 50); p(20, 0);
+  p(0, "MTEXT"); p(8, "REDE PRIMARIA - Remover"); p(10, 25); p(20, 3); p(1, "50m MT ABC#CA4 13.8kV");
+  p(0, "ENDSEC"); p(0, "EOF");
+  const dxf = lerDxf(L.join("\n"), {});
+  const projeto = analisar({ dxf, xlsx: null, opcoes: {} });
+  assert.equal(projeto.trechos.length, 1);
+  assert.equal(projeto.trechos[0].operacao, "Removendo");
+  assert.equal(projeto.trechos[0].condutor, "CA4");
+  assert.equal(projeto.trechos[0].descricao, "CA4");
+});
+
+
+test("editor: criar poste/cabo, undo/redo e recalculo de metragem", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  S.projeto = proj;
+  S.view.scale = 1;
+  S.editor.gridOn = false; S.editor.snapOn = true;
+  editor.resetarEditor();
+  assert.equal(proj.postes.length, 0);
+
+  let novo = null, cabo = null;
+  editor.executar("Criar poste e cabo", () => {
+    const a = editor.criarPosteEditor(0, 0);
+    const b = editor.criarPosteEditor(30, 40);
+    novo = b;
+    cabo = editor.criarCaboEditor("MT", a.numero, b.numero);
+  }, {});
+  assert.equal(proj.postes.length, 2);
+  assert.equal(proj.trechos.length, 1);
+  assert.equal(proj.trechos[0].metragem, 50);
+  assert.equal(proj.trechos[0].rede, "MT");
+  assert.equal(proj.trechos[0].operacao, "Instalando");
+
+  assert.equal(editor.desfazer({}), true);
+  assert.equal(proj.postes.length, 0);
+  assert.equal(proj.trechos.length, 0);
+  assert.equal(editor.refazer({}), true);
+  assert.equal(proj.postes.length, 2);
+  assert.equal(proj.trechos.length, 1);
+});
+
+test("editor: mover postes recalcula cabos; excluir remove conectados", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  S.projeto = proj;
+  S.view.scale = 1; S.editor.gridOn = false;
+  editor.resetarEditor();
+  const a = editor.criarPosteEditor(0, 0);
+  const b = editor.criarPosteEditor(10, 0);
+  editor.criarCaboEditor("BT", a.numero, b.numero);
+  editor.executar("inicial", () => {}, {});
+  const base = snapshotEditavel(proj);
+  editor.moverPostesComBase(base, [b.numero], 10, 0);
+  const t = proj.trechos[0];
+  assert.equal(t.metragem, 20);
+  assert.equal(proj.postes.find((p) => p.numero === b.numero).x, 20);
+
+  S.editor.selecionados = new Set([editor.chavePoste(a.numero)]);
+  const r = editor.removerSelecionados();
+  assert.equal(r.postes, 1);
+  assert.equal(r.trechos, 1);
+  assert.equal(proj.postes.length, 1);
+  assert.equal(proj.trechos.length, 0);
+});
+
+test("editor: copiar/colar, dividir, aparar, estender e offset", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  S.projeto = proj;
+  S.view.scale = 10; S.editor.gridOn = false; S.editor.snapOn = true;
+  editor.resetarEditor();
+  const a = editor.criarPosteEditor(0, 0);
+  const b = editor.criarPosteEditor(10, 0);
+  const c = editor.criarPosteEditor(20, -10);
+  const d = editor.criarPosteEditor(20, 10);
+  editor.criarCaboEditor("MT", a.numero, b.numero); // horizontal y=0 de 0 a 10
+  editor.criarCaboEditor("MT", c.numero, d.numero); // vertical x=20
+  editor.resetarEditor();
+
+  // estender B (10,0) ate a interseccao com x=20? outro cabo em x=20 de y -10..10 => (20,0)
+  assert.equal(editor.estenderTrecho(0, [10, 0]), true);
+  assert.equal(proj.trechos[0].metragem, 20);
+  assert.equal(proj.trechos[0].fim[0], 20);
+
+  // aparar de volta: clique perto da ponta (20,0) deve cortar para o outro cabo? ha o vertical em x=20 (mesmo ponto)
+  // cria mais um poste/cabo em x=5 para aparar
+  const e = editor.criarPosteEditor(5, -5);
+  const f = editor.criarPosteEditor(5, 5);
+  editor.criarCaboEditor("BT", e.numero, f.numero); // vertical x=5
+  assert.equal(editor.apararTrecho(0, [20, 0]), true);
+  assert.equal(proj.trechos[0].fim[0], 5);
+
+  // dividir o cabo horizontal (agora 0..5) no ponto (2.5,0)
+  const antes = proj.trechos.length;
+  const res = editor.dividirTrecho(0, [2.5, 0]);
+  assert.ok(res && res.poste);
+  assert.equal(proj.trechos.length, antes + 1);
+  assert.equal(proj.trechos[0].destino, res.poste.numero);
+  assert.ok(Math.abs(proj.trechos[0].metragem + proj.trechos[proj.trechos.length - 1].metragem - 5) <= 1);
+
+  // copiar/colar postes e cabos
+  S.editor.selecionados = new Set([editor.chavePoste(a.numero), editor.chavePoste(res.poste.numero), editor.chaveTrecho(0)]);
+  assert.equal(editor.copiarSelecao(), 2);
+  const nPostes = proj.postes.length;
+  const colado = editor.colarNaPosicao([100, 100]);
+  assert.ok(colado && colado.postes.length === 2);
+  assert.equal(proj.postes.length, nPostes + 2);
+  assert.ok(colado.postes.every((p) => p.numero > d.numero));
+  assert.equal(colado.trechos.length, 1);
+
+  // offset do primeiro cabo
+  S.editor.selecionados = new Set([editor.chaveTrecho(0)]);
+  const nT = proj.trechos.length;
+  assert.equal(editor.deslocarParalelo(2, 1), 1);
+  assert.equal(proj.trechos.length, nT + 1);
+  const off = proj.trechos[nT];
+  const orig = proj.trechos[0];
+  assert.ok(Math.abs(Math.abs(off.fim[1] - orig.fim[1]) - 2) < 0.01);
+});
+
+test("editor: snap objeto/grade e snapshot preserva barramento/vinculo", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  S.projeto = proj;
+  S.view.scale = 10;
+  editor.resetarEditor();
+  const p = editor.criarPosteEditor(0, 0);
+  p.baterramento = "H123";
+  p.baseVinculo = { id: "1", barramento: "H123", dist: 5 };
+  editor.resetarEditor();
+  S.editor.snapOn = true;
+  S.editor.gridOn = false;
+  const s1 = editor.snapMundo([0.3, 0.4]);
+  assert.equal(s1.tipo, "poste");
+  assert.equal(s1.x, 0);
+  S.editor.gridOn = true;
+  const s2 = editor.snapMundo([11.3, 9.8]);
+  assert.equal(s2.tipo, "grade");
+  assert.equal(s2.x, 11);
+  assert.equal(s2.y, 10);
+
+  const snap = snapshotEditavel(proj);
+  p.baterramento = "";
+  restaurarEditavel(proj, snap);
+  const restaurado = proj.postes.find((q) => q.numero === p.numero);
+  assert.equal(restaurado.baterramento, "H123");
+  assert.equal(restaurado.baseVinculo.id, "1");
+});
+
+
+test("filtros do visualizador: oculta anotacoes da camada 0, PONTO FOTO e Rede U.M por padrao", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  S.projeto = proj;
+  editor.resetarEditor();
+  assert.equal(editor.entidadeVisivel({ camada: "0", tipo: "LINE" }), false);
+  assert.equal(editor.entidadeVisivel({ camada: "0", tipo: "TEXT" }), false);
+  assert.equal(editor.entidadeVisivel({ camada: "PONTO FOTO", tipo: "TEXT" }), false);
+  assert.equal(editor.entidadeVisivel({ camada: "REDE U.M - Instalar", tipo: "LWPOLYLINE" }), false);
+  assert.equal(editor.entidadeVisivel({ camada: "SIMBOLOS", tipo: "INSERT" }), true);
+  assert.equal(editor.entidadeVisivel({ camada: "CERCA", tipo: "LWPOLYLINE" }), true);
+  assert.equal(editor.entidadeVisivel({ camada: "TEXTOS MAPA", tipo: "TEXT" }), true);
+  S.editor.filtros.simbolos = true;
+  assert.equal(editor.entidadeVisivel({ camada: "SIMBOLOS", tipo: "INSERT" }), false);
+  S.editor.filtros.anotacoes0 = false;
+  assert.equal(editor.entidadeVisivel({ camada: "0", tipo: "LINE" }), true);
+});
+
+
+test("estruturas CadSuite: catalogo e busca para autocomplete", () => {
+  assert.ok(ESTRUTURAS.length > 100);
+  const n3 = buscarEstruturas("N3", 10).map((x) => x[0]);
+  assert.ok(n3.includes("N3"));
+  assert.ok(n3.includes("N3-N3"));
+  const fim = buscarEstruturas("fim de linha", 10).map((x) => x[0]);
+  assert.ok(fim.includes("N3"));
+  assert.ok(buscarEstruturas("CE2", 20).some((x) => x[0] === "CE2"));
+  assert.ok(buscarEstruturas("compacta", 30).every((x) => (x[2] || "").toUpperCase().includes("COMPACTA")));
+});
+
+test("anotacao: posicao manual (realocar) e bbox; organizar evita sobreposicao", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  S.projeto = proj; S.view.scale = 1; S.editor.gridOn = false;
+  editor.resetarEditor();
+  const p1 = editor.criarPosteEditor(0, 0);
+  const p2 = editor.criarPosteEditor(4, 0);
+  const p3 = editor.criarPosteEditor(8, 0);
+  p1.anotacaoPos = [0, 20];
+  const an = anotacaoPoste(p1, { x: 0, y: 0, rotacao: 0, semiLargura: 2, semiAltura: 1.75, pos: p1.anotacaoPos });
+  assert.deepEqual(an.centro, [0, 20]);
+  assert.ok(bboxAnotacao(an));
+  const n = editor.organizarAnotacoes();
+  assert.equal(n, 3);
+  const boxes = [p1, p2, p3].map((p) => bboxAnotacao(anotacaoPoste(p, {
+    x: p.x, y: p.y, rotacao: p.rotacao, semiLargura: 1.99, semiAltura: 1.63, pos: p.anotacaoPos,
+  })));
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i], b = boxes[j];
+      const inter = Math.min(a.x2, b.x2) > Math.max(a.x1, b.x1) && Math.min(a.y2, b.y2) > Math.max(a.y1, b.y1);
+      assert.equal(inter, false, `anotacoes ${i} e ${j} sobrepostas`);
+    }
+  }
+  const snap = snapshotEditavel(proj);
+  p1.anotacaoPos = null;
+  restaurarEditavel(proj, snap);
+  assert.ok(Array.isArray(proj.postes.find((q) => q.numero === p1.numero).anotacaoPos));
+});
+
+test("arruamento: buffer em polyline e escrita no DXF na camada ARRUAMENTO", () => {
+  const anel = bufferLinha([[0, 0], [10, 0]], 2);
+  assert.ok(anel.length >= 4);
+  assert.ok(anel.every(([x, y]) => Number.isFinite(x) && Number.isFinite(y)));
+  const ys = anel.map((q) => q[1]);
+  assert.ok(Math.abs(Math.max(...ys) - 2) < 0.01 && Math.abs(Math.min(...ys) + 2) < 0.01);
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  proj.postes.push(editor.criarPosteEditor ? criarPoste({ numero: 1, x: 0, y: 0, operacao: "Instalar", tipo: "DT", altura: 12, esforco: "600" }) : null);
+  proj.arruamento = { fonte: "OpenStreetMap", vias: 1, extensaoKm: 0.01, nomesCount: 1, polylines: [anel], nomes: [{ texto: "Rua Teste", x: 5, y: 0, rot: 0, h: 2.5 }] };
+  const saida = escreverDxf(proj);
+  assert.match(saida, /2\nARRUAMENTO\n70\n0\n62\n7/);
+  assert.match(saida, /LWPOLYLINE\n[\s\S]{0,120}\n8\nARRUAMENTO\n62\n7\n/);
+  assert.match(saida, /Rua Teste/);
+});
+
+
+test("anotacao de cabo no padrao CadSuite: bolha ao instalar, X ao remover, metragem abaixo e guia no meio", () => {
+  const base = { rede: "MT", origem: 1, destino: 2, metragem: 10, descricao: "3x1/0-13,8kV", operacao: "Instalando" };
+  const ini = [0, 0], fim = [100, 0];
+  const inst = anotacaoCabo(base, { ini, fim, indice: 0, totalMt: 1, totalBt: 0, mostrarMetragem: true });
+  assert.ok(inst.bolha);
+  assert.equal(inst.riscos.length, 0);
+  assert.ok(inst.guia && Math.abs(inst.guia.x2 - 50) < 1e-6 && Math.abs(inst.guia.y2) < 1e-6);
+  const desc = inst.elementos.find((e) => e.elemento === "");
+  const met = inst.elementos.find((e) => e.elemento === "METRAGEM");
+  assert.ok(desc.y > 0); // MT acima do vao
+  assert.ok(met.y < desc.y);
+  assert.equal(met.texto, "10 m");
+
+  const rem = anotacaoCabo({ ...base, operacao: "Removendo" }, { ini, fim });
+  assert.equal(rem.bolha, null);
+  assert.equal(rem.riscos.length, 2);
+  assert.ok(rem.riscos.every((r) => r.cor === 1));
+
+  const sub = anotacaoCabo({ ...base, operacao: "Substituindo", descricaoRemover: "CA4" }, { ini, fim });
+  assert.ok(sub.bolha);
+  assert.equal(sub.riscos.length, 2);
+  assert.ok(sub.elementos.some((e) => e.texto === "CA4"));
+
+  // BT fica abaixo do vao
+  const bt = anotacaoCabo({ ...base, rede: "BT" }, { ini, fim });
+  assert.ok(bt.elementos[0].y < 0);
+  const ctx = contextoAnotacoesCabos([{ ...base, origem: 1, destino: 2, rede: "MT" }, { ...base, origem: 1, destino: 2, rede: "BT" }]);
+  assert.equal(ctx.size, 2);
+  assert.ok([...ctx.values()].every((v) => v.totalMt === 1 && v.totalBt === 1 && v.indice === 0));
+});
+
+test("DXF CadSuite: camadas cor 7, estilo Arial, ponto do poste (circulo+hatch) e bolha de cabo", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  const a = criarPoste({ numero: 1, x: 0, y: 0, operacao: "Instalar", tipo: "DT", altura: 12, esforco: "600" });
+  const b = criarPoste({ numero: 2, x: 50, y: 0, operacao: "Manter", tipo: "DT", altura: 12, esforco: "600" });
+  proj.postes.push(a, b);
+  proj.trechos.push({ rede: "MT", origem: 1, destino: 2, operacao: "Instalando", condutor: "P70", fases: "ABC", metragem: 50, descricao: "3xA70P(7,94)-13,8kV", inicio: [0, 0], fim: [50, 0] });
+  const saida = escreverDxf(proj);
+  assert.match(saida, /2\nPOSTE_INSTALANDO\n70\n0\n62\n7\n6\nCONTINUOUS/);
+  assert.match(saida, /2\nCADSUITE\n70\n0\n40\n0\n41\n1\n50\n0\n71\n0\n42\n0\n3\narial\.ttf/);
+  assert.match(saida, /\nCIRCLE\n[\s\S]{0,160}\n40\n0\.3346/);
+  assert.match(saida, /\nHATCH\n[\s\S]{0,400}SOLID/);
+  assert.match(saida, /AcDbPolyline\n90\n8\n70\n1\n10/);
+  assert.match(saida, /GUIA_ANOT/);
+});
+
+
+test("ramais na anotacao do poste (cor 3) e XDATA RAMAIS", () => {
+  assert.deepEqual(linhasRamaisPoste({ ramais: "RT 03 AA\nRM 2 bc\nLivre" }), ["RT - 03 AA", "RM - 02 BC", "Livre"]);
+  const base = { id: "P1", x: 0, y: 0, rotacao: 0, codigoDescricao: "12m 600D", estruturasManter: ["N3"],
+    estruturasInstalar: [], estruturasRemover: ["B1"], baterramento: "H1", ramais: "RT 03 AA" };
+  const an = anotacaoPoste({ ...base, operacao: "Manter" }, {});
+  const ram = an.linhas.find((l) => l.texto === "RT - 03 AA");
+  assert.ok(ram && ram.cor === 3 && ram.riscado === false);
+  const rem = anotacaoPoste({ ...base, operacao: "Remover" }, {});
+  assert.equal(rem.linhas.find((l) => l.texto === "B1").riscado, true);
+  assert.equal(rem.linhas.find((l) => l.texto === "P1").riscado, false);
+  assert.equal(rem.linhas.find((l) => l.texto === "RT - 03 AA").riscado, false);
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  proj.postes.push(criarPoste({ numero: 1, x: 0, y: 0, operacao: "Manter", tipo: "DT", altura: 12, esforco: "600", ramais: "RT 03 AA" }));
+  const saida = escreverDxf(proj);
+  assert.match(saida, /RAMAIS\n1000\nRT 03 AA/);
+});
+
+test("MTEXT livre: snapshot, escrita DXF com camada TEXTOS, cor, altura e rotacao", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  S.projeto = proj;
+  editor.resetarEditor();
+  editor.adicionarTextoEditor({ x: 10, y: 20, rot: 15, h: 4.5, cor: 1, texto: "Linha 1\nLinha 2" });
+  assert.equal(proj.textos.length, 1);
+  assert.equal(proj.textos[0].cor, 1);
+  const snap = snapshotEditavel(proj);
+  editor.atualizarTextoEditor(0, { texto: "Alterado", h: 6 });
+  assert.equal(proj.textos[0].texto, "Alterado");
+  restaurarEditavel(proj, snap);
+  assert.equal(proj.textos[0].texto, "Linha 1\nLinha 2");
+  assert.equal(proj.textos[0].h, 4.5);
+  const saida = escreverDxf(proj);
+  assert.match(saida, /2\nTEXTOS\n70\n0\n62\n7/);
+  assert.match(saida, /MTEXT\n[\s\S]{0,160}\n8\nTEXTOS\n62\n1\n100\nAcDbMText\n[\s\S]{0,80}\n40\n4\.5\n/);
+  assert.match(saida, /Linha 1\\PLinha 2/);
+  assert.match(saida, /\n50\n15\n/);
+});
+
+test("poste substituindo: bloco removido com posicao propria e snapshot", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  const a = criarPoste({ numero: 1, x: 100, y: 200, operacao: "Substituir", tipo: "DT", altura: 12, esforco: "600", blocoRemovidoPos: [103, 205] });
+  proj.postes.push(a);
+  const saida = escreverDxf(proj);
+  assert.match(saida, /POSTE_REMOVIDO/);
+  assert.match(saida, /\n2\nPOSTE_DT_R\n10\n103\n20\n205/);
+  const snap = snapshotEditavel(proj);
+  a.blocoRemovidoPos = null;
+  restaurarEditavel(proj, snap);
+  assert.deepEqual(proj.postes[0].blocoRemovidoPos, [103, 205]);
+});
+
+test("atalhos configuraveis: padrao, alterar, conflito e acao do evento", () => {
+  carregarAtalhos();
+  assert.ok(S.editor.atalhos.selecionar === "V");
+  assert.equal(normalizarCombo("ctrl+shift+z"), "Ctrl+Shift+Z");
+  assert.equal(acaoDoEvento({ key: "v", ctrlKey: false, altKey: false, shiftKey: false }), "selecionar");
+  const res = definirAtalho("selecionar", "Ctrl+Shift+K");
+  assert.equal(res.ok, true);
+  assert.equal(S.editor.atalhos.selecionar, "Ctrl+Shift+K");
+  assert.equal(acaoDoEvento({ key: "K", ctrlKey: true, altKey: false, shiftKey: true }), "selecionar");
+  const conf = definirAtalho("mover", "Ctrl+Shift+K");
+  assert.equal(conf.ok, false);
+  assert.ok(conf.conflito === "selecionar");
+  assert.equal(ACOES_ATALHO.find((x) => x.id === "texto").padrao, "T");
+  assert.equal(ACOES_ATALHO.find((x) => x.id === "anotacao").padrao, "R");
+  carregarAtalhos();
+});
+
+
+test("linha de comando: parser de comandos, aliases e argumentos", () => {
+  let r = resolverComando("poste 770100.5, 9005100.25");
+  assert.equal(r.acao, "poste");
+  assert.deepEqual(r.args, ["770100.5,", "9005100.25"]);
+  r = resolverComando("CMT 1 2");
+  assert.equal(r.acao, "cabo-mt");
+  assert.deepEqual(r.args, ["1", "2"]);
+  assert.equal(resolverComando("cabo bt P3 P4").acao, "cabo");
+  assert.equal(resolverComando("?").acao, "ajuda");
+  assert.equal(resolverComando("TEXTO Ola mundo").resto, "Ola mundo");
+  assert.equal(resolverComando("organizar").acao, "organizar");
+  assert.ok(resolverComando("xyz123").erro);
+  assert.ok(buscarComandos("cabo").some((c) => c.nome === "CABOMT"));
+  assert.ok(buscarComandos("dx").some((c) => c.nome === "DXF"));
+  assert.ok(COMANDOS.length > 25);
+});
+
+
+test("lerDxf: bloco aninhado (INSERT dentro de bloco) transforma pontos sem erro", () => {
+  const L = []; const p = (c, v) => L.push(String(c), String(v));
+  p(0, "SECTION"); p(2, "BLOCKS");
+  p(0, "BLOCK"); p(2, "Inner"); p(70, 0); p(10, 0); p(20, 0); p(30, 0);
+  p(0, "LINE"); p(8, "0"); p(10, 0); p(20, 0); p(11, 1); p(21, 0);
+  p(0, "ENDBLK");
+  p(0, "BLOCK"); p(2, "Outer"); p(70, 0); p(10, 0); p(20, 0); p(30, 0);
+  p(0, "INSERT"); p(8, "0"); p(2, "Inner"); p(10, 10); p(20, 0); p(41, 1); p(42, 1); p(50, 0);
+  p(0, "ENDBLK");
+  p(0, "ENDSEC");
+  p(0, "SECTION"); p(2, "ENTITIES");
+  p(0, "INSERT"); p(8, "0"); p(2, "Outer"); p(10, 100); p(20, 0); p(41, 1); p(42, 1); p(50, 0);
+  p(0, "ENDSEC"); p(0, "EOF");
+  const res = lerDxf(L.join("\n"), {});
+  const ent = res.desenho.find((e) => e.tipo === "INSERT");
+  assert.ok(ent && ent.prims.length === 1);
+  const pts = ent.prims[0].pts;
+  assert.equal(pts[0][0], 110);
+  assert.equal(pts[1][0], 111);
+  assert.ok(Array.isArray(pts[0]));
+});
+
+
+test("anotacao original preservada no DXF CadSuite, offset no snapshot e Manter sem rotulo duplicado", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  S.projeto = proj;
+  proj.postes.push(criarPoste({ numero: 1, x: 0, y: 0, operacao: "Manter", tipo: "DT", altura: 12, esforco: "600", estruturasManter: ["N3"] }));
+  proj.postes.push(criarPoste({ numero: 2, x: 50, y: 0, operacao: "Instalar", tipo: "DT", altura: 12, esforco: "600", estruturasInstalar: ["N3"] }));
+  editor.criarCaboEditor("MT", 1, 2);
+  const dxf = escreverDxf(proj);
+  const lido = lerDxf(dxf, {});
+  assert.ok(lido.blocos.length === 2 && lido.blocos.every((b) => b.anotacaoOriginal));
+  assert.ok(lido.blocos.every((b) => Array.isArray(b.anotacaoPos)));
+  assert.ok(lido.cabos.length === 1 && lido.cabos[0].anotacaoOriginal && Array.isArray(lido.cabos[0].anotacaoPos));
+  const proj2 = analisar({ dxf: lido, xlsx: null, opcoes: {} });
+  assert.ok(proj2.postes.every((p) => p.anotacaoOriginal && Array.isArray(p.anotacaoPos)));
+  assert.ok(proj2.trechos[0].anotacaoOriginal && Array.isArray(proj2.trechos[0].anotacaoPos));
+  const p1 = proj2.postes.find((p) => p.numero === 1);
+  p1.anotacaoOffset = [3, -2];
+  const snap = snapshotEditavel(proj2);
+  proj2.postes = []; proj2.trechos = [];
+  restaurarEditavel(proj2, snap, true);
+  const pr = proj2.postes.find((p) => p.numero === 1);
+  assert.deepEqual(pr.anotacaoOffset, [3, -2]);
+  assert.equal(pr.anotacaoOriginal, true);
+  const an = anotacaoPoste(pr, {});
+  assert.equal(an.rotulo, null);
+  assert.equal(an.linhas.filter((l) => l.texto === pr.id).length, 1);
+  assert.ok(an.sublinhado);
+});
+
+
+test("XDATA CadSuite: le campos completos do poste e do cabo (modal preenchido)", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  S.projeto = proj;
+  proj.postes.push(criarPoste({
+    numero: 27, x: 0, y: 0, operacao: "Manter", tipo: "DT", altura: 12, esforco: "2000",
+    estruturasManter: ["N4"], estruturasInstalar: ["N3"], baterramento: "Z163309",
+    ramais: "RT 03 AA\nRM 02 BC",
+  }));
+  proj.postes.push(criarPoste({ numero: 28, x: 50, y: 0, operacao: "Instalar", tipo: "DT", altura: 12, esforco: "600", estruturasInstalar: ["N3-TT"] }));
+  editor.criarCaboEditor("MT", 27, 28);
+  S.projeto.trechos[0].operacao = "Substituindo";
+  S.projeto.trechos[0].condutor = "3xS2/0-13,8kV";
+  S.projeto.trechos[0].descricao = "3xS2/0-13,8kV";
+  S.projeto.trechos[0].condutorRemover = "CA4";
+  S.projeto.trechos[0].descricaoRemover = "CA4";
+  S.projeto.trechos[0].metragemRemover = 44;
+  const dxf = escreverDxf(proj);
+  const lido = lerDxf(dxf, {});
+  assert.ok(lido.temXdataCadsuite);
+  const b27 = lido.blocos.find((b) => b.numero === 27);
+  assert.equal(b27.operacao, "Manter");
+  assert.equal(b27.tipo, "DT");
+  assert.equal(b27.altura, 12);
+  assert.equal(b27.esforco, "2000");
+  assert.deepEqual(b27.estruturasManter, ["N4"]);
+  assert.deepEqual(b27.estruturasInstalar, ["N3"]);
+  assert.equal(b27.baterramento, "Z163309");
+  assert.equal(b27.ramais, "RT 03 AA\nRM 02 BC");
+  assert.equal(lido.cabos[0].condutor, "3xS2/0-13,8kV");
+  assert.equal(lido.cabos[0].condutorRemover, "CA4");
+  assert.equal(lido.cabos[0].metragemRemover, 44);
+  const proj2 = analisar({ dxf: lido, xlsx: null, opcoes: {} });
+  const p27 = proj2.postes.find((p) => p.numero === 27);
+  assert.equal(p27.codigoDescricao, "122000D");
+  assert.deepEqual(p27.estruturasManter, ["N4"]);
+  assert.deepEqual(p27.estruturasInstalar, ["N3"]);
+  assert.equal(p27.baterramento, "Z163309");
+  assert.equal(p27.ramais, "RT 03 AA\nRM 02 BC");
+  const p28 = proj2.postes.find((p) => p.numero === 28);
+  assert.equal(p28.operacao, "Instalar");
+  assert.deepEqual(p28.estruturasInstalar, ["N3-TT"]);
+  assert.equal(proj2.trechos[0].condutorRemover, "CA4");
+  assert.equal(proj2.trechos[0].metragemRemover, 44);
+});

@@ -14,6 +14,7 @@ import { MapView } from './modules/map/map-view.js';
 import { search } from './modules/search.js';
 import { initExports } from './modules/views/exports.js';
 import { initCadSuite } from './modules/views/cadsuite.js';
+import { initEProject } from './modules/eproject/index.js';
 import { initKml } from './modules/kml.js';
 import { initPrint } from './modules/print.js';
 import { initProjeto } from './modules/projeto/index.js';
@@ -40,6 +41,11 @@ const VIEW_CONFIG = {
     eyebrow: 'Integração',
     title: 'Projeto do CadSuite',
     subtitle: 'Associe os pontos do nanoCAD aos postes do NeoGrid e devolva os barramentos.',
+  },
+  eproject: {
+    eyebrow: 'Entrada CAD',
+    title: 'Pré-processador eProject',
+    subtitle: 'Converta DXF + XLSX do eProject em desenho pronto para o CadSuite/nanoCAD.',
   },
   kml: {
     eyebrow: 'Mapa',
@@ -125,6 +131,7 @@ function setPage(view) {
     section.classList.toggle('is-active', section.dataset.view === view);
   });
   document.body.classList.toggle('is-view-map', view === 'map');
+  document.body.dataset.view = view;
   bus.emit('ui:view', view);
   if (view !== 'map' && $('#statusText')?.textContent.startsWith('Selecionado:')) {
     setStatus('Pronto');
@@ -483,6 +490,7 @@ async function init() {
   projectModule = initProjeto({ mapView, navigate: (view) => setPage(view) });
   initExports();
   initCadSuite();
+  initEProject();
   wireCsvExport();
   initSettings();
   startUpdater();

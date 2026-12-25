@@ -22,3 +22,4 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 neogrid-query = { path = "../neogrid-query" }
 neogrid-build = { path = "../neogrid-build" }
+acadrust = { version = "0.6.9", default-features = false }

@@ -6,7 +6,7 @@ import { toast } from '../ui/toast.js';
 
 let deps = {};
 let ativo = false;
-let ferramenta = 'text';
+let ferramenta = 'pan';
 let cor = '#f5a524';
 let largura = 3;
 let tamanhoTexto = 16;
@@ -66,7 +66,7 @@ function aplicarFerramenta() {
   atualizarBarra();
 }
 
-function ativar() {
+function ativar({ silencioso = false } = {}) {
   const map = mapa();
   if (!map) return;
   garantirPane();
@@ -80,7 +80,9 @@ function ativar() {
   const bar = document.querySelector('#markupBar');
   if (bar) bar.hidden = false;
   document.querySelector('#printMarkup')?.classList.add('is-active');
-  toast.info('Marcação no mapa', 'Desenhe sobre a área da prancha. Use “Concluir” para ajustar o mapa sem apagar as marcações.', { duration: 6000 });
+  if (!silencioso) {
+    toast.info('Marcação no mapa', 'Escolha texto, seta, linha ou desenho. Use “Mover mapa” para reposicionar.', { duration: 6000 });
+  }
 }
 
 function concluir() {

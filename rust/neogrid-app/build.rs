@@ -48,6 +48,11 @@ fn main() {
             "ruas_pack_export",
             "ruas_pack_download",
             "ruas_pack_cancel",
+            "eproject_open_file",
+            "eproject_save_text",
+            "eproject_read_path",
+            "eproject_convert_dwg",
+            "eproject_http_post",
         ])),
     )
     .expect("tauri build");

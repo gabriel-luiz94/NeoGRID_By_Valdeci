@@ -46,7 +46,12 @@
     "allow-ruas-pack-import",
     "allow-ruas-pack-export",
     "allow-ruas-pack-download",
-    "allow-ruas-pack-cancel"
+    "allow-ruas-pack-cancel",
+    "allow-eproject-open-file",
+    "allow-eproject-save-text",
+    "allow-eproject-read-path",
+    "allow-eproject-convert-dwg",
+    "allow-eproject-http-post"
   ],
   "remote": { "urls": ["http://localhost:*/", "http://127.0.0.1:*/"] }
 }

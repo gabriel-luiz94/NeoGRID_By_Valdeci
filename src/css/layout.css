@@ -1117,3 +1117,11 @@ html[data-platform='darwin'] .titlebar-right {
     display: none;
   }
 }
+
+/* A busca global pertence ao mapa operacional; nas demais abas nao ocupa espaco. */
+body:not(.is-view-map) .topbar-search { display: none !important; }
+
+/* Na view do Pre-processador o topo global (titulo/importar banco) fica oculto.
+   Como o topbar sai do grid, o main-column passa a ter 2 linhas (views + statusbar). */
+body[data-view="eproject"] .topbar { display: none !important; }
+body[data-view="eproject"] .main-column { grid-template-rows: minmax(0, 1fr) var(--statusbar-h); }
