@@ -130,6 +130,7 @@ export class CacheTiles {
   constructor(aoCarregar) {
     this.tiles = new Map();
     this.falhos = new Set();
+    this.rev = 0;
     this.aoCarregar = aoCarregar;
   }
   obter(fonte, z, x, y) {
@@ -137,8 +138,8 @@ export class CacheTiles {
     if (this.falhos.has(key)) return null;
     if (this.tiles.has(key)) return this.tiles.get(key);
     const img = new Image();
-    img.onload = () => { try { this.aoCarregar(); } catch (e) { /* */ } };
-    img.onerror = () => { this.falhos.add(key); };
+    img.onload = () => { this.rev++; try { this.aoCarregar(); } catch (e) { /* */ } };
+    img.onerror = () => { this.rev++; this.falhos.add(key); };
     img.src = urlTile(fonte, z, x, y);
     this.tiles.set(key, img);
     if (this.tiles.size > 600) {

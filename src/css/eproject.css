@@ -194,7 +194,7 @@
 .ep-chip.active { background: rgba(56,189,248,.14); border-color: rgba(56,189,248,.45); color: #bae6fd; }
 .ep-list { flex: 1 1 auto; overflow-y: auto; padding: 6px 8px 10px; min-height: 0; }
 .ep-empty-list { padding: 26px 16px; text-align: center; color: var(--muted, #8b8b93); font-size: 12px; }
-.ep-row { display: grid; align-items: center; gap: 8px; padding: 8px 9px; border-radius: 10px; cursor: pointer; border: 1px solid transparent; margin-bottom: 2px; }
+.ep-row { display: grid; align-items: center; gap: 8px; padding: 8px 9px; border-radius: 10px; cursor: pointer; border: 1px solid transparent; margin-bottom: 2px; content-visibility: auto; contain-intrinsic-size: auto 52px; }
 .ep-row:hover { background: rgba(148,163,184,.07); }
 .ep-row.selected { background: rgba(56,189,248,.12); border-color: rgba(56,189,248,.38); }
 .ep-col-main { min-width: 0; }

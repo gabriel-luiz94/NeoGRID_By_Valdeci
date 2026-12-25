@@ -45,6 +45,8 @@ Contrato e ACL: qualquer command novo precisa entrar em `main.rs` (`generate_han
 
 - XDATA `CADSUITE` de postes e cabos e lida por completo em `dxf.js` (`dadosXdataPoste`, `ESTRUTURAS` com codigo do poste separado das estruturas, `ESTRUTURA_INSTALAR/REMOVER`, `BARRAMENTO`, `RAMAIS`; cabos com `CABO/CABO_REMOVER/METRAGEM_REMOVER`) e reconcilia com o modelo de `analise.js`.
 
+- Editor do desenho de fundo: blocos (`INSERT`) tem `insercao` no modelo e selecao/grip unicos; guias de anotacao (PAPEL `GUIA`/`LINHA`/`GUIA_ANOT`) tem o extremo proximo ao poste/cabo ancorado na posicao atual do dono e o restante transladado por `anotacaoOffset`; `Ctrl+E` gira entidades DXF e textos livres; a linha `VAO` dos cabos nao recebe `vinculoProjeto`, evitando duplicacao e arrasto indevido.
+
 ## Testes
 
 - `npm run core:test` — testes Rust (`neogrid-core/build/query/app`).

@@ -19,7 +19,7 @@ export const ACOES_ATALHO = [
   { id: "colar", label: "Colar", padrao: "Ctrl+V" },
   { id: "selecionarTudo", label: "Selecionar tudo", padrao: "Ctrl+A" },
   { id: "excluir", label: "Excluir selecao", padrao: "Delete" },
-  { id: "rotacionar", label: "Girar poste selecionado", padrao: "Ctrl+E" },
+  { id: "rotacionar", label: "Girar poste/elemento/texto selecionado", padrao: "Ctrl+E" },
   { id: "localizar", label: "Localizar e substituir", padrao: "Ctrl+F" },
   { id: "comando", label: "Focar linha de comando", padrao: "Ctrl+Shift+L" },
   { id: "enquadrar", label: "Enquadrar desenho (fit)", padrao: "F" },

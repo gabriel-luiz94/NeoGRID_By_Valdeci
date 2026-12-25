@@ -611,6 +611,8 @@ test("XDATA CadSuite: le campos completos do poste e do cabo (modal preenchido)"
   const dxf = escreverDxf(proj);
   const lido = lerDxf(dxf, {});
   assert.ok(lido.temXdataCadsuite);
+  assert.ok(!lido.desenho.some((e) => e.vinculoProjeto && e.papel === "CABO" && e.elemento === "VAO"));
+  assert.ok(lido.desenho.some((e) => e.vinculoProjeto && e.papel === "CABO"));
   const b27 = lido.blocos.find((b) => b.numero === 27);
   assert.equal(b27.operacao, "Manter");
   assert.equal(b27.tipo, "DT");

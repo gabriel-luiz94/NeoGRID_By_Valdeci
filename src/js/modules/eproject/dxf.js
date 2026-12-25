@@ -457,6 +457,7 @@ function extrairDesenho(entities, defs, layers, layersLt) {
       tipo: rec.type,
       camada,
       bloco: rec.type === "INSERT" ? g1(rec, 2, "") : "",
+      insercao: rec.type === "INSERT" ? [r4(gn(rec, 10)), r4(gn(rec, 20))] : null,
       papel: String(xd.PAPEL || "").toUpperCase(),
       elemento: String(xd.ELEMENTO || "").toUpperCase(),
       guid: String(xd.GUID || ""),
@@ -792,6 +793,9 @@ export function lerDxf(texto, opcoes = {}) {
       const guid = ent.guid;
       if (!guid) continue;
       if (ent.papel === "CABO" && anotCaboGuids.has(guid)) {
+        // A linha do vao (VAO) e a rede em si; nunca deve ser vinculada a anotacao
+        // (senao movimentar a anotacao moveria o cabo e apareceria duplicada).
+        if (ent.tipo === "LINE" && String(ent.elemento || "").toUpperCase() === "VAO") continue;
         const ci = caboInfoGuid.get(guid);
         ent.vinculoProjeto = {
           tipo: "cabo", guid,
