@@ -167,9 +167,9 @@ Abra pelo item **Projeto** da barra lateral. O painel fica ao lado do mapa, sem 
 
 Durante a criação do projeto, um painel mostra cada etapa, o tempo e o servidor em uso, com **Cancelar** e **Continuar sem arruamento**. Projetos `.ctweb.json` do CTWeb também abrem.
 
-### Pré-processador eProject
+### NeoCAD
 
-Abra pelo item **Pré-processador** da barra lateral. Importa o **DXF + XLSX** exportados pelo eProject (ou apenas um DXF já convertido pelo CadSuite) e gera o **DXF final pronto para o CAD** no padrão CadSuite/NeoEnergia (blocos `POSTE_*`, camadas `REDE_MT`/`REDE_BT`, anotações e XDATA `CADSUITE`).
+Abra pelo item **NeoCAD** da barra lateral. Importa o **DXF + XLSX** exportados pelo eProject (ou apenas um DXF já convertido pelo CadSuite) e gera o **DXF final pronto para o CAD** no padrão CadSuite/NeoEnergia (blocos `POSTE_*`, camadas `REDE_MT`/`REDE_BT`, anotações e XDATA `CADSUITE`).
 
 - Lê postes/estruturas/equipamentos e a rede MT/BT do XLSX (incluindo condutor/fases a retirar, distância GPS/terna) e reconcilia com os cabos desenhados no DXF (`REDE PRIMARIA/SECUNDARIA - <operação>`).
 - Condutor com equivalência exata no catálogo vira o label CadSuite; sem equivalência exata **mantém a anotação original do eProject** (nada é descartado).
@@ -196,7 +196,7 @@ Abra pelo item **Pré-processador** da barra lateral. Importa o **DXF + XLSX** e
 - **Base NeoGrid de fundo** no canvas (postes, rede BT e MT da base operacional ja aberta no app), com liga/desliga e opacidade; **Barramento** no modal do poste, com vinculo individual (busca por texto/ID ou poste mais proximo por raio em metros) e em massa (**Vincular todos**), gravado no JSON e na XDATA `BARRAMENTO` do DXF.
 - Edicao em lote dos cabos: marque cabos na lista (ou use **Editar filtro**) e aplique operacao, metragem, condutor, fases e descricoes de uma vez; filtro textual na lista de cabos.
 - O canvas mostra a mesma anotacao do DXF final (bolha com codigo, estruturas, barramento e `P` do poste; descricao, metragem, `REM:` e X de remocao nos cabos).
-- A busca global do topo fica oculta fora do mapa operacional (em especial no Pre-processador).
+- A busca global do topo fica oculta fora do mapa operacional (em especial no NeoCAD).
 - Exporta DXF final e JSON normalizado; em dev/sem Tauri usa fallback de download.
 
 ### Pacote de ruas offline

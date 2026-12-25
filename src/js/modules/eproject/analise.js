@@ -166,10 +166,15 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
     abas: xlsx ? [...xlsx.abas] : [],
     utmZona: xlsx ? xlsx.utmZona : null,
     hemisferio: xlsx ? xlsx.hemisferio : "S",
+    geo: xlsx && xlsx.utmZona ? {
+      zona: Number(xlsx.utmZona), hemisferio: xlsx.hemisferio || "S",
+      escala: 1, rotacao: 0, baseLocalX: 0, baseLocalY: 0, baseUtmX: 0, baseUtmY: 0,
+    } : null,
     blocosOriginais: dxf ? { ...(dxf.blocosGeometria || {}) } : {},
     ltDefs: dxf ? { ...(dxf.ltDefs || {}) } : {},
     blocosCadsuite: BLOCOS_CADSUITE,
     textos: [],
+    layouts: [],
     desenho: dxf ? (dxf.desenho || []).filter((e) => !camadaGerenciada(e)) : [],
     origemDxf: dxf && dxf.caminho ? dxf.caminho : "",
     origemXlsx: xlsx && xlsx.caminho ? xlsx.caminho : "",
@@ -561,6 +566,7 @@ export function projetoParaJson(projeto) {
   return {
     origemDxf: projeto.origemDxf, origemXlsx: projeto.origemXlsx,
     utmZona: projeto.utmZona, utmHemisferio: projeto.hemisferio,
+    geo: projeto.geo || null,
     abas: projeto.abas, resumo: resumo(projeto), avisos: projeto.avisos,
     postes: projeto.postes.map((p) => ({
       id: p.id, numero: p.numero, x: p.x, y: p.y, rotacao: p.rotacao,
@@ -587,6 +593,10 @@ export function projetoParaJson(projeto) {
       escalaAnotacao: t.escalaAnotacao || 1,
     })),
     textos: projeto.textos || [],
+    layouts: (projeto.layouts || []).map((l) => ({
+      nome: l.nome, arquivo: l.arquivo || "", bloco: l.bloco || "",
+      entidades: (l.desenho || []).length,
+    })),
     desenhoUsuario: (projeto.desenho || []).filter((e) => e && e.usuario).map((e) => ({
       uid: e.uid || "", tipo: e.tipo, camada: e.camada || "DESENHO",
       prims: (e.prims || []).map((p) => ({ t: p.t, pts: p.pts, closed: !!p.closed,

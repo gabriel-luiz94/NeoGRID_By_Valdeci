@@ -6,9 +6,13 @@ import assert from "node:assert/strict";
 import { mapear, descricaoFinal } from "../src/js/modules/eproject/catalogo.js";
 import { lerDxf, escreverDxf, diagnosticoDxf } from "../src/js/modules/eproject/dxf.js";
 import { diagnosticarCompatibilidade } from "../src/js/modules/eproject/diagnostico.js";
+import { caixaTexto, envolverTexto, localParaMundo, mundoParaLocal, normalizarEstilo, ESTILOS_TEXTO } from "../src/js/modules/eproject/texto.js";
+import { definirGeo, utmDeDesenho, desenhoDeUtm, temGeo, geoConfig } from "../src/js/modules/eproject/geo.js";
+import { calcularGeom } from "../src/js/modules/eproject/mapa.js";
 import { analisar, resumo, snapshotEditavel, restaurarEditavel, criarPoste, criarTrecho } from "../src/js/modules/eproject/analise.js";
 import { utmParaLatLon, latLonParaUtm } from "../src/js/modules/eproject/mapa.js";
 import { corAciAdaptativa } from "../src/js/modules/eproject/dxf.js";
+import { hexParaRgb, rgbParaHex, rgbParaTrueColor, trueColorParaRgb, trueColorParaHex, aciParaRgb, aciParaHex, rgbParaAci, normalizarCor, parametrosCor, cssDaCor, rotuloCor } from "../src/js/modules/eproject/cores.js";
 import { anotacaoPoste, anotacaoCabo, ANOT, bboxAnotacao, contextoAnotacoesCabos, linhasRamaisPoste } from "../src/js/modules/eproject/anotacao.js";
 import { carregarAtalhos, normalizarCombo, definirAtalho, acaoDoEvento, ACOES_ATALHO } from "../src/js/modules/eproject/atalhos.js";
 import { resolverComando, buscarComandos, COMANDOS } from "../src/js/modules/eproject/cmdline.js";
@@ -902,5 +906,189 @@ test("compatibilidade: diagnostico DWG/DXF/XLSX, comandos de desenho e round-tri
   assert.equal(resolverComando("ARC").acao, "arco");
   assert.equal(resolverComando("DIAGNOSTICO").acao, "diagnostico");
   assert.equal(resolverComando("NOVO").acao, "novo");
+  assert.equal(resolverComando("DAN").acao, "dan");
+  assert.equal(resolverComando("GEO").acao, "geo");
+  assert.equal(resolverComando("LAYOUT").acao, "layout");
   assert.ok(ACOES_ATALHO.some((x) => x.id === "linha" && x.padrao === "L"));
+});
+
+test("MTEXT livre: caixa com quebra, alinhamento, estilo e propriedades", () => {
+  assert.equal(normalizarEstilo("romans"), "ROMANS");
+  assert.ok(ESTILOS_TEXTO.some((e) => e.id === "ARIAL"));
+  const linhas = envolverTexto("uma frase bem comprida para quebrar na caixa", 5, 1);
+  assert.ok(linhas.length > 1, "deve quebrar em mais de uma linha");
+  const t = { texto: "abc def", x: 10, y: 20, rot: 30, h: 2, largura: 0, halign: "center", valign: "middle" };
+  const box = caixaTexto(t);
+  assert.ok(box.w > 0 && box.y0 < 0 && box.y1 > 0);
+  t.halign = "left"; t.valign = "top"; t.largura = 10;
+  const box2 = caixaTexto(t);
+  assert.equal(box2.x0, 0);
+  assert.equal(box2.y1, 0);
+  assert.equal(box2.w, 10);
+  const w = localParaMundo(t, 4, 3), l = mundoParaLocal(t, w[0], w[1]);
+  assert.ok(Math.abs(l[0] - 4) < 1e-9 && Math.abs(l[1] - 3) < 1e-9);
+  // criar e atualizar texto pelo editor
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  S.projeto = proj;
+  editor.resetarEditor();
+  const novo = editor.adicionarTextoEditor({ x: 1, y: 2, h: 3, cor: 2, texto: "ola", estilo: "ROMANS", halign: "left", valign: "top", largura: 5 });
+  assert.equal(novo.estilo, "ROMANS");
+  assert.equal(novo.largura, 5);
+  editor.atualizarTextoEditor(0, { h: 4, estilo: "ARIAL", halign: "right", valign: "bottom", largura: 0 });
+  assert.equal(proj.textos[0].h, 4);
+  assert.equal(proj.textos[0].estilo, "ARIAL");
+  assert.equal(proj.textos[0].largura, 0);
+  const dxfOut = escreverDxf(proj);
+  assert.match(dxfOut, /2\nROMANS\n/);
+  assert.match(dxfOut, /\n7\nARIAL\n50\n/);
+  assert.match(dxfOut, /41\n0\n71\n9\n/); // largura 0 e attachment inferior direito (row 2, col 2)
+});
+
+test("georreferenciamento: transformacao UTM e mapa para desenho em coordenadas locais", () => {
+  const proj = { postes: [{ x: 0, y: 0 }, { x: 100, y: 0 }], trechos: [] };
+  assert.equal(temGeo(proj), false);
+  assert.equal(calcularGeom(proj, { scale: 1, ox: 0, oy: 0 }, 800, 600), null);
+  definirGeo(proj, { zona: 24, hemisferio: "S", baseLocalX: 10, baseLocalY: 20, baseUtmX: 770000, baseUtmY: 8999000, escala: 1, rotacao: 0 });
+  assert.equal(temGeo(proj), true);
+  assert.equal(proj.utmZona, 24);
+  const u = utmDeDesenho(proj, 110, 20);
+  assert.ok(Math.abs(u[0] - 770100) < 1e-6 && Math.abs(u[1] - 8999000) < 1e-6, `u=${u}`);
+  const d = desenhoDeUtm(proj, 770100, 8999000);
+  assert.ok(Math.abs(d[0] - 110) < 1e-6 && Math.abs(d[1] - 20) < 1e-6, `d=${d}`);
+  const g = calcularGeom(proj, { scale: 1, ox: 400, oy: 300 }, 800, 600);
+  assert.ok(g && g.z >= 2 && Number.isFinite(g.cx) && Number.isFinite(g.sxM));
+});
+
+test("cores ACI / RGB / TrueColor: conversao, rotulos e parametros", () => {
+  assert.deepEqual(hexParaRgb("#112233"), [17, 34, 51]);
+  assert.deepEqual(hexParaRgb("F00"), [255, 0, 0]);
+  assert.equal(hexParaRgb("xyz"), null);
+  assert.equal(rgbParaHex([17, 34, 51]), "#112233");
+  assert.equal(rgbParaTrueColor([255, 0, 0]), 16711680);
+  assert.deepEqual(trueColorParaRgb(1122867), [17, 34, 51]);
+  assert.equal(trueColorParaHex(1122867), "#112233");
+  assert.deepEqual(aciParaRgb(1), [255, 0, 0]);
+  assert.equal(aciParaHex(1), "#ff0000");
+  assert.equal(aciParaHex(255), "#ffffff");
+  assert.equal(rgbParaAci([255, 0, 0]), 1);
+  const c = normalizarCor("#00ff00");
+  assert.equal(c.aci, 3);
+  assert.equal(c.rgb, "#00ff00");
+  assert.equal(c.trueColor, 65280);
+  assert.deepEqual(parametrosCor(7), { aci: 7 });
+  assert.deepEqual(parametrosCor({ aci: 12, rgb: "#112233", trueColor: 1122867 }), { aci: 12, rgb: "#112233", trueColor: 1122867 });
+  assert.deepEqual(normalizarCor({ aci: 1 }), { aci: 1, rgb: null, trueColor: null });
+  assert.equal(cssDaCor(7), "#f8fafc");
+  assert.equal(cssDaCor(7, true), "#0b0d12");
+  assert.equal(cssDaCor({ aci: 1, rgb: "#112233", trueColor: 1122867 }), "#112233");
+  assert.match(rotuloCor({ aci: 1, rgb: "#ff0000", trueColor: 16711680 }), /RGB #FF0000 .*TC 16711680/);
+  assert.match(rotuloCor(7), /Branco\/Preto/);
+  // entidades do editor preservam RGB/TrueColor
+  const antigo = S.projeto;
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  S.projeto = proj;
+  try {
+    const circ = editor.criarEntidadeCirculo([0, 0], 2, { aci: 158, rgb: "#112233", trueColor: 1122867 });
+    assert.equal(circ.prims[0].aci, 158);
+    assert.equal(circ.prims[0].rgb, "#112233");
+    assert.equal(circ.prims[0].trueColor, 1122867);
+    const tx = editor.adicionarTextoEditor({ x: 0, y: 0, texto: "cor", cor: 3, rgb: "#00ff00", trueColor: 65280 });
+    assert.equal(tx.cor, 3);
+    assert.equal(tx.rgb, "#00ff00");
+    assert.equal(tx.trueColor, 65280);
+    editor.atualizarTextoEditor(0, { cor: 7, rgb: null, trueColor: null });
+    assert.equal(proj.textos[0].cor, 7);
+    assert.equal(proj.textos[0].rgb, null);
+    assert.equal(proj.textos[0].trueColor, null);
+  } finally {
+    S.projeto = antigo;
+  }
+});
+
+test("DXF: TrueColor (codigo 420) ida e volta em MTEXT e entidades do desenho", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  proj.textos = [{ x: 1, y: 2, rot: 0, h: 2.5, cor: 1, rgb: "#ff0000", trueColor: 16711680, texto: "VERMELHO", estilo: "CADSUITE", halign: "center", valign: "middle", largura: 0, layer: "TEXTOS" }];
+  proj.desenho = [{
+    tipo: "CIRCLE", camada: "DESENHO", bloco: "", usuario: true, origemUsuario: "desenho",
+    prims: [{ t: "circle", c: [3, 4], r: 1.5, fill: false, aci: 158, rgb: "#112233", trueColor: 1122867, lt: 0, ltS: 1 }],
+  }];
+  const dxf = escreverDxf(proj);
+  assert.match(dxf, /\n62\n1\n420\n16711680\n/);
+  assert.match(dxf, /\n62\n158\n420\n1122867\n/);
+  const lido = lerDxf(dxf, {});
+  const txt = lido.desenho.find((e) => (e.prims || []).some((p) => p.t === "text" && p.txt === "VERMELHO"));
+  assert.ok(txt, "MTEXT lido");
+  const pt = txt.prims.find((p) => p.t === "text");
+  assert.equal(pt.trueColor, 16711680);
+  assert.equal(pt.rgb, "#ff0000");
+  const circ = lido.desenho.find((e) => (e.prims || []).some((p) => p.t === "circle"));
+  assert.ok(circ, "CIRCLE lido");
+  const cp = circ.prims.find((p) => p.t === "circle");
+  assert.equal(cp.trueColor, 1122867);
+  assert.equal(cp.rgb, "#112233");
+  assert.equal(cp.aci, 158);
+});
+
+test("Linetype e linetype scale: entidades do desenho, tabela LTYPE e round-trip DXF", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  const linha = editor.criarEntidadeLinha([0, 0], [10, 0], 7);
+  assert.equal(linha.prims[0].lt, "CONTINUOUS");
+  assert.equal(linha.prims[0].ltS, 1);
+  linha.prims[0].lt = "DASHED";
+  linha.prims[0].ltS = 2.5;
+  proj.desenho = [linha];
+  proj.ltDefs = { MINHA_LT: { pattern: [3, -1.5, 0, -1.5], complex: false } };
+  const dxf = escreverDxf(proj);
+  assert.match(dxf, /\n0\nLWPOLYLINE\n[\s\S]*?\n6\nDASHED\n48\n2\.5\n/);
+  assert.match(dxf, /\n2\nMINHA_LT\n/);
+  assert.match(dxf, /\n2\nCENTER\n/);
+  const lido = lerDxf(dxf, {});
+  assert.ok(lido.ltDefs.MINHA_LT, "linetype personalizado no round-trip");
+  assert.deepEqual(lido.ltDefs.MINHA_LT.pattern.map((v) => Math.round(v * 1000) / 1000), [3, -1.5, 0, -1.5]);
+  assert.ok(lido.ltDefs.DASHED && lido.ltDefs.DASHED.pattern.length === 2, "tabela LTYPE exportada");
+  const ent = lido.desenho.find((e) => (e.prims || []).some((p) => p.t === "poly" && p.pts && p.pts.length === 2 && p.lt === "DASHED"));
+  assert.ok(ent, "linha com linetype DASHED relida");
+  const pr = ent.prims.find((p) => p.t === "poly");
+  assert.equal(pr.lt, "DASHED");
+  assert.equal(pr.ltS, 2.5);
+  // entidade continua com escala 1 nao carrega grupos 6/48 no DXF
+  const proj2 = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  proj2.desenho = [editor.criarEntidadeLinha([0, 0], [5, 0], 7)];
+  const dxf2 = escreverDxf(proj2);
+  const entidades = dxf2.slice(dxf2.lastIndexOf("0\nSECTION\n2\nENTITIES"));
+  assert.ok(!/\n6\nDASHED\n/.test(entidades));
+  assert.ok(!/\n48\n2\.500\n/.test(entidades));
+});
+
+test("DWG/DXF: layouts, ponto de base de bloco e ancoragem", () => {
+  const L = [];
+  const p = (c, v) => L.push(String(c), String(v));
+  p(0, "SECTION"); p(2, "TABLES");
+  p(0, "BLOCK_RECORD"); p(5, "10"); p(2, "*Model_Space");
+  p(0, "BLOCK_RECORD"); p(5, "20"); p(2, "BLOCO_BASE");
+  p(0, "BLOCK_RECORD"); p(5, "30"); p(2, "*Paper_Space");
+  p(0, "ENDSEC");
+  p(0, "SECTION"); p(2, "BLOCKS");
+  p(0, "BLOCK"); p(2, "BLOCO_BASE"); p(10, 5); p(20, 5); p(30, 0);
+  p(0, "LINE"); p(8, "0"); p(10, 5); p(20, 5); p(11, 15); p(21, 5);
+  p(0, "ENDBLK");
+  p(0, "BLOCK"); p(2, "*Paper_Space"); p(10, 0); p(20, 0); p(30, 0);
+  p(0, "LINE"); p(8, "0"); p(10, 0); p(20, 0); p(11, 10); p(21, 0);
+  p(0, "ENDBLK");
+  p(0, "ENDSEC");
+  p(0, "SECTION"); p(2, "OBJECTS");
+  p(0, "LAYOUT"); p(1, ""); p(1, "LayoutTeste"); p(5, "AA"); p(330, "30");
+  p(0, "ENDSEC");
+  p(0, "SECTION"); p(2, "ENTITIES");
+  p(0, "INSERT"); p(2, "BLOCO_BASE"); p(8, "0"); p(10, 100); p(20, 50); p(50, 0);
+  p(0, "ENDSEC"); p(0, "EOF");
+  const dxf = lerDxf(L.join("\n"), { toleranciaPoste: 5 });
+  assert.ok(Array.isArray(dxf.layouts));
+  const layout = dxf.layouts.find((l) => l.nome === "LayoutTeste");
+  assert.ok(layout && layout.desenho.length === 1, "layout de papel extraido");
+  assert.equal(layout.desenho[0].tipo, "LINE");
+  const poly = dxf.desenho[0].prims[0];
+  assert.ok(Math.abs(poly.pts[0][0] - 100) < 1e-6 && Math.abs(poly.pts[0][1] - 50) < 1e-6, "ponto de base do bloco deve ser subtraido");
+  assert.ok(Math.abs(poly.pts[1][0] - 110) < 1e-6, "extremidade deslocada");
+  assert.deepEqual(dxf.desenho[0].insercao, [100, 50]);
 });

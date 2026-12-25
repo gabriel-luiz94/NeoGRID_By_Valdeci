@@ -5,6 +5,7 @@
 
 import { S } from "./estado.js";
 import { utmParaLatLon, latLonParaUtm } from "./mapa.js";
+import { geoConfig, utmDeDesenho, desenhoDeUtm } from "./geo.js";
 
 const TIPOS = {
   todas: "motorway|trunk|primary|secondary|tertiary|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link|residential|living_street|service|unclassified|road|footway|cycleway|path|track",
@@ -107,14 +108,20 @@ export function bufferLinha(pts, meiaLargura) {
 export async function extrairArruamento(opcoes = {}) {
   const projeto = S.projeto;
   if (!projeto) throw new Error("Analise o projeto antes de gerar o arruamento.");
-  const zona = Number(projeto.utmZona);
-  if (!Number.isFinite(zona) || zona <= 0) throw new Error("O XLSX do eProject precisa da zona UTM (ex.: 24S).");
-  const sul = String(projeto.hemisferio || "S").toUpperCase() !== "N";
+  const cfg = geoConfig(projeto);
+  if (!cfg) throw new Error("Projeto sem georreferenciamento: use Georreferenciar (zona UTM e ponto de referencia).");
+  const zona = cfg.zona;
+  const sul = String(cfg.hemisferio || "S").toUpperCase() !== "N";
+  const escalaGeo = Number(cfg.escala) > 0 ? Number(cfg.escala) : 1;
   const b = boundsProjeto(projeto);
   if (!b) throw new Error("Projeto sem coordenadas.");
+  const cantos = [[b.minx, b.miny], [b.maxx, b.miny], [b.maxx, b.maxy], [b.minx, b.maxy]]
+    .map(([x, y]) => utmDeDesenho(projeto, x, y));
+  const minE = Math.min(...cantos.map((c) => c[0])), maxE = Math.max(...cantos.map((c) => c[0]));
+  const minN = Math.min(...cantos.map((c) => c[1])), maxN = Math.max(...cantos.map((c) => c[1]));
   const margem = Number(opcoes.margem) || 120;
-  const ll1 = utmParaLatLon(b.minx - margem, b.miny - margem, zona, sul);
-  const ll2 = utmParaLatLon(b.maxx + margem, b.maxy + margem, zona, sul);
+  const ll1 = utmParaLatLon(minE - margem, minN - margem, zona, sul);
+  const ll2 = utmParaLatLon(maxE + margem, maxN + margem, zona, sul);
   const minLat = Math.min(ll1[0], ll2[0]), maxLat = Math.max(ll1[0], ll2[0]);
   const minLon = Math.min(ll1[1], ll2[1]), maxLon = Math.max(ll1[1], ll2[1]);
   if ((maxLon - minLon) * (maxLat - minLat) > 0.25) {
@@ -133,11 +140,11 @@ export async function extrairArruamento(opcoes = {}) {
     const pts = [];
     for (const [lat, lon] of w.coords) {
       const [x, y] = latLonParaUtm(lat, lon, zona, sul);
-      if (Number.isFinite(x) && Number.isFinite(y)) pts.push([x, y]);
+      if (Number.isFinite(x) && Number.isFinite(y)) pts.push(desenhoDeUtm(projeto, x, y));
     }
     if (pts.length < 2) continue;
-    for (let i = 1; i < pts.length; i++) extensao += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
-    const anel = bufferLinha(pts, larguraVia(w.highway) / 2);
+    for (let i = 1; i < pts.length; i++) extensao += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]) * escalaGeo;
+    const anel = bufferLinha(pts, (larguraVia(w.highway) / 2) / escalaGeo);
     if (anel.length >= 4) polylines.push(anel);
     if (rotular && w.nome) {
       // maior segmento recebe o rotulo

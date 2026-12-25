@@ -33,8 +33,8 @@ Contrato e ACL: qualquer command novo precisa entrar em `main.rs` (`generate_han
 - `src/js/data/`: importação/CSV, persistência, SQLite sob demanda, biblioteca de camadas.
 - `src/js/modules/map/`: Leaflet, basemaps, renderer em canvas, inspetor.
 - `src/js/modules/projeto/`: motor do módulo Projeto (scripts clássicos carregados sob demanda; `window.NG`).
-- `src/js/modules/views/`: telas (CadSuite, Exportações, Configurações, Pré-processador).
-- `src/js/modules/eproject/`: Pré-processador eProject, em ES modules:
+- `src/js/modules/views/`: telas (CadSuite, Exportações, Configurações, NeoCAD).
+- `src/js/modules/eproject/`: NeoCAD, em ES modules:
   - `index.js` (orquestração, canvas, eventos, init)
   - `estado.js` (estado, preferências, utilidades)
   - `dxf.js` (leitura/escrita DXF), `xlsx.js` (XLSX no WebView), `analise.js`, `catalogo.js`, `mapa.js`

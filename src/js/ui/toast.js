@@ -50,7 +50,9 @@ export function toast(title, message = '', options = {}) {
 
   stack.prepend(element);
   while (stack.children.length > 4) {
-    dismiss(stack.lastElementChild);
+    const ultimo = stack.lastElementChild;
+    if (!ultimo) break;
+    ultimo.remove();
   }
 
   if (duration > 0) {

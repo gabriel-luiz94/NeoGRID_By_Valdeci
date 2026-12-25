@@ -1,6 +1,8 @@
 /* Mapa de fundo alinhado pela coordenada UTM dos pontos (satelite Esri / OSM).
    Mesma projecao do pre-processador Python (UTM -> WGS84 -> Web Mercator). */
 
+import { geoConfig, utmDeDesenho } from "./geo.js";
+
 export function utmParaLatLon(easting, northing, zona, sul) {
   const a = 6378137.0, f = 1 / 298.257223563;
   const e2 = f * (2 - f), ep2 = e2 / (1 - e2), k0 = 0.9996;
@@ -60,16 +62,17 @@ export function latLonParaMerc(lat, lon) {
 }
 
 export function calcularGeom(projeto, view, w, h) {
-  if (!projeto || !projeto.utmZona) return null;
-  const zona = Number(projeto.utmZona);
-  const sul = String(projeto.hemisferio || "S").toUpperCase() !== "N";
+  const cfg = geoConfig(projeto);
+  if (!cfg) return null;
+  const zona = cfg.zona;
+  const sul = String(cfg.hemisferio || "S").toUpperCase() !== "N";
   const cx = (w / 2 - view.ox) / view.scale;
   const cy = (view.oy - h / 2) / view.scale;
-  const ll0 = utmParaLatLon(cx, cy, zona, sul);
+  const ll0 = utmParaLatLon(...utmDeDesenho(projeto, cx, cy), zona, sul);
   const m0 = latLonParaMerc(ll0[0], ll0[1]);
-  const llE = utmParaLatLon(cx + 1000, cy, zona, sul);
+  const llE = utmParaLatLon(...utmDeDesenho(projeto, cx + 1000, cy), zona, sul);
   const mE = latLonParaMerc(llE[0], llE[1]);
-  const llN = utmParaLatLon(cx, cy + 1000, zona, sul);
+  const llN = utmParaLatLon(...utmDeDesenho(projeto, cx, cy + 1000), zona, sul);
   const mN = latLonParaMerc(llN[0], llN[1]);
   const sxM = (mE.x - m0.x) / 1000;
   const syM = (mN.y - m0.y) / 1000;

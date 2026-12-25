@@ -1,4 +1,4 @@
-# Compatibilidade DWG / DXF / XLSX e saídas do Pré-processador
+# Compatibilidade DWG / DXF / XLSX e saídas do NeoCAD
 
 Levantamento feito com arquivos reais do projeto **Brejão** (`9101568564` e `9101568572`)
 e com os testes automatizados (`npm run test:js`).

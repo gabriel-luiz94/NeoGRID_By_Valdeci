@@ -43,8 +43,8 @@ const VIEW_CONFIG = {
     subtitle: 'Associe os pontos do nanoCAD aos postes do NeoGrid e devolva os barramentos.',
   },
   eproject: {
-    eyebrow: 'Entrada CAD',
-    title: 'Pré-processador eProject',
+    eyebrow: 'Editor CAD',
+    title: 'NeoCAD',
     subtitle: 'Converta DXF + XLSX do eProject em desenho pronto para o CadSuite/nanoCAD.',
   },
   kml: {

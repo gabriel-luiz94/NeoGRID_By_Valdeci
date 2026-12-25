@@ -9,6 +9,8 @@ import {
 } from "./analise.js";
 import { descricaoFinal } from "./catalogo.js";
 import { anotacaoPoste, bboxAnotacao, ANOT, larguraTexto } from "./anotacao.js";
+import { normalizarEstilo, normalizarHalign, normalizarValign } from "./texto.js";
+import { normalizarCor, parametrosCor } from "./cores.js";
 
 const CAMPOS_T = ["rede", "origem", "destino", "operacao", "condutor", "fases", "condutorRemover",
   "fasesRemover", "metragem", "metragemRemover", "textoOriginal", "distanciaGps", "distanciaTrena",
@@ -50,6 +52,8 @@ export function resetarEditor() {
   ed.clipboardDesenho = null;
   ed.layersOcultas = new Set();
   ed.mostrarDesenho = true;
+  ed.mostrarAngulacao = false;
+  ed.mostrarAncoras = true;
   ed.filtros = {
     anotacoes0: true, pontoFoto: true, redeUm: true,
     textosMapa: false, cercas: false, simbolos: false, trafos: false, arruamento: false,
@@ -65,6 +69,8 @@ export function resetarEditor() {
   ed.textoDrag = null;
   ed.pendenteCabo = null;
   ed.pendenteDesenho = null;
+  ed.espacoAtivo = "modelo";
+  ed.viewsPorEspaco = {};
   ed.transacao = null;
   ed.desenhoExtra = [];
   if (S.projeto) {
@@ -99,7 +105,7 @@ function snapChave(snap) {
   const { desenho, ...resto } = snap;
   // Entidades desenhadas pelo usuario entram no undo/redo; o desenho base do
   // DXF continua fora (volume alto e imutavel durante a edicao normal).
-  const usuario = (desenho || []).filter((e) => e && e.usuario);
+  const usuario = (desenho || []).filter((e) => e && (e.usuario || e.layoutRef));
   return JSON.stringify(resto) + "|u:" + JSON.stringify(usuario);
 }
 export function executar(desc, fn, ctx) {
@@ -541,6 +547,8 @@ export function entidadeVisivel(ent) {
   const camada = String(ent.camada || "0");
   const up = camada.trim().toUpperCase();
   if (S.editor.layersOcultas && S.editor.layersOcultas.has(camada)) return false;
+  const emEspacoLayout = !!(ent.espacoLayout || (S.editor && S.editor.espacoAtivo && S.editor.espacoAtivo !== "modelo"));
+  if (emEspacoLayout) return true;
   const f = S.editor.filtros || {};
   // Camada 0: no DXF do eProject e' so lixo (chamadas/TIPO PG), mas em arquivos
   // CadSuite (XDATA CADSUITE) contem anotacoes reais (ex.: LD realocada retirada,
@@ -697,11 +705,17 @@ export { chavePoste, chaveTrecho };
 export function adicionarTextoEditor(dados) {
   if (!S.projeto) return null;
   if (!Array.isArray(S.projeto.textos)) S.projeto.textos = [];
+  const cCor = normalizarCor({ aci: Number(dados.cor) || 7, rgb: dados.rgb, trueColor: dados.trueColor });
   const t = {
     id: "T" + Date.now().toString(36) + Math.floor(Math.random() * 1000),
     x: Number(dados.x) || 0, y: Number(dados.y) || 0,
     rot: Number(dados.rot) || 0, h: Number(dados.h) > 0 ? Number(dados.h) : 2.5,
-    cor: Number(dados.cor) || 7, texto: String(dados.texto || ""), layer: "TEXTOS",
+    cor: cCor.aci, rgb: cCor.rgb, trueColor: cCor.trueColor,
+    texto: String(dados.texto || ""), layer: "TEXTOS",
+    estilo: normalizarEstilo(dados.estilo),
+    halign: dados.halign != null ? normalizarHalign(dados.halign) : "center",
+    valign: dados.valign != null ? normalizarValign(dados.valign) : "middle",
+    largura: Number(dados.largura) > 0 ? Number(dados.largura) : 0,
   };
   S.projeto.textos.push(t);
   return t;
@@ -714,8 +728,15 @@ export function atualizarTextoEditor(idx, dados) {
   if (dados.y != null) t.y = Number(dados.y);
   if (dados.rot != null) t.rot = Number(dados.rot) || 0;
   if (dados.h != null && Number(dados.h) > 0) t.h = Number(dados.h);
-  if (dados.cor != null) t.cor = Number(dados.cor) || 7;
+  if (dados.cor != null || dados.rgb !== undefined || dados.trueColor !== undefined) {
+    const c = normalizarCor({ aci: dados.cor != null ? dados.cor : t.cor, rgb: dados.rgb !== undefined ? dados.rgb : t.rgb, trueColor: dados.trueColor !== undefined ? dados.trueColor : t.trueColor });
+    t.cor = c.aci; t.rgb = c.rgb; t.trueColor = c.trueColor;
+  }
   if (dados.texto != null) t.texto = String(dados.texto);
+  if (dados.estilo != null) t.estilo = normalizarEstilo(dados.estilo);
+  if (dados.halign != null) t.halign = normalizarHalign(dados.halign);
+  if (dados.valign != null) t.valign = normalizarValign(dados.valign);
+  if (dados.largura != null) { const l = Number(dados.largura); t.largura = Number.isFinite(l) && l > 0 ? l : 0; }
   return t;
 }
 export function removerTextoEditor(idx) {
@@ -740,7 +761,7 @@ function primPolyUsuario(pts, fechada, cor) {
   return {
     t: "poly",
     pts: pts.map((p) => [r4(p[0]), r4(p[1])]),
-    closed: !!fechada, fill: false, aci: aciDesenho(cor), lt: 0, ltS: 1,
+    closed: !!fechada, fill: false, ...parametrosCor(cor), lt: "CONTINUOUS", ltS: 1,
   };
 }
 function entidadeUsuario(tipo, prims) {
@@ -766,7 +787,7 @@ export function criarEntidadeCirculo(centro, raio, cor = 7) {
   const r = Math.max(0.01, r4(raio));
   return entidadeUsuario("CIRCLE", [{
     t: "circle", c: [r4(centro[0]), r4(centro[1])], r,
-    fill: false, aci: aciDesenho(cor), lt: 0, ltS: 1,
+    fill: false, ...parametrosCor(cor), lt: "CONTINUOUS", ltS: 1,
   }]);
 }
 export function pontosArco(centro, raio, a0, a1) {

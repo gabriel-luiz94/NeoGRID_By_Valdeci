@@ -10,6 +10,9 @@ import { listaLayers, deslocarParalelo, adicionarTextoEditor, atualizarTextoEdit
 import { buscarEstruturas, ESTRUTURAS } from "./estruturas-catalogo.js";
 import { ACOES_ATALHO, atalhoDe, definirAtalho, restaurarAtalhosPadrao, comboDoEvento } from "./atalhos.js";
 import { diagnosticarCompatibilidade } from "./diagnostico.js";
+import { ESTILOS_TEXTO, normalizarEstilo, normalizarHalign, normalizarValign } from "./texto.js";
+import { abrirColorPicker, atualizarBotaoCor, htmlBotaoCor, normalizarCor } from "./cores.js";
+import { definirGeo, detectarGeo, geoConfig, bboxDesenho } from "./geo.js";
 
 export function criarModais(ctx) {
 /* ------------------------------------------------------------- modais ----- */
@@ -820,11 +823,17 @@ const CORES_MTEXT = [
 function abrirModalTexto(idx, pos) {
   if (!S.projeto) return;
   const existente = idx != null && Array.isArray(S.projeto.textos) ? S.projeto.textos[idx] : null;
-  const t = existente || { x: (pos && pos[0]) || 0, y: (pos && pos[1]) || 0, rot: 0, h: 2.5, cor: 7, texto: "" };
+  const t = existente || { x: (pos && pos[0]) || 0, y: (pos && pos[1]) || 0, rot: 0, h: 2.5, cor: 7, texto: "", estilo: "CADSUITE", halign: "center", valign: "middle", largura: 0 };
   const optsCor = CORES_MTEXT.map(([c, nome]) => {
     const sel = Number(t.cor) === c ? " selected" : "";
     return `<option value="${c}"${sel}>${c} - ${nome}</option>`;
   }).join("");
+  const estAtual = normalizarEstilo(t.estilo);
+  const optsEstilo = ESTILOS_TEXTO.map((e) =>
+    `<option value="${e.id}"${estAtual === e.id ? " selected" : ""}>${escapeHtml(e.nome)}</option>`).join("");
+  const ha = normalizarHalign(t.halign), va = normalizarValign(t.valign);
+  const optsAl = (val, itens) => itens.map(([v, n]) =>
+    `<option value="${v}"${val === v ? " selected" : ""}>${n}</option>`).join("");
   const html = `
     <h2>${existente ? "Editar texto (MTEXT)" : "Inserir texto (MTEXT)"}</h2>
     <div class="ep-modal-sub">${existente ? `Texto em X ${Number(t.x).toFixed(2)} · Y ${Number(t.y).toFixed(2)}` : `Novo texto em X ${Number(t.x).toFixed(2)} · Y ${Number(t.y).toFixed(2)}`} — quebras de linha viram parágrafos no MTEXT.</div>
@@ -832,7 +841,16 @@ function abrirModalTexto(idx, pos) {
       <label class="ep-field full"><span>Texto</span><textarea id="epTxtConteudo" rows="4" placeholder="Digite o texto...">${escapeHtml(t.texto || "")}</textarea></label>
       <label class="ep-field"><span>Altura da fonte (m)</span><input type="number" id="epTxtAltura" step="0.1" min="0.1" value="${Number(t.h) || 2.5}"></label>
       <label class="ep-field"><span>Rotação (graus)</span><input type="number" id="epTxtRot" step="1" value="${Number(t.rot) || 0}"></label>
-      <label class="ep-field"><span>Cor (ACI)</span><select id="epTxtCor">${optsCor}</select></label>
+      <div class="ep-field"><span>Cor (ACI / RGB / True Color)</span>
+        <input type="hidden" id="epTxtCor" value="${Number(t.cor) || 7}">
+        <input type="hidden" id="epTxtRgb" value="${t.rgb || ""}">
+        <input type="hidden" id="epTxtTc" value="${t.trueColor != null ? t.trueColor : ""}">
+        ${htmlBotaoCor({ id: "epTxtCorBtn", cor: { aci: t.cor, rgb: t.rgb, trueColor: t.trueColor } })}
+      </div>
+      <label class="ep-field"><span>Estilo de fonte</span><select id="epTxtEstilo">${optsEstilo}</select></label>
+      <label class="ep-field"><span>Alinhamento horizontal</span><select id="epTxtHalign">${optsAl(ha, [["left", "Esquerda"], ["center", "Centro"], ["right", "Direita"]])}</select></label>
+      <label class="ep-field"><span>Alinhamento vertical</span><select id="epTxtValign">${optsAl(va, [["top", "Topo"], ["middle", "Meio"], ["bottom", "Base"]])}</select></label>
+      <label class="ep-field"><span>Largura da caixa (m, 0 = auto)</span><input type="number" id="epTxtLargura" step="0.1" min="0" value="${Number(t.largura) > 0 ? Number(t.largura) : 0}"></label>
       <label class="ep-field"><span>Camada</span><input type="text" value="TEXTOS" disabled></label>
     </div>
     <div class="ep-modal-actions">
@@ -841,11 +859,36 @@ function abrirModalTexto(idx, pos) {
       <button class="ep-btn primary" id="epTxtSalvar" type="button">${existente ? "Salvar" : "Inserir"}</button>
     </div>`;
   abrirModal(html, (bg) => {
+    const corAci = Number(bg.querySelector("#epTxtCor").value) || 7;
+    const rgb = bg.querySelector("#epTxtRgb").value || null;
+    const tcRaw = bg.querySelector("#epTxtTc").value;
+    const trueColor = tcRaw !== "" ? Number(tcRaw) : null;
+    const btnCor = bg.querySelector("#epTxtCorBtn");
+    atualizarBotaoCor(btnCor, { aci: corAci, rgb, trueColor });
+    btnCor?.addEventListener("click", () => {
+      const aciAt = Number(bg.querySelector("#epTxtCor").value) || 7;
+      const rgbAt = bg.querySelector("#epTxtRgb").value || null;
+      const tcV = bg.querySelector("#epTxtTc").value;
+      const tcAt = tcV !== "" ? Number(tcV) : null;
+      abrirColorPicker(btnCor, { aci: aciAt, rgb: rgbAt, trueColor: tcAt }, (corSel) => {
+        const c = normalizarCor(corSel);
+        bg.querySelector("#epTxtCor").value = String(c.aci);
+        bg.querySelector("#epTxtRgb").value = c.rgb || "";
+        bg.querySelector("#epTxtTc").value = c.trueColor != null ? String(c.trueColor) : "";
+        atualizarBotaoCor(btnCor, c);
+      });
+    });
     const ler = () => ({
       texto: bg.querySelector("#epTxtConteudo").value.replace(/\r/g, ""),
       h: Number(bg.querySelector("#epTxtAltura").value) || 2.5,
       rot: Number(bg.querySelector("#epTxtRot").value) || 0,
       cor: Number(bg.querySelector("#epTxtCor").value) || 7,
+      rgb: bg.querySelector("#epTxtRgb").value || null,
+      trueColor: (() => { const v = bg.querySelector("#epTxtTc").value; return v !== "" ? Number(v) : null; })(),
+      estilo: normalizarEstilo(bg.querySelector("#epTxtEstilo").value),
+      halign: normalizarHalign(bg.querySelector("#epTxtHalign").value),
+      valign: normalizarValign(bg.querySelector("#epTxtValign").value),
+      largura: Math.max(0, Number(bg.querySelector("#epTxtLargura").value) || 0),
     });
     bg.querySelector("#epTxtSalvar").addEventListener("click", () => {
       const dados = ler();
@@ -859,8 +902,11 @@ function abrirModalTexto(idx, pos) {
           const novo = adicionarTextoEditor({ ...dados, x: t.x, y: t.y });
           if (novo && Array.isArray(S.projeto.textos)) S.editor.textoSelecionado = S.projeto.textos.length - 1;
         });
+        if (ctx.mudarFerramenta) ctx.mudarFerramenta("select");
+        else { S.editor.ferramenta = "select"; ctx.renderTudo(); ctx.draw(); }
         toast.success("Texto inserido", "");
       }
+      if (ctx.abrirPropriedades) ctx.abrirPropriedades();
     });
     bg.querySelector("#epTxtExcluir")?.addEventListener("click", () => {
       fecharModal();
@@ -958,9 +1004,9 @@ function abrirModalAjuda() {
     <div class="ep-help-grid">
       <section class="ep-help-card">
         <h4>1 · Abrir e analisar</h4>
-        <p>Escolha o <b>DXF/DWG</b> do eProject e o <b>XLSX</b> (opcional quando o DXF já tem os dados) e clique em <b>Analisar</b>.
-        Para começar do zero, use <b>Novo desenho</b>. O DWG é convertido internamente (acadrust), sem instalar CAD.
-        Abra o <b>Diagnóstico</b> para ver o que foi reconhecido.</p>
+        <p>Clique em <b>+</b> ou em <b>Abrir projeto</b>, escolha o <b>DXF/DWG</b> e o <b>XLSX</b> (opcional) e clique em <b>Finalizar</b>:
+        o projeto já abre analisado em uma aba no topo. Você pode manter <b>vários projetos abertos</b> ao mesmo tempo e alternar entre eles.
+        Para começar do zero, use <b>Novo desenho</b>. O DWG é convertido internamente (acadrust), sem instalar CAD.</p>
         <h4>2 · Editar a rede</h4>
         <p>Use <b>Selecionar</b> para arrastar postes, cabos, bolhas e textos. Use as ferramentas <b>Poste</b>, <b>Cabo MT</b>, <b>Cabo BT</b>,
         <b>Dividir</b>, <b>Aparar</b> e <b>Estender</b> para alterar a rede. Postes e cabos abrem edição com duplo clique.</p>
@@ -968,7 +1014,9 @@ function abrirModalAjuda() {
         <p>As ferramentas <b>Linha</b>, <b>Polilinha</b>, <b>Retângulo</b>, <b>Círculo</b> e <b>Arco</b> criam geometria livre na camada
         <b>DESENHO</b>. Selecione e arraste para mover, use os grips para editar vértices, <b>Ctrl+E</b> para girar,
         <b>Ctrl+C</b>/<b>Ctrl+V</b> para duplicar e <b>Del</b> para excluir.
-        Tudo vai para o DXF final e para o JSON.</p>
+        Ao selecionar um MTEXT, use a caixa flutuante (cor, tamanho, estilo, alinhamento) e arraste a <b>régua</b> acima da caixa para aumentar/diminuir a largura do texto.
+        Clique em um poste ou cabo para ver e editar os detalhes na aba lateral <b>Detalhes</b>.
+        Use <b>DAN</b> para ver a angulação, <b>Georreferenciar</b> para ativar mapa/arruamento/base e <b>Layout</b> para inserir layouts de outro DWG/DXF e copiar blocos.</p>
       </section>
       <section class="ep-help-card">
         <h4>Atalhos essenciais</h4>
@@ -996,7 +1044,7 @@ function abrirModalAjuda() {
         <p>Roda do mouse = zoom · botão do meio (ou Espaço + arrastar) = mover a vista · duplo clique = editar ·
         <b>Esc</b> cancela a ferramenta atual · <b>Enter</b> conclui a polilinha.</p>
         <p>Na linha de comando funcionam <b>LINHA</b>, <b>PL</b>, <b>REC</b>, <b>CI</b>, <b>ARCO</b>, <b>POSTE</b>, <b>CABOMT</b>,
-        <b>DIAGNOSTICO</b> e <b>AJUDA</b>. Digite <b>AJUDA</b> na linha para abrir este guia.</p>
+        <b>DAN</b>, <b>GEO</b>, <b>LAYOUT</b>, <b>DIAGNOSTICO</b> e <b>AJUDA</b>. Digite <b>AJUDA</b> na linha para abrir este guia.</p>
       </section>
     </div>
     <div class="ep-modal-actions">
@@ -1024,7 +1072,7 @@ function abrirModalDiagnostico() {
     </section>`;
   let html = `
     <h2>Diagnóstico de compatibilidade</h2>
-    <div class="ep-modal-sub">Confere o que o Pre-processador reconhece no DWG/DXF/XLSX e valida o DXF gerado (round-trip).</div>`;
+    <div class="ep-modal-sub">Confere o que o NeoCAD reconhece no DWG/DXF/XLSX e valida o DXF gerado (round-trip).</div>`;
   if (!d.dwg && !d.dxf && !d.xlsx) {
     html += `<div class="ep-info-box">Nenhum arquivo carregado. Abra o DXF/DWG e o XLSX e rode a análise para ver o diagnóstico completo.</div>`;
   }
@@ -1098,11 +1146,204 @@ const ENTIDADES_OK = new Set([
   "SOLID", "TRACE", "3DFACE", "POINT", "HATCH", "TEXT", "MTEXT", "ATTRIB", "INSERT",
 ]);
 
+function abrirModalNovoProjeto() {
+  if (!S.importPendente) S.importPendente = { dxf: null, xlsx: null };
+  const pend = S.importPendente;
+  const html = `
+    <h2>Novo projeto</h2>
+    <div class="ep-modal-sub">Escolha o <b>DXF/DWG</b> e/ou o <b>XLSX</b> e clique em <b>Finalizar</b> para analisar e abrir o projeto em uma nova aba.</div>
+    <div class="ep-import-grid">
+      <button class="ep-import-card" id="epImpDxf" type="button">
+        <span class="ep-import-tag dxf">DXF / DWG</span>
+        <span class="ep-import-name" id="epImpDxfNome">${pend.dxf ? escapeHtml(pend.dxf.name) : "Escolher DXF ou DWG..."}</span>
+        <span class="ep-import-hint">DWG é convertido automaticamente (acadrust)</span>
+      </button>
+      <button class="ep-import-card" id="epImpXlsx" type="button">
+        <span class="ep-import-tag xlsx">XLSX</span>
+        <span class="ep-import-name" id="epImpXlsxNome">${pend.xlsx ? escapeHtml(pend.xlsx.name) : "Escolher XLSX do eProject..."}</span>
+        <span class="ep-import-hint">Opcional quando o DXF/DWG já tem os dados</span>
+      </button>
+    </div>
+    <details class="ep-import-opts">
+      <summary>Opções de análise</summary>
+      <div class="ep-import-opts-body">
+        <label><input type="checkbox" id="epImpOptReconciliar" ${S.opcoes.reconciliar ? "checked" : ""}> Reconciliar DXF + XLSX</label>
+        <label><input type="checkbox" id="epImpOptEstruturas" ${S.opcoes.sugerirEstruturas ? "checked" : ""}> Sugerir estruturas pela angulação</label>
+        <label><input type="checkbox" id="epImpOptOriginal" ${S.opcoes.usarAnotacaoOriginal ? "checked" : ""}> Manter sempre a anotação original</label>
+        <label>Tolerância poste-cabo: <input type="number" id="epImpOptTolerancia" value="${S.opcoes.toleranciaPoste}" step="0.5" min="0.5" max="50"> m</label>
+      </div>
+    </details>
+    <div class="ep-modal-actions">
+      <div class="left"><button class="ep-btn small" id="epImpVazio" type="button">Criar projeto vazio</button></div>
+      <button class="ep-btn" data-fechar type="button">Cancelar</button>
+      <button class="ep-btn primary" id="epImpFinalizar" type="button" ${pend.dxf || pend.xlsx ? "" : "disabled"}>Finalizar</button>
+    </div>`;
+  abrirModal(html, (bg) => {
+    const atualizar = () => {
+      const p = S.importPendente || { dxf: null, xlsx: null };
+      const nd = bg.querySelector("#epImpDxfNome"), nx = bg.querySelector("#epImpXlsxNome");
+      if (nd) nd.textContent = p.dxf ? p.dxf.name : "Escolher DXF ou DWG...";
+      if (nx) nx.textContent = p.xlsx ? p.xlsx.name : "Escolher XLSX do eProject...";
+      bg.querySelector("#epImpDxf")?.classList.toggle("ok", !!p.dxf);
+      bg.querySelector("#epImpXlsx")?.classList.toggle("ok", !!p.xlsx);
+      const bf = bg.querySelector("#epImpFinalizar");
+      if (bf) bf.disabled = !(p.dxf || p.xlsx);
+    };
+    const lerOpcoes = () => {
+      const el = (id) => bg.querySelector(id);
+      S.opcoes.reconciliar = !!el("#epImpOptReconciliar")?.checked;
+      S.opcoes.sugerirEstruturas = !!el("#epImpOptEstruturas")?.checked;
+      S.opcoes.usarAnotacaoOriginal = !!el("#epImpOptOriginal")?.checked;
+      const t = parseFloat(String(el("#epImpOptTolerancia")?.value || "5").replace(",", "."));
+      S.opcoes.toleranciaPoste = Number.isFinite(t) && t > 0 ? t : 5;
+      try { localStorage.setItem("neogrid_eproject_opcoes", JSON.stringify(S.opcoes)); } catch (e) { /* */ }
+    };
+    bg.querySelector("#epImpDxf")?.addEventListener("click", async () => {
+      lerOpcoes();
+      const r = await ctx.escolherArquivoProjeto("dxf");
+      if (r && r.error) toast.warning("Arquivo", r.error);
+      atualizar();
+    });
+    bg.querySelector("#epImpXlsx")?.addEventListener("click", async () => {
+      lerOpcoes();
+      const r = await ctx.escolherArquivoProjeto("xlsx");
+      if (r && r.error) toast.warning("Arquivo", r.error);
+      atualizar();
+    });
+    bg.querySelector("#epImpVazio")?.addEventListener("click", () => {
+      lerOpcoes(); fecharModal();
+      if (ctx.novoDesenhoVazio) ctx.novoDesenhoVazio(true);
+    });
+    bg.querySelector("#epImpFinalizar")?.addEventListener("click", async () => {
+      lerOpcoes();
+      const b = bg.querySelector("#epImpFinalizar");
+      if (b) { b.disabled = true; b.textContent = "Processando..."; }
+      try {
+        await ctx.finalizarImportacao();
+        fecharModal();
+      } catch (e) {
+        toast.error("Falha ao abrir projeto", e && e.message || String(e));
+        if (b) { b.disabled = false; b.textContent = "Finalizar"; }
+      }
+    });
+    atualizar();
+  });
+}
+
+function abrirModalLayouts(layouts, arquivo, aoEscolher) {
+  const lista = (layouts || []).map((l, i) => {
+    const ents = l.desenho || [];
+    const blocos = ents.filter((e) => e.tipo === "INSERT").length;
+    return `<button type="button" class="ep-layout-row" data-layout-idx="${i}">
+      <span class="ep-layout-nome">${escapeHtml(l.nome || ("Layout " + (i + 1)))}</span>
+      <span class="ep-layout-meta">${ents.length} entidade(s)${blocos ? " · " + blocos + " bloco(s)" : ""}</span>
+    </button>`;
+  }).join("");
+  const html = `
+    <h2>Abrir layout do arquivo</h2>
+    <div class="ep-modal-sub">Arquivo <b>${escapeHtml(arquivo || "")}</b>. O layout escolhido abre em uma <b>aba de layout na parte inferior</b> (como Model/Layout no CAD), separado do desenho.
+      Selecione um bloco ou geometria, use <b>Ctrl+C</b>, volte para a aba <b>Modelo</b> e use <b>Ctrl+V</b> para colar no seu desenho.</div>
+    <div class="ep-layout-list">${lista || '<div class="ep-empty-list">Nenhum layout encontrado.</div>'}</div>
+    <div class="ep-modal-actions">
+      <button class="ep-btn" data-fechar type="button">Cancelar</button>
+    </div>`;
+  abrirModal(html, (bg) => {
+    bg.querySelectorAll("[data-layout-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const l = (layouts || [])[Number(btn.dataset.layoutIdx)];
+        fecharModal();
+        if (l && typeof aoEscolher === "function") aoEscolher(l);
+      });
+    });
+  });
+}
+
+function abrirModalGeo() {
+  if (!S.projeto) { toast.warning("Georreferenciamento", "Abra ou crie um projeto primeiro."); return; }
+  const cfg = geoConfig(S.projeto);
+  const det = detectarGeo(S.projeto);
+  const b = det.bbox;
+  const zonaAtual = cfg ? cfg.zona : (det.sugestao ? det.sugestao.zona : 24);
+  const hemAtual = cfg ? cfg.hemisferio : (det.sugestao ? det.sugestao.hemisferio : "S");
+  const cx = b ? (b.minx + b.maxx) / 2 : 0, cy = b ? (b.miny + b.maxy) / 2 : 0;
+  const bboxTxt = b ? `X ${b.minx.toFixed(2)} a ${b.maxx.toFixed(2)} · Y ${b.miny.toFixed(2)} a ${b.maxy.toFixed(2)}` : "Sem geometria";
+  const ref = (cfg && cfg.baseLocalX) || det.sugestao.baseLocalX || 0;
+  const refY = (cfg && cfg.baseLocalY) || det.sugestao.baseLocalY || 0;
+  const utmX = (cfg && cfg.baseUtmX) || det.sugestao.baseUtmX || 0;
+  const utmY = (cfg && cfg.baseUtmY) || det.sugestao.baseUtmY || 0;
+  const html = `
+    <h2>Georreferenciar desenho</h2>
+    <div class="ep-modal-sub">Define como as coordenadas do DXF/DWG correspondem ao UTM, para ativar mapa, arruamento e base de fundo.
+      Coordenadas atuais do desenho: <span class="ep-mono">${escapeHtml(bboxTxt)}</span></div>
+    <div class="ep-info-box" style="margin-top:0;margin-bottom:10px">
+      <b>Dica:</b> se o desenho já está em UTM (X ~100.000–900.000 e Y em milhões), informe a zona e deixe referência local/UTM em 0.
+      Se estiver em coordenadas locais, informe um ponto de referência e as coordenadas UTM dele.
+    </div>
+    <div class="ep-form-grid">
+      <label class="ep-field"><span>Zona UTM</span><input type="number" id="epGeoZona" min="1" max="60" step="1" value="${zonaAtual}"></label>
+      <label class="ep-field"><span>Hemisfério</span><select id="epGeoHem">
+        <option value="S"${hemAtual === "S" ? " selected" : ""}>Sul</option>
+        <option value="N"${hemAtual === "N" ? " selected" : ""}>Norte</option></select></label>
+      <label class="ep-field"><span>Ponto local X (no desenho)</span><input type="number" id="epGeoLocalX" step="0.01" value="${ref}"></label>
+      <label class="ep-field"><span>Ponto local Y (no desenho)</span><input type="number" id="epGeoLocalY" step="0.01" value="${refY}"></label>
+      <label class="ep-field"><span>UTM Leste (E) desse ponto</span><input type="number" id="epGeoUtmX" step="0.01" value="${utmX}"></label>
+      <label class="ep-field"><span>UTM Norte (N) desse ponto</span><input type="number" id="epGeoUtmY" step="0.01" value="${utmY}"></label>
+      <label class="ep-field"><span>Escala (metros por unidade do desenho)</span><input type="number" id="epGeoEscala" step="0.0001" min="0.000001" value="${cfg ? cfg.escala : 1}"></label>
+      <label class="ep-field"><span>Rotação (graus, anti-horário)</span><input type="number" id="epGeoRot" step="0.1" value="${cfg ? cfg.rotacao : 0}"></label>
+    </div>
+    <div class="ep-info-box" id="epGeoPreview"></div>
+    <div class="ep-modal-actions">
+      <div class="left">
+        <button class="ep-btn small" id="epGeoCentro" type="button" title="Preencher ponto local com o centro do desenho">Usar centro do desenho</button>
+      </div>
+      <button class="ep-btn" data-fechar type="button">Cancelar</button>
+      <button class="ep-btn primary" id="epGeoSalvar" type="button">Aplicar</button>
+    </div>`;
+  abrirModal(html, (bg) => {
+    const v = (id) => Number(bg.querySelector(id)?.value || 0);
+    const preview = () => {
+      const p = bg.querySelector("#epGeoPreview");
+      if (!p) return;
+      const zona = Math.round(v("#epGeoZona")) || 24;
+      const hem = bg.querySelector("#epGeoHem").value;
+      const lx = v("#epGeoLocalX"), ly = v("#epGeoLocalY"), ux = v("#epGeoUtmX"), uy = v("#epGeoUtmY");
+      const esc = v("#epGeoEscala") || 1;
+      p.innerHTML = `Centro do desenho (${cx.toFixed(2)}, ${cy.toFixed(2)}) → UTM ` +
+        `<b>${(ux + (cx - lx) * esc).toFixed(2)} E, ${(uy + (cy - ly) * esc).toFixed(2)} N</b> · zona ${zona}${hem}`;
+    };
+    bg.querySelector("#epGeoCentro")?.addEventListener("click", () => {
+      bg.querySelector("#epGeoLocalX").value = cx.toFixed(2);
+      bg.querySelector("#epGeoLocalY").value = cy.toFixed(2);
+      preview();
+    });
+    ["#epGeoZona", "#epGeoHem", "#epGeoLocalX", "#epGeoLocalY", "#epGeoUtmX", "#epGeoUtmY", "#epGeoEscala", "#epGeoRot"]
+      .forEach((id) => bg.querySelector(id)?.addEventListener("input", preview));
+    preview();
+    bg.querySelector("#epGeoSalvar")?.addEventListener("click", () => {
+      const cfgNova = {
+        zona: v("#epGeoZona") || 24,
+        hemisferio: bg.querySelector("#epGeoHem").value,
+        baseLocalX: v("#epGeoLocalX"), baseLocalY: v("#epGeoLocalY"),
+        baseUtmX: v("#epGeoUtmX"), baseUtmY: v("#epGeoUtmY"),
+        escala: v("#epGeoEscala") || 1, rotacao: v("#epGeoRot"),
+      };
+      definirGeo(S.projeto, cfgNova);
+      S.base = null; S.baseRevisao = null;
+      S._projToken = (S._projToken || 0) + 1;
+      S._bgKey = null;
+      fecharModal();
+      ctx.renderTudo();
+      ctx.draw();
+      toast.success("Georreferenciamento aplicado", `UTM zona ${S.projeto.utmZona}${S.projeto.hemisferio} — mapa, arruamento e base habilitados.`);
+    });
+  });
+}
+
 return {
   abrirModalPoste, abrirModalCabo, fecharModal,
   abrirModalVincularBarramento, abrirModalVincularTodos, abrirModalCabosLote,
   abrirModalOffset, abrirModalCamadas, abrirModalAlteracoes, abrirModalPonte,
   abrirModalFind, abrirModalArruamento, abrirModalTexto, abrirModalTextoDxf, abrirModalAtalhos,
-  abrirModalAjuda, abrirModalDiagnostico,
+  abrirModalAjuda, abrirModalDiagnostico, abrirModalNovoProjeto, abrirModalLayouts, abrirModalGeo,
 };
 }

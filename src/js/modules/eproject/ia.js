@@ -8,7 +8,7 @@ import { revalidarEstruturas, resumo } from "./analise.js";
 
 export function criarIA(ctx) {
 /* ---------------------------------------------------------------- IA ------ */
-const PROMPT_IA = "Você é o assistente do Pré-processador eProject do NeoGrid (eProject -> CadSuite). " +
+const PROMPT_IA = "Você é o assistente do NeoCAD do NeoGrid (eProject -> CadSuite). " +
   "Responda em português do Brasil, curto e prático. Use as ferramentas para analisar o projeto, listar postes/cabos/pendências, " +
   "editar cabos e postes, aplicar estruturas sugeridas pela angulação, exportar DXF/JSON. " +
   "Regra do projeto: condutor sem equivalência exata no catálogo mantém a anotação original do eProject; não invente aproximações. " +
@@ -20,7 +20,7 @@ function ferramentasIA() {
     function: { name, description, parameters: { type: "object", properties: props, required } },
   });
   return [
-    fn("analisar_projeto", "Lê e pré-processa o DXF/XLSX já abertos na tela do Pré-processador."),
+    fn("analisar_projeto", "Lê e analisa o DXF/XLSX já abertos na tela do NeoCAD."),
     fn("resumo_projeto", "Resumo do projeto analisado (postes, trechos, problemas)."),
     fn("listar_pendencias", "Lista problemas/pendências, opcionalmente por severidade.",
       { severidade: { type: "string", enum: ["erro", "aviso", "info"] }, limite: { type: "integer" } }),

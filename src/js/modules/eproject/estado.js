@@ -11,26 +11,8 @@ export const LS = {
   calculo: "neogrid_eproject_calculo",
 };
 
-export const S = {
-  dxf: null,          // { name, path, text }
-  dwgInfo: null,      // { nome, conversor, caminho } quando aberto via DWG
-  dxfRes: null,       // resultado de lerDxf usado na última análise
-  xlsx: null,         // { name, path, buffer }
-  xlsRes: null,
-  projeto: null,
-  selecionado: null,  // { tipo: "poste", numero } | { tipo: "trecho", idx }
-  tab: "pendencias",
-  filtroProb: "todos",
-  filtroCabo: "todos",
-  opcoes: { reconciliar: true, sugerirEstruturas: true, usarAnotacaoOriginal: false, toleranciaPoste: 5 },
-  sidebarOculta: false,
-  calculo: { resultado: null, carregando: false, erro: null, mostrarVisual: true, mostrarAngulos: true, area: "urbana", filtro: "todos", selecionado: null, desatualizado: false },
-  mapa: { on: false, fonte: "esri", opacidade: 60, baseOn: false, baseOpacidade: 55, fundoClaro: false },
-  base: null,
-  baseRevisao: null,
-  selecaoCabos: new Set(),
-  filtroCaboTexto: "",
-  editor: {
+export function criarEditorEstado() {
+  return {
     ferramenta: "select",
     snapOn: true, gridOn: true, gridPasso: 1, orto: false,
     selecionados: new Set(),
@@ -40,6 +22,8 @@ export const S = {
     desenhoExtra: [],
     layersOcultas: new Set(),
     mostrarDesenho: true,
+    mostrarAngulacao: false,
+    mostrarAncoras: true,
     filtros: {
       anotacoes0: true, pontoFoto: true, redeUm: true,
       textosMapa: false, cercas: false, simbolos: false, trafos: false, arruamento: false,
@@ -49,12 +33,40 @@ export const S = {
     pendenteCabo: null,
     pendenteDesenho: null,
     corDesenho: 7,
+    espacoAtivo: "modelo",
+    viewsPorEspaco: {},
     mouseMundo: null,
     mouseScreen: null,
     atalhos: {},
     ponte: { ativo: false, caminho: "", ultimoMtime: 0, timer: 0, ultimoTexto: "" },
     arrastandoView: null,
-  },
+  };
+}
+
+export const S = {
+  dxf: null,          // { name, path, text }
+  dwgInfo: null,      // { nome, conversor, caminho } quando aberto via DWG
+  dxfRes: null,       // resultado de lerDxf usado na última análise
+  xlsx: null,         // { name, path, buffer }
+  xlsRes: null,
+  projeto: null,
+  projetos: [],       // abas de projetos abertos (estado completo por projeto)
+  projetoAtivoId: null,
+  importPendente: null,
+  selecionado: null,  // { tipo: "poste", numero } | { tipo: "trecho", idx }
+  tab: "pendencias",
+  filtroProb: "todos",
+  filtroCabo: "todos",
+  opcoes: { reconciliar: true, sugerirEstruturas: true, usarAnotacaoOriginal: false, toleranciaPoste: 5 },
+  sidebarOculta: false,
+  sidebarLargura: 470,
+  calculo: { resultado: null, carregando: false, erro: null, mostrarVisual: true, mostrarAngulos: true, area: "urbana", filtro: "todos", selecionado: null, desatualizado: false },
+  mapa: { on: false, fonte: "esri", opacidade: 60, baseOn: false, baseOpacidade: 55, fundoClaro: false },
+  base: null,
+  baseRevisao: null,
+  selecaoCabos: new Set(),
+  filtroCaboTexto: "",
+  editor: criarEditorEstado(),
   view: { scale: 1, ox: 0, oy: 0, fitted: false },
   canvas: { w: 0, h: 0, dpr: 1 },
   drag: null,
@@ -107,6 +119,10 @@ export function carregarPreferencias() {
   } catch (e) { /* */ }
   try { S.sidebarOculta = localStorage.getItem(LS.sidebar) === "1"; } catch (e) { /* */ }
   try {
+    const w = Number(localStorage.getItem("neogrid_eproject_sidebar_w") || "0");
+    if (Number.isFinite(w) && w >= 260 && w <= 1600) S.sidebarLargura = w;
+  } catch (e) { /* */ }
+  try {
     const calc = JSON.parse(localStorage.getItem(LS.calculo) || "null");
     if (calc) {
       if (calc.area === "rural" || calc.area === "urbana") S.calculo.area = calc.area;
@@ -117,12 +133,15 @@ export function carregarPreferencias() {
   sincronizarPreferenciasUI();
 }
 export function salvarOpcoes() {
-  S.opcoes.reconciliar = $("#epOptReconciliar").checked;
-  S.opcoes.sugerirEstruturas = $("#epOptEstruturas").checked;
-  S.opcoes.usarAnotacaoOriginal = $("#epOptOriginal").checked;
-  let t = parseFloat(String($("#epOptTolerancia").value || "5").replace(",", "."));
-  if (!Number.isFinite(t) || t <= 0) t = 5;
-  S.opcoes.toleranciaPoste = t;
+  const elRec = $("#epOptReconciliar"); if (elRec) S.opcoes.reconciliar = elRec.checked;
+  const elEst = $("#epOptEstruturas"); if (elEst) S.opcoes.sugerirEstruturas = elEst.checked;
+  const elOri = $("#epOptOriginal"); if (elOri) S.opcoes.usarAnotacaoOriginal = elOri.checked;
+  const elTol = $("#epOptTolerancia");
+  if (elTol) {
+    let t = parseFloat(String(elTol.value || "5").replace(",", "."));
+    if (!Number.isFinite(t) || t <= 0) t = 5;
+    S.opcoes.toleranciaPoste = t;
+  }
   try { localStorage.setItem(LS.opcoes, JSON.stringify(S.opcoes)); } catch (e) { /* */ }
 }
 export function sincronizarPreferenciasUI() {

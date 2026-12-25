@@ -3,6 +3,7 @@
 
 import { S } from "./estado.js";
 import { utmParaLatLon, latLonParaUtm } from "./mapa.js";
+import { geoConfig, utmDeDesenho, desenhoDeUtm } from "./geo.js";
 
 let carregando = null;
 
@@ -27,11 +28,18 @@ function boundsMundo() {
 
 function boundsGeo(projeto) {
   const b = boundsMundo();
-  if (!b || !projeto.utmZona) return null;
-  const zona = Number(projeto.utmZona);
-  const sul = String(projeto.hemisferio || "S").toUpperCase() !== "N";
-  const ll1 = utmParaLatLon(b.minx - 150, b.miny - 150, zona, sul);
-  const ll2 = utmParaLatLon(b.maxx + 150, b.maxy + 150, zona, sul);
+  const cfg = geoConfig(projeto);
+  if (!b || !cfg) return null;
+  const zona = cfg.zona;
+  const sul = String(cfg.hemisferio || "S").toUpperCase() !== "N";
+  const cantos = [[b.minx, b.miny], [b.maxx, b.miny], [b.maxx, b.maxy], [b.minx, b.maxy]]
+    .map(([x, y]) => utmDeDesenho(projeto, x, y));
+  const minE = Math.min(...cantos.map((c) => c[0])) - 150;
+  const maxE = Math.max(...cantos.map((c) => c[0])) + 150;
+  const minN = Math.min(...cantos.map((c) => c[1])) - 150;
+  const maxN = Math.max(...cantos.map((c) => c[1])) + 150;
+  const ll1 = utmParaLatLon(minE, minN, zona, sul);
+  const ll2 = utmParaLatLon(maxE, maxN, zona, sul);
   return {
     south: Math.min(ll1[0], ll2[0]), north: Math.max(ll1[0], ll2[0]),
     west: Math.min(ll1[1], ll2[1]), east: Math.max(ll1[1], ll2[1]),
@@ -46,15 +54,16 @@ function pontoUtm(lat, lon, zona, sul) {
 export async function carregarBaseFundo(force = false) {
   const projeto = S.projeto;
   if (!projeto) throw new Error("Analise o projeto antes de usar a base de fundo.");
-  if (!projeto.utmZona) throw new Error("Sem zona UTM no XLSX do eProject para cruzar com a base.");
+  const cfg = geoConfig(projeto);
+  if (!cfg) throw new Error("Projeto sem georreferenciamento: use Georreferenciar (zona UTM e ponto de referencia).");
   if (S.base && !force && S.base.projetoRevisao === S.baseRevisao) return S.base;
   if (carregando && !force) return carregando;
   const { library } = await import("../../data/library.js");
   if (!library.hasData()) throw new Error("Nenhuma base operacional aberta no NeoGrid.");
   const geo = boundsGeo(projeto);
   if (!geo) throw new Error("Não foi possível calcular a área do projeto.");
-  const zona = Number(projeto.utmZona);
-  const sul = String(projeto.hemisferio || "S").toUpperCase() !== "N";
+  const zona = cfg.zona;
+  const sul = String(cfg.hemisferio || "S").toUpperCase() !== "N";
 
   carregando = (async () => {
     const resultado = { postes: [], bt: [], mt: [], total: 0, projetoRevisao: 0 };
@@ -77,10 +86,11 @@ export async function carregarBaseFundo(force = false) {
           if (!pt) continue;
           const xy = pontoUtm(pt[0], pt[1], zona, sul);
           if (!xy) continue;
+          const dl = desenhoDeUtm(projeto, xy[0], xy[1]);
           const barramento = String(store.field(row, ["DE_BARRAMENTO", "DE_BARRAMEN", "BARRAMENTO"]) || "").trim();
           const id = String(store.field(row, ["NU_PG_ID", "NU_POSTE", "ID"]) || "").trim();
           resultado.postes.push({
-            x: xy[0], y: xy[1], lat: pt[0], lon: pt[1],
+            x: dl[0], y: dl[1], lat: pt[0], lon: pt[1], utmX: xy[0], utmY: xy[1],
             id, barramento,
             altura: String(store.field(row, ["NU_ALTURA"]) || "").trim(),
             esforco: String(store.field(row, ["NU_ESFORCO"]) || "").trim(),
@@ -94,7 +104,7 @@ export async function carregarBaseFundo(force = false) {
             for (const [lat, lon] of ring) {
               if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
               const xy = pontoUtm(lat, lon, zona, sul);
-              if (xy) pts.push(xy);
+              if (xy) pts.push(desenhoDeUtm(projeto, xy[0], xy[1]));
             }
             if (pts.length >= 2) linhas.push(pts);
           }
