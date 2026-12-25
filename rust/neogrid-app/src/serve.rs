@@ -55,9 +55,14 @@ fn mime(path: &str) -> &'static str {
 }
 
 fn respond_bytes(rel: &str, body: Vec<u8>) -> tiny_http::Response<std::io::Cursor<Vec<u8>>> {
+    // Sem cache no WebView: editar o frontend em dev e recarregar (Ctrl+R)
+    // sempre pega a versao atual do disco (o WebKit guardava os modulos .js).
     tiny_http::Response::from_data(body).with_header(
         tiny_http::Header::from_bytes(&b"Content-Type"[..], mime(rel).as_bytes())
             .expect("mime válido"),
+    ).with_header(
+        tiny_http::Header::from_bytes(&b"Cache-Control"[..], &b"no-store"[..])
+            .expect("cache válido"),
     )
 }
 

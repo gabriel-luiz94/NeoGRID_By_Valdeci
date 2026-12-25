@@ -15,7 +15,9 @@ const CAMPOS_T = ["rede", "origem", "destino", "operacao", "condutor", "fases", 
   "fonte", "inicio", "fim", "descricao", "descricaoRemover", "mapeamento", "mapeamentoRemover", "avisoCondutor",
   "guid", "anotacaoOriginal", "anotacaoPos", "anotacaoOffset"];
 const CAMPOS_P = ["operacao", "tipo", "material", "altura", "esforco", "observacao", "baterramento",
-  "estruturasManter", "estruturasInstalar", "estruturasRemover", "equipamentos", "anguloExterno",
+  "estruturasManter", "estruturasInstalar", "estruturasRemover",
+  "realocar", "estruturasRealoca", "realocarRemover", "estruturasRealocarRemover",
+  "equipamentos", "anguloExterno",
   "situacaoEstrutura", "familiaEstrutura", "estruturaSugerida", "estruturaDeclarada", "anotacaoPos",
   "blocoRemovidoPos", "ramais", "guid", "anotacaoOriginal", "anotacaoOffset"];
 
@@ -304,6 +306,8 @@ function dadosPoste(p) {
     estruturasManter: copiar(p.estruturasManter || []),
     estruturasInstalar: copiar(p.estruturasInstalar || []),
     estruturasRemover: copiar(p.estruturasRemover || []),
+    realocar: !!p.realocar, estruturasRealoca: copiar(p.estruturasRealoca || []),
+    realocarRemover: !!p.realocarRemover, estruturasRealocarRemover: copiar(p.estruturasRealocarRemover || []),
     equipamentos: copiar(p.equipamentos || []),
     anguloExterno: p.anguloExterno, situacaoEstrutura: p.situacaoEstrutura,
     familiaEstrutura: p.familiaEstrutura, estruturaSugerida: p.estruturaSugerida,
@@ -532,7 +536,11 @@ export function entidadeVisivel(ent) {
   const up = camada.trim().toUpperCase();
   if (S.editor.layersOcultas && S.editor.layersOcultas.has(camada)) return false;
   const f = S.editor.filtros || {};
-  if (f.anotacoes0 && camada.trim() === "0") return false;
+  // Camada 0: no DXF do eProject e' so lixo (chamadas/TIPO PG), mas em arquivos
+  // CadSuite (XDATA CADSUITE) contem anotacoes reais (ex.: LD realocada retirada,
+  // metragens e notas do projeto). Entidades vinculadas a poste/cabo sempre aparecem.
+  const cadsuite = !!(S.projeto && S.projeto.temXdataCadsuite);
+  if (f.anotacoes0 && camada.trim() === "0" && !ent.vinculoProjeto && !cadsuite) return false;
   if (f.pontoFoto && up === "PONTO FOTO") return false;
   if (f.redeUm && (up.startsWith("REDE U.M") || up.includes("USO MUTUO") || up.includes("USO MÚTUO"))) return false;
   if (f.textosMapa && up === "TEXTOS MAPA") return false;
@@ -568,8 +576,9 @@ function bboxPrimsEnt(ent) {
     else if (pr.t === "circle") { add(pr.c[0] - pr.r, pr.c[1] - pr.r); add(pr.c[0] + pr.r, pr.c[1] + pr.r); }
     else if (pr.t === "point") add(pr.p[0], pr.p[1]);
     else if (pr.t === "text") {
-      const w = Math.max(pr.h, (pr.txt || "").length * pr.h * 0.6);
-      add(pr.p[0], pr.p[1]); add(pr.p[0] + w, pr.p[1] + pr.h);
+      const linhas = String(pr.txt || "").split(/\r?\n/);
+      const w = Math.max(pr.h, Math.max(1, ...linhas.map((l) => l.length)) * pr.h * 0.6);
+      add(pr.p[0], pr.p[1]); add(pr.p[0] + w, pr.p[1] + ((linhas.length - 1) * pr.h * 1.35 + pr.h));
     }
   }
   if (!Number.isFinite(x1)) return null;

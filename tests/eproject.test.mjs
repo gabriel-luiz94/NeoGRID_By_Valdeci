@@ -340,6 +340,12 @@ test("filtros do visualizador: oculta anotacoes da camada 0, PONTO FOTO e Rede U
   assert.equal(editor.entidadeVisivel({ camada: "TEXTOS MAPA", tipo: "TEXT" }), true);
   S.editor.filtros.simbolos = true;
   assert.equal(editor.entidadeVisivel({ camada: "SIMBOLOS", tipo: "INSERT" }), false);
+  // Camada 0 vinculada a poste/cabo ou de arquivo CadSuite continua visivel.
+  assert.equal(editor.entidadeVisivel({ camada: "0", tipo: "MTEXT", vinculoProjeto: { tipo: "poste", numero: 1 } }), true);
+  proj.temXdataCadsuite = true;
+  assert.equal(editor.entidadeVisivel({ camada: "0", tipo: "MTEXT" }), true);
+  proj.temXdataCadsuite = false;
+  assert.equal(editor.entidadeVisivel({ camada: "0", tipo: "MTEXT" }), false);
   S.editor.filtros.anotacoes0 = false;
   assert.equal(editor.entidadeVisivel({ camada: "0", tipo: "LINE" }), true);
 });
@@ -629,4 +635,59 @@ test("XDATA CadSuite: le campos completos do poste e do cabo (modal preenchido)"
   assert.deepEqual(p28.estruturasInstalar, ["N3-TT"]);
   assert.equal(proj2.trechos[0].condutorRemover, "CA4");
   assert.equal(proj2.trechos[0].metragemRemover, 44);
+});
+
+test("MTEXT com quebras de linha (\\P) e preservado ao ler o DXF", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  proj.textos = [{ x: 1, y: 2, rot: 0, h: 1.3, cor: 7, texto: "linha 1\nlinha 2" }];
+  const lido = lerDxf(escreverDxf(proj), {});
+  const ent = lido.desenho.find((e) => e.camada === "TEXTOS" && (e.prims || []).some((p) => p.t === "text"));
+  assert.ok(ent);
+  assert.equal(ent.prims.find((p) => p.t === "text").txt, "linha 1\nlinha 2");
+});
+
+test("realocar estrutura: campos CadSuite, bolha com divisor/realocadas, guia vinculada e XDATA", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  S.projeto = proj;
+  proj.postes.push(criarPoste({
+    numero: 20, x: 0, y: 0, operacao: "Substituir", tipo: "DT", altura: 12, esforco: "400",
+    estruturasInstalar: ["CEJ2", "FLBIT", "ITF-R", "ATRINT"], estruturasRemover: ["8150D", "B4-BT"],
+    realocar: true, estruturasRealoca: ["LD"], realocarRemover: true, estruturasRealocarRemover: ["LD"],
+    baterramento: "B039890", ramais: "RM - 11 AC\nRM - 02 AA",
+  }));
+  const p = proj.postes[0];
+  const an = anotacaoPoste(p, { x: 0, y: 0, rotacao: 0, semiLargura: 2, semiAltura: 1.75 });
+  assert.ok(an.bolha && an.divisor && an.guia);
+  const realoca = an.linhas.find((l) => l.texto === "LD" && l.realoca && !l.riscado);
+  assert.ok(realoca);
+  assert.ok(realoca.y < an.divisor.y1, "realocada fica abaixo do divisor");
+  assert.ok(realoca.y > an.bolha.base, "realocada fica dentro da bolha");
+  const riscadas = an.linhas.filter((l) => l.riscado);
+  assert.equal(riscadas.length, 2);
+  assert.ok(riscadas.every((l) => l.y < an.bolha.base), "removidas ficam abaixo da bolha");
+  assert.ok(an.linhas.find((l) => l.texto === "RM - 02 AA" && l.cor === 3));
+
+  const lido = lerDxf(escreverDxf(proj), {});
+  const b = lido.blocos.find((q) => q.numero === 20);
+  assert.equal(b.realocar, true);
+  assert.deepEqual(b.estruturasRealoca, ["LD"]);
+  assert.equal(b.realocarRemover, true);
+  assert.deepEqual(b.estruturasRealocarRemover, ["LD"]);
+  assert.ok(lido.desenho.some((e) => e.papel === "LINHA" && e.vinculoProjeto && e.vinculoProjeto.numero === 20));
+
+  const proj2 = analisar({ dxf: lido, xlsx: null, opcoes: {} });
+  const p2 = proj2.postes.find((q) => q.numero === 20);
+  assert.equal(p2.anotacaoOriginal, true);
+  assert.equal(p2.realocar, true);
+  assert.deepEqual(p2.estruturasRealoca, ["LD"]);
+  assert.equal(p2.realocarRemover, true);
+  assert.deepEqual(p2.estruturasRealocarRemover, ["LD"]);
+  const vinc = proj2.desenho.filter((e) => e.vinculoProjeto && e.vinculoProjeto.numero === 20);
+  assert.ok(vinc.some((e) => e.papel === "ANOTACAO" && e.tipo === "LWPOLYLINE" && e.prims[0].pts.length === 2), "divisor");
+  assert.ok(vinc.some((e) => e.papel === "LINHA" && e.tipo === "LINE"), "guia");
+  const snap = snapshotEditavel(proj2);
+  p2.estruturasRealoca = []; p2.realocar = false;
+  restaurarEditavel(proj2, snap);
+  assert.deepEqual(proj2.postes.find((q) => q.numero === 20).estruturasRealoca, ["LD"]);
+  assert.equal(proj2.postes.find((q) => q.numero === 20).realocar, true);
 });

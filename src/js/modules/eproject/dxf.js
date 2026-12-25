@@ -402,7 +402,11 @@ function primsDeRecs(recs, defs, layers, layersLt, depth = 0, herdadaAci = null,
 function textoDeRec(rec) {
   if (rec.type === "MTEXT") {
     let s = g1(rec, 1, "") + gAll(rec, 3).join("");
-    return s.replace(/\\P/g, " ").replace(/\\[A-Za-z][^;]*;/g, "").replace(/[{}]/g, "").trim();
+    // Mantem as quebras de linha do MTEXT (\P) para o canvas e o DXF desenharem
+    // cada paragrafo na sua linha (bolha/ramais com mais de uma linha).
+    return s.replace(/\\P/g, "\n").replace(/\\~/g, " ")
+      .replace(/\\[A-Za-z][^;]*;/g, "").replace(/[{}]/g, "")
+      .replace(/[ \t]+\n/g, "\n").trim();
   }
   return String(g1(rec, 1, "") || "").trim();
 }
@@ -478,9 +482,13 @@ function bboxEnt(ent) {
       minx = Math.min(minx, pr.p[0]); maxx = Math.max(maxx, pr.p[0]);
       miny = Math.min(miny, pr.p[1]); maxy = Math.max(maxy, pr.p[1]);
     } else if (pr.t === "text") {
-      const w = Math.max(pr.h || 0.5, String(pr.txt || "").length * (pr.h || 0.5) * 0.62);
+      const linhas = String(pr.txt || "").split(/\r?\n/);
+      const maxLen = Math.max(1, ...linhas.map((l) => l.length));
+      const w = Math.max(pr.h || 0.5, maxLen * (pr.h || 0.5) * 0.62);
+      const hTxt = pr.h || 0.5;
+      const hBloco = (linhas.length - 1) * hTxt * 1.35 + hTxt;
       minx = Math.min(minx, pr.p[0]); maxx = Math.max(maxx, pr.p[0] + w);
-      miny = Math.min(miny, pr.p[1]); maxy = Math.max(maxy, pr.p[1] + (pr.h || 0.5));
+      miny = Math.min(miny, pr.p[1]); maxy = Math.max(maxy, pr.p[1] + hBloco);
     }
   }
   if (!Number.isFinite(minx)) return null;
@@ -617,15 +625,26 @@ function dadosXdataPoste(xd) {
   const remover = unicosXdata(separarItensXdata(xd.ESTRUTURAS_REMOVER).concat(separarItensXdata(xd.ESTRUTURA_REMOVER)));
   const barramento = String(xd.BARRAMENTO || "").trim();
   const ramais = String(xd.RAMAIS || "").replace(/\\P/gi, "\n").trim();
+  // Realocacao de estruturas: REALOCAR/ESTRUTURAS_REALOCA (recebe as
+  // realocadas) e REALOCAR_REMOVER/ESTRUTURAS_REALOCAR_REMOVER (retira).
+  const ligado = (v) => ["1", "S", "SIM", "TRUE", "VERDADEIRO"].includes(String(v || "").trim().toUpperCase());
+  const estruturasRealoca = unicosXdata(separarItensXdata(xd.ESTRUTURAS_REALOCA));
+  const estruturasRealocarRemover = unicosXdata(separarItensXdata(xd.ESTRUTURAS_REALOCAR_REMOVER));
+  const extraRealoca = {
+    realocar: ligado(xd.REALOCAR) || estruturasRealoca.length > 0,
+    estruturasRealoca,
+    realocarRemover: ligado(xd.REALOCAR_REMOVER) || estruturasRealocarRemover.length > 0,
+    estruturasRealocarRemover,
+  };
   if (operacao === "Instalar" || operacao === "Substituir") {
     return {
-      operacao, tipo, altura, esforco, barramento, ramais,
+      operacao, tipo, altura, esforco, barramento, ramais, ...extraRealoca,
       estruturasManter: [], estruturasInstalar: unicosXdata(itens.concat(instalar)), estruturasRemover: remover,
     };
   }
   if (operacao === "Remover") {
     return {
-      operacao, tipo, altura, esforco, barramento, ramais,
+      operacao, tipo, altura, esforco, barramento, ramais, ...extraRealoca,
       estruturasManter: [], estruturasInstalar: instalar,
       estruturasRemover: unicosXdata(remover.concat(itens)),
     };
@@ -634,7 +653,7 @@ function dadosXdataPoste(xd) {
   const remSet = new Set(remover.map((s) => s.toUpperCase()));
   const manter = unicosXdata(itens.filter((s) => !instSet.has(s.toUpperCase()) && !remSet.has(s.toUpperCase())));
   return {
-    operacao, tipo, altura, esforco, barramento, ramais,
+    operacao, tipo, altura, esforco, barramento, ramais, ...extraRealoca,
     estruturasManter: manter, estruturasInstalar: instalar, estruturasRemover: remover,
   };
 }
@@ -685,7 +704,8 @@ export function lerDxf(texto, opcoes = {}) {
   const caboGuids = new Set();
   const anotPosteGuids = new Set();
   const anotCaboGuids = new Set();
-  const PAPEIS_ANOT_POSTE = new Set(["ANOTACAO", "BOLHA", "GUIA", "PONTO", "DIVISOR"]);
+  // "LINHA": guia/sublinhado/X da anotacao do poste no XDATA CadSuite.
+  const PAPEIS_ANOT_POSTE = new Set(["ANOTACAO", "BOLHA", "GUIA", "LINHA", "PONTO", "DIVISOR"]);
   for (const rec of entities) {
     const xd = xdataCadsuite(rec);
     const papel = String(xd.PAPEL || "").toUpperCase();
@@ -728,6 +748,8 @@ export function lerDxf(texto, opcoes = {}) {
         altura: info.altura, esforco: info.esforco,
         estruturasManter: info.estruturasManter, estruturasInstalar: info.estruturasInstalar,
         estruturasRemover: info.estruturasRemover,
+        realocar: info.realocar, estruturasRealoca: info.estruturasRealoca,
+        realocarRemover: info.realocarRemover, estruturasRealocarRemover: info.estruturasRealocarRemover,
         baterramento: info.barramento, ramais: info.ramais,
         escalaX: gn(rec, 41, 1) || 1, escalaY: gn(rec, 42, 1) || 1, daXdata: true,
         guid, anotacaoOriginal: anotPosteGuids.has(guid),
@@ -778,7 +800,10 @@ export function lerDxf(texto, opcoes = {}) {
       } else if (PAPEIS_ANOT_POSTE.has(ent.papel) && anotPosteGuids.has(guid) && posteGuidNum.has(guid)) {
         ent.vinculoProjeto = { tipo: "poste", guid, numero: posteGuidNum.get(guid) };
       } else continue;
-      const bb = bboxEnt(ent);
+      // Guia/sublinhado/X sao vinculados para desenhar/junto mover, mas nao entram
+      // na caixa da anotacao (a guia vai ate o poste e deslocaria a ancora).
+      const papelEnt = String(ent.papel || "").toUpperCase();
+      const bb = (papelEnt === "LINHA" || papelEnt === "GUIA") ? null : bboxEnt(ent);
       if (bb) {
         const cur = bboxPorGuid.get(guid);
         if (!cur) bboxPorGuid.set(guid, bb.slice());
@@ -1008,11 +1033,17 @@ function xdataPoste(p, guid, papel, bloco, camada, data) {
     base = [desc].concat(manter.concat(instalar));
   }
   const est = base.filter(Boolean).join(", ") || desc;
+  const realoca = p.estruturasRealoca || [];
+  const realocaRem = p.estruturasRealocarRemover || [];
+  const flagRealoca = p.realocar || realoca.length > 0;
+  const flagRealocaRem = p.realocarRemover || realocaRem.length > 0;
   return xdFlat([
     ["ID", p.id], ["GUID", guid], ["PAPEL", papel], ["DESCRICAO", desc],
     ["BLOCO", bloco], ["OPERACAO", operacaoPosteXdata(p.operacao)], ["TIPO", p.tipo === "Circular" ? "R" : p.tipo === "Fibra" ? "FV" : "D"],
     ["ALTURA", p.altura], ["ESFORCO", p.esforcoTxt], ["ESTRUTURAS", est],
-    ["REALOCAR", "0"], ["ESTRUTURAS_REALOCA", ""], ["ESTRUTURAS_REMOVER", extraRem],
+    ["REALOCAR", flagRealoca ? "1" : "0"], ["ESTRUTURAS_REALOCA", juntar(realoca)],
+    ["ESTRUTURAS_REMOVER", extraRem],
+    ["REALOCAR_REMOVER", flagRealocaRem ? "1" : "0"], ["ESTRUTURAS_REALOCAR_REMOVER", juntar(realocaRem)],
     ["BARRAMENTO", p.baterramento || ""], ["INSTALAR", extraInst ? "1" : "0"],
     ["ESTRUTURA_INSTALAR", extraInst], ["REMOVER", extraRem ? "1" : "0"],
     ["ESTRUTURA_REMOVER", extraRem], ["RAMAIS", String(p.ramais || "").replace(/\r?\n/g, "\\P")], ["CAMADA", camada],
@@ -1202,6 +1233,11 @@ export function escreverDxf(projeto) {
       const bl = an.bolha;
       const box = { x1: bl.esquerda, y1: bl.base, x2: bl.direita, y2: bl.topo, raio: bl.raio };
       wPoligono(body, "LWPOLYLINE", camada, verticesBolhaBox(box), [62, 7],
+        xdataPoste(p, g, "ANOTACAO", bloco, camada, data));
+    }
+    if (an.divisor) {
+      const dv = an.divisor;
+      wPoligono(body, "LWPOLYLINE", camada, [[dv.x1, dv.y1, 0], [dv.x2, dv.y2, 0]], [62, 7],
         xdataPoste(p, g, "ANOTACAO", bloco, camada, data));
     }
     for (const ln of an.linhas) {

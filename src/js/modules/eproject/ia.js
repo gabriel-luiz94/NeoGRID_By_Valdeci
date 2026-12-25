@@ -185,8 +185,12 @@ function iaExecutarFerramenta(nome, args) {
       const r = Number(args.rotacao);
       if (Number.isFinite(r)) p.rotacao = ((r % 360) + 360) % 360;
     }
-    for (const [k, campo] of [["estruturas_manter", "estruturasManter"], ["estruturas_instalar", "estruturasInstalar"], ["estruturas_remover", "estruturasRemover"]]) {
-      if (Array.isArray(args[k])) p[campo] = args[k].map((x) => String(x).trim()).filter(Boolean);
+    for (const [k, campo] of [["estruturas_manter", "estruturasManter"], ["estruturas_instalar", "estruturasInstalar"], ["estruturas_remover", "estruturasRemover"], ["estruturas_realoca", "estruturasRealoca"], ["estruturas_realocar_remover", "estruturasRealocarRemover"]]) {
+      if (Array.isArray(args[k])) {
+        p[campo] = args[k].map((x) => String(x).trim()).filter(Boolean);
+        if (campo === "estruturasRealoca") p.realocar = p.estruturasRealoca.length > 0;
+        if (campo === "estruturasRealocarRemover") p.realocarRemover = p.estruturasRealocarRemover.length > 0;
+      }
     }
     p.semDados = false;
     p.anotacaoOriginal = false;

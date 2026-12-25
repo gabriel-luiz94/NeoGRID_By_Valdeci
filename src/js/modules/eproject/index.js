@@ -499,7 +499,7 @@ function renderSelectionBar() {
     dividir: "Dividir: clique em um cabo para inserir um poste no ponto",
     aparar: "Aparar: clique perto da ponta do cabo para cortar até a interseção mais próxima",
     estender: "Estender: clique perto da ponta do cabo para estender até o próximo poste/cabo",
-    anotacao: "Realocar anotação: arraste a bolha/texto do poste (ou clique perto do poste) · Esc volta a selecionar · no Selecionar, arraste a anotação diretamente",
+    anotacao: "Mover anotação: arraste a bolha/texto do poste no desenho (só a posição visual; não é o Realocar estrutura do CadSuite) · Esc volta a selecionar · no Selecionar, arraste a anotação diretamente",
     texto: "Texto (MTEXT): clique no desenho para criar · duplo clique em um texto existente edita (texto, altura, cor e rotação)",
   };
   if (f && f !== "select" && dicas[f]) {
@@ -901,16 +901,28 @@ function caminhoArredondado(ctx, x, y, w, h, r) {
 function desenharTextoMundo(ctx, txt, x, y, h, cor, opts = {}) {
   const altPx = Math.abs(h) * S.view.scale;
   if (altPx < 3.5 || altPx > 500) return;
+  const linhas = String(txt == null ? "" : txt).split(/\r?\n/);
+  if (!linhas.length || (linhas.length === 1 && !linhas[0])) return;
   const [sx, sy] = w2s(x, y);
+  const lh = altPx * 1.35;
+  const n = linhas.length;
   ctx.save();
   ctx.translate(sx, sy);
   const rot = ((opts.rot || 0) * Math.PI) / 180;
   if (rot) ctx.rotate(-rot);
   ctx.font = (opts.bold ? "700 " : "600 ") + altPx.toFixed(1) + "px " + FONT_UI;
   ctx.textAlign = opts.halign || "left";
-  ctx.textBaseline = opts.valign || "alphabetic";
+  const va = String(opts.valign || "alphabetic").toLowerCase();
+  ctx.textBaseline = va === "baseline" || va === "alphabetic" ? "alphabetic" : va;
   ctx.fillStyle = cor;
-  ctx.fillText(txt, 0, 0);
+  let y0 = 0;
+  if (va === "top") y0 = 0;
+  else if (va === "middle") y0 = -((n - 1) * lh) / 2;
+  else if (va === "bottom") y0 = -(n - 1) * lh;
+  for (let i = 0; i < n; i++) {
+    if (linhas[i] === "") continue;
+    ctx.fillText(linhas[i], 0, y0 + i * lh);
+  }
   ctx.restore();
 }
 
@@ -954,17 +966,21 @@ function alvoDoDono(d) {
 }
 function bboxTextoScreen(pr, offX, offY) {
   const ox = Number(offX) || 0, oy = Number(offY) || 0;
-  const w = Math.max(0.5, String(pr.txt || "").length * (pr.h || 0.5) * 0.62);
-  const h = Math.max(0.3, pr.h || 0.5);
+  const linhas = String(pr.txt || "").split(/\r?\n/);
+  const maxLen = Math.max(1, ...linhas.map((l) => l.length));
+  const w = Math.max(0.5, maxLen * (pr.h || 0.5) * 0.62);
+  const hTxt = Math.max(0.3, pr.h || 0.5);
+  const hTotal = (linhas.length - 1) * hTxt * 1.35 + hTxt;
   const ha = String(pr.halign || "left").toLowerCase();
   const va = String(pr.valign || "baseline").toLowerCase();
   let x0 = 0, x1w = w;
   if (ha === "center" || ha === "middle") { x0 = -w / 2; x1w = w / 2; }
   else if (ha === "right") { x0 = -w; x1w = 0; }
-  let y0 = 0, y1w = h;
-  if (va === "middle") { y0 = -h / 2; y1w = h / 2; }
-  else if (va === "top") { y0 = -h; y1w = 0; }
-  else if (va === "baseline" || va === "alphabetic") { y0 = -h * 0.2; y1w = h; }
+  let y0 = 0, y1w = hTotal;
+  if (va === "middle") { y0 = -hTotal / 2; y1w = hTotal / 2; }
+  else if (va === "top") { y0 = -hTotal; y1w = 0; }
+  else if (va === "bottom") { y0 = 0; y1w = hTotal; }
+  else if (va === "baseline" || va === "alphabetic") { y0 = -hTxt * 0.2; y1w = hTotal - hTxt * 0.2; }
   const rot = ((pr.rot || 0) * Math.PI) / 180;
   const cos = Math.cos(rot), sin = Math.sin(rot);
   let sx1 = Infinity, sy1 = Infinity, sx2 = -Infinity, sy2 = -Infinity;
@@ -1187,6 +1203,7 @@ function desenharAnotacaoPostePadrao(ctx, p, bloco, sel, hov) {
     ctx.restore();
   };
   if (an.guia) linha(an.guia.x1, an.guia.y1, an.guia.x2, an.guia.y2, cor7, 1.25);
+  if (an.divisor) linha(an.divisor.x1, an.divisor.y1, an.divisor.x2, an.divisor.y2, cor7, 1.25);
   if (an.sublinhado) linha(an.sublinhado.x1, an.sublinhado.y1, an.sublinhado.x2, an.sublinhado.y2, cor7, 1.1);
   for (const rk of an.riscos) linha(rk.x1, rk.y1, rk.x2, rk.y2, cor1, 1.3);
   ctx.save();
@@ -2468,7 +2485,7 @@ async function executarComando(res, api) {
     case "dividir": mudarFerramenta("dividir"); log("Dividir: clique no cabo.", "info"); return;
     case "aparar": mudarFerramenta("aparar"); log("Aparar: clique perto da ponta do cabo.", "info"); return;
     case "estender": mudarFerramenta("estender"); log("Estender: clique perto da ponta do cabo.", "info"); return;
-    case "anotacao": mudarFerramenta("anotacao"); log("Realocar anotacao: arraste a bolha/texto do poste.", "info"); return;
+    case "anotacao": mudarFerramenta("anotacao"); log("Mover anotacao: arraste a bolha/texto do poste.", "info"); return;
     case "texto": {
       if (!S.projeto) { log("Analise o projeto antes.", "err"); return; }
       const texto = res.resto || "";
@@ -2906,7 +2923,7 @@ export function initEProject() {
       S.editor.selecionados = new Set([editor.chavePoste(numero)]);
       S.selecionado = { tipo: "poste", numero };
       atualizarSelecaoListas(); renderSelectionBar(); draw();
-      toast.info("Realocar anotação", "Arraste a bolha/texto de " + p.id + " no desenho.");
+      toast.info("Mover anotação", "Arraste a bolha/texto de " + p.id + " no desenho. Para o campo Realocar estrutura, use o diálogo do poste.");
     },
   });
   iaApi = criarIA({

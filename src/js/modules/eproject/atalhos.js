@@ -11,7 +11,7 @@ export const ACOES_ATALHO = [
   { id: "dividir", label: "Dividir cabo", padrao: "D" },
   { id: "aparar", label: "Aparar cabo", padrao: "A" },
   { id: "estender", label: "Estender cabo", padrao: "E" },
-  { id: "anotacao", label: "Realocar anotacao do poste", padrao: "R" },
+  { id: "anotacao", label: "Mover anotacao do poste (arrastar bolha/texto)", padrao: "R" },
   { id: "texto", label: "Inserir/editar texto (MTEXT)", padrao: "T" },
   { id: "desfazer", label: "Desfazer", padrao: "Ctrl+Z" },
   { id: "refazer", label: "Refazer", padrao: "Ctrl+Y" },

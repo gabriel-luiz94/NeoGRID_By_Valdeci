@@ -22,7 +22,7 @@ function camadaGerenciada(e) {
   if (up === "TEXTOS EXISTENTES" || up === "TEXTOS A IMPLANTAR" || up === "TEXTOS A REMOVER") return true;
   if (up === "POSTE_INSTALANDO" || up === "POSTE_EXISTENTE" || up === "POSTE_REMOVENDO" || up === "POSTE_REALOCANDO") {
     if (papel === "PR" || papel === "ATR") return false; // acessorios do poste
-    if (up === "POSTE_REALOCANDO" && ["ANOTACAO", "BOLHA", "GUIA", "DIVISOR", "PONTO"].includes(papel)) return false;
+    if (up === "POSTE_REALOCANDO" && ["ANOTACAO", "BOLHA", "GUIA", "LINHA", "DIVISOR", "PONTO"].includes(papel)) return false;
     return true;
   }
   if (ehCamadaRede(camada) && !up.includes("U.M") && !up.includes("USO MUTUO")) {
@@ -76,7 +76,10 @@ export function criarPoste(d) {
     blocoRemovidoPos: d.blocoRemovidoPos || null, ramais: d.ramais || "",
     guid: d.guid || "", anotacaoOriginal: !!d.anotacaoOriginal, anotacaoOffset: d.anotacaoOffset || null,
     estruturasManter: d.estruturasManter || [], estruturasInstalar: d.estruturasInstalar || [],
-    estruturasRemover: d.estruturasRemover || [], equipamentos: d.equipamentos || [],
+    estruturasRemover: d.estruturasRemover || [],
+    realocar: !!d.realocar, estruturasRealoca: d.estruturasRealoca || [],
+    realocarRemover: !!d.realocarRemover, estruturasRealocarRemover: d.estruturasRealocarRemover || [],
+    equipamentos: d.equipamentos || [],
     anguloExterno: null, situacaoEstrutura: "", familiaEstrutura: "",
     estruturaSugerida: "", estruturaDeclarada: "",
   };
@@ -106,6 +109,8 @@ export function criarPoste(d) {
     if (this.estruturasManter.length) partes.push("M: " + this.estruturasManter.join(", "));
     if (this.estruturasInstalar.length) partes.push("I: " + this.estruturasInstalar.join(", "));
     if (this.estruturasRemover.length) partes.push("R: " + this.estruturasRemover.join(", "));
+    if ((this.estruturasRealoca || []).length) partes.push("Realocar: " + this.estruturasRealoca.join(", "));
+    if ((this.estruturasRealocarRemover || []).length) partes.push("Realocar retirar: " + this.estruturasRealocarRemover.join(", "));
     return partes.join(" | ");
   };
   return p;
@@ -153,6 +158,7 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
   };
   const projeto = {
     postes: [], trechos: [], problemas: [], avisos: [],
+    temXdataCadsuite: !!(dxf && dxf.temXdataCadsuite),
     abas: xlsx ? [...xlsx.abas] : [],
     utmZona: xlsx ? xlsx.utmZona : null,
     hemisferio: xlsx ? xlsx.hemisferio : "S",
@@ -239,6 +245,8 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
         altura: b.altura || 12, esforco: b.esforco || "600",
         estruturasManter: b.estruturasManter || [], estruturasInstalar: b.estruturasInstalar || [],
         estruturasRemover: b.estruturasRemover || [],
+        realocar: !!b.realocar, estruturasRealoca: b.estruturasRealoca || [],
+        realocarRemover: !!b.realocarRemover, estruturasRealocarRemover: b.estruturasRealocarRemover || [],
         baterramento: b.baterramento || "", ramais: b.ramais || "",
         encontradoNoDxf: true, blocoDxf: b.nome,
         escalaX: b.escalaX, escalaY: b.escalaY, guid: b.guid, anotacaoOriginal: b.anotacaoOriginal,
@@ -260,6 +268,8 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
         p.escalaX = b.escalaX; p.escalaY = b.escalaY;
         p.guid = b.guid || ""; p.anotacaoOriginal = !!b.anotacaoOriginal;
         p.anotacaoPos = b.anotacaoPos || null;
+        p.realocar = !!b.realocar; p.estruturasRealoca = (b.estruturasRealoca || []).slice();
+        p.realocarRemover = !!b.realocarRemover; p.estruturasRealocarRemover = (b.estruturasRealocarRemover || []).slice();
         if (p.semDados) {
           p.operacao = normalizarOperacaoPoste(b.operacao);
           if (b.tipo) p.tipo = normalizarTipoPoste(b.tipo);
@@ -285,6 +295,8 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
           p.escalaX = melhor.escalaX; p.escalaY = melhor.escalaY;
           p.guid = melhor.guid || ""; p.anotacaoOriginal = !!melhor.anotacaoOriginal;
           p.anotacaoPos = melhor.anotacaoPos || null;
+          p.realocar = !!melhor.realocar; p.estruturasRealoca = (melhor.estruturasRealoca || []).slice();
+          p.realocarRemover = !!melhor.realocarRemover; p.estruturasRealocarRemover = (melhor.estruturasRealocarRemover || []).slice();
           if (!p.estruturasTodas().length) {
             p.estruturasManter = (melhor.estruturasManter || []).slice();
             p.estruturasInstalar = (melhor.estruturasInstalar || []).slice();
@@ -320,7 +332,7 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
       projeto.adicionarProblema("poste_sem_dados", "info", p.id,
         `Ponto ${p.id} sem dados de poste no XLSX; usando padrão 12m/600 daN.`);
     }
-    for (const lista of [p.estruturasManter, p.estruturasInstalar, p.estruturasRemover]) {
+    for (const lista of [p.estruturasManter, p.estruturasInstalar, p.estruturasRemover, p.estruturasRealoca, p.estruturasRealocarRemover]) {
       alteradasB += normalizarEstruturasB(lista);
     }
     if (!p.estruturasTodas().length) {
@@ -478,6 +490,7 @@ export function revalidarEstruturas(projeto) {
 const CAMPOS_POSTE = ["numero", "x", "y", "rotacao", "operacao", "tipo", "material", "altura", "esforco",
   "observacao", "encontradoNoDxf", "semDados", "blocoDxf", "escalaX", "escalaY", "baterramento",
   "estruturasManter", "estruturasInstalar", "estruturasRemover", "equipamentos", "anguloExterno",
+  "realocar", "estruturasRealoca", "realocarRemover", "estruturasRealocarRemover",
   "situacaoEstrutura", "familiaEstrutura", "estruturaSugerida", "estruturaDeclarada", "anotacaoPos",
   "blocoRemovidoPos", "ramais", "guid", "anotacaoOriginal", "anotacaoOffset"];
 const CAMPOS_TRECHO = ["rede", "origem", "destino", "operacao", "condutor", "fases", "condutorRemover",
@@ -543,6 +556,8 @@ export function projetoParaJson(projeto) {
       encontradoNoDxf: p.encontradoNoDxf, blocoDxf: p.blocoDxf,
       blocoCadsuite: p.blocoCadsuite, estruturasManter: p.estruturasManter,
       estruturasInstalar: p.estruturasInstalar, estruturasRemover: p.estruturasRemover,
+      realocar: !!p.realocar, estruturasRealoca: p.estruturasRealoca || [],
+      realocarRemover: !!p.realocarRemover, estruturasRealocarRemover: p.estruturasRealocarRemover || [],
       estruturaSugerida: p.estruturaSugerida, situacaoEstrutura: p.situacaoEstrutura,
       anguloExterno: p.anguloExterno, baterramento: p.baterramento || "",
       baseVinculo: p.baseVinculo || null, ramais: p.ramais || "",

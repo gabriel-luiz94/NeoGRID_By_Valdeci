@@ -21,19 +21,29 @@ export const ANOT = {
   corRisco: 1,
 };
 
+function juntarLista(lista) {
+  const vistos = [];
+  for (const item of lista || []) {
+    const t = String(item || "").trim();
+    if (t && !vistos.includes(t)) vistos.push(t);
+  }
+  return vistos;
+}
+
 export function estruturasDaAnotacao(p) {
-  const juntar = (lista) => {
-    const vistos = [];
-    for (const item of lista || []) {
-      const t = String(item || "").trim();
-      if (t && !vistos.includes(t)) vistos.push(t);
-    }
-    return vistos;
-  };
-  if (p.operacao === "Manter") return juntar(p.estruturasManter);
-  if (p.operacao === "Substituir") return juntar(p.estruturasInstalar);
-  if (p.operacao === "Remover") return juntar(p.estruturasRemover);
-  return juntar((p.estruturasManter || []).concat(p.estruturasInstalar || []));
+  if (p.operacao === "Manter") return juntarLista(p.estruturasManter);
+  if (p.operacao === "Substituir") return juntarLista(p.estruturasInstalar);
+  if (p.operacao === "Remover") return juntarLista(p.estruturasRemover);
+  return juntarLista((p.estruturasManter || []).concat(p.estruturasInstalar || []));
+}
+
+/* Estruturas existentes realocadas para o poste (REALOCAR / ESTRUTURAS_REALOCA)
+   e realocadas retiradas dele (REALOCAR_REMOVER / ESTRUTURAS_REALOCAR_REMOVER). */
+export function estruturasRealocaDaAnotacao(p) {
+  return juntarLista(p.estruturasRealoca);
+}
+export function estruturasRealocarRemoverDaAnotacao(p) {
+  return juntarLista(p.estruturasRealocarRemover);
 }
 
 function dividir(lista, porLinha = 3) {
@@ -70,8 +80,18 @@ function linhasComCorPoste(p) {
   return out;
 }
 
+export function linhasRealocaPoste(p) {
+  return dividir(estruturasRealocaDaAnotacao(p), 3);
+}
+
+export function linhasRealocarRemoverPoste(p) {
+  return dividir(estruturasRealocarRemoverDaAnotacao(p), 3);
+}
+
 export function linhasAnotacaoPoste(p) {
-  return linhasComCorPoste(p).map((l) => l.texto);
+  const out = linhasComCorPoste(p).map((l) => l.texto);
+  for (const t of linhasRealocaPoste(p)) out.push(t);
+  return out;
 }
 
 export function linhasRemoverPoste(p) {
@@ -99,31 +119,62 @@ export function anotacaoPoste(p, ctx = {}) {
   const passo = h * ANOT.fatorEntrelinha;
   const comBolha = p.operacao === "Instalar" || p.operacao === "Substituir";
 
+  /* Secoes da anotacao:
+     - "bolha": texto principal (codigo/estruturas/barramento/ramais) e, apos o
+       divisor, as estruturas realocadas (REALOCAR/ESTRUTURAS_REALOCA);
+     - "removida": estruturas retiradas (Substituir) e realocadas retiradas
+       (REALOCAR_REMOVER), desenhadas riscadas com X abaixo da bolha;
+     - "texto": Manter/Remover (sem bolha), tudo empilhado. */
   const linhas = [];
-  if (!comBolha) linhas.push({ texto: p.id, cor: ANOT.corRotulo, riscado: false });
-  for (const item of linhasComCorPoste(p)) {
-    linhas.push({
-      texto: item.texto, cor: item.cor,
-      riscado: p.operacao === "Remover" && item.grupo === "estrutura",
-    });
+  const add = (texto, cor, secao, opts = {}) => {
+    const t = String(texto == null ? "" : texto).trim();
+    if (!t) return;
+    linhas.push({ texto: t, cor, secao, riscado: !!opts.riscado, realoca: !!opts.realoca });
+  };
+  if (!comBolha) {
+    add(p.id, ANOT.corRotulo, "texto");
+    for (const item of linhasComCorPoste(p)) {
+      add(item.texto, item.cor, "texto", { riscado: p.operacao === "Remover" && item.grupo === "estrutura" });
+    }
+  } else {
+    for (const item of linhasComCorPoste(p)) add(item.texto, item.cor, "bolha");
   }
-  if (p.operacao === "Substituir") {
-    for (const t of linhasRemoverPoste(p)) linhas.push({ texto: t, cor: ANOT.corTexto, riscado: true });
+  for (const t of linhasRealocaPoste(p)) {
+    add(t, ANOT.corTexto, comBolha ? "bolha" : "texto", { realoca: true });
   }
-  const larguras = linhas.map((l) => larguraTexto(l.texto, h));
-  const textW = Math.max(h * 0.5, ...larguras);
-  const n = linhas.length;
-  const totalH = (n - 1) * passo + h;
+  if (comBolha && p.operacao === "Substituir") {
+    for (const t of linhasRemoverPoste(p)) add(t, ANOT.corTexto, "removida", { riscado: true });
+  }
+  for (const t of linhasRealocarRemoverPoste(p)) {
+    add(t, ANOT.corTexto, comBolha ? "removida" : "texto", { riscado: true });
+  }
 
+  const bolhaLinhas = linhas.filter((l) => l.secao === "bolha");
+  const removidas = linhas.filter((l) => l.secao === "removida");
+  const textW = Math.max(h * 0.5, ...linhas.map((l) => larguraTexto(l.texto, h)));
   const semiLargura = Number(ctx.semiLargura) || 2.0;
   const semiAltura = Number(ctx.semiAltura) || 2.0;
   const margemX = comBolha ? ANOT.margemX : 0.15;
   const margemY = comBolha ? ANOT.margemY : 0.15;
-  const boxW = textW + 2 * margemX;
-  const boxH = totalH + 2 * margemY;
+  const separacaoRemovidas = 0.35;
+
+  let boxW = textW + 2 * margemX;
+  let boxH, totalH;
+  if (comBolha) {
+    const nb = Math.max(1, bolhaLinhas.length);
+    const totalHb = (nb - 1) * passo + h;
+    boxH = totalHb + 2 * margemY;
+    const nr = removidas.length;
+    const totalHr = nr ? (nr - 1) * passo + h : 0;
+    totalH = boxH + (nr ? separacaoRemovidas + totalHr : 0);
+  } else {
+    const n = linhas.length;
+    boxH = Math.max(1, n - 1) * passo + h + 2 * margemY;
+    totalH = boxH;
+  }
 
   const projPoste = Math.abs(Math.cos(rot)) * semiLargura + Math.abs(Math.sin(rot)) * semiAltura;
-  const projBolha = Math.abs(Math.cos(rot)) * (boxW / 2) + Math.abs(Math.sin(rot)) * (boxH / 2);
+  const projBolha = Math.abs(Math.cos(rot)) * (boxW / 2) + Math.abs(Math.sin(rot)) * (totalH / 2);
   const dist = projPoste + ANOT.afastamento + projBolha;
   const posManual = Array.isArray(ctx.pos) && Number.isFinite(Number(ctx.pos[0])) && Number.isFinite(Number(ctx.pos[1]));
   const cx = posManual ? Number(ctx.pos[0]) : x + Math.cos(rot) * dist;
@@ -137,16 +188,16 @@ export function anotacaoPoste(p, ctx = {}) {
     linhas: [],
     bolha: null,
     rotulo: null,
+    divisor: null,
     guia: null,
     sublinhado: null,
     riscos: [],
   };
 
-  for (let i = 0; i < n; i++) {
-    const ly = cy + totalH / 2 - h / 2 - i * passo;
+  const pushLinha = (l, ly) => {
     const item = {
-      texto: linhas[i].texto, cor: linhas[i].cor, riscado: linhas[i].riscado,
-      x: left, y: ly, h, largura: larguras[i],
+      texto: l.texto, cor: l.cor, riscado: l.riscado, x: left, y: ly, h,
+      largura: larguraTexto(l.texto, h), realoca: !!l.realoca,
     };
     saida.linhas.push(item);
     if (item.riscado) {
@@ -159,14 +210,28 @@ export function anotacaoPoste(p, ctx = {}) {
         x2: item.x + item.largura + 0.15, y2: item.y - h / 2 + 0.05,
       });
     }
-  }
+  };
 
   if (comBolha) {
+    const bTop = cy + totalH / 2;
+    const bBase = bTop - boxH;
     const bLeft = cx - boxW / 2, bRight = cx + boxW / 2;
-    const bBase = cy - boxH / 2, bTop = cy + boxH / 2;
     const raio = Math.max(0, Math.min(ANOT.raioFilete, Math.min(boxW, boxH) / 2 - 0.001));
     saida.bolha = { esquerda: bLeft, direita: bRight, base: bBase, topo: bTop, raio, largura: boxW, altura: boxH };
     saida.rotulo = { texto: p.id, cor: ANOT.corRotulo, x: bLeft, y: bTop + ANOT.folgaRotulo, h, alinhamento: "bl" };
+
+    const primeiroRealoca = bolhaLinhas.findIndex((l) => l.realoca);
+    let ly = bTop - margemY - h / 2;
+    for (const l of bolhaLinhas) { pushLinha(l, ly); ly -= passo; }
+    if (primeiroRealoca > 0) {
+      const yAntes = bTop - margemY - h / 2 - (primeiroRealoca - 1) * passo;
+      const yDepois = bTop - margemY - h / 2 - primeiroRealoca * passo;
+      const yDiv = (yAntes + yDepois) / 2;
+      saida.divisor = { x1: bLeft, y1: yDiv, x2: bRight, y2: yDiv };
+    }
+    let yRem = bBase - separacaoRemovidas - h / 2;
+    for (const l of removidas) { pushLinha(l, yRem); yRem -= passo; }
+
     const esquerdo = Math.hypot(x - bLeft, y - bBase) <= Math.hypot(x - bRight, y - bBase);
     const recuo = raio * (1 - Math.SQRT1_2);
     saida.guia = {
@@ -175,6 +240,8 @@ export function anotacaoPoste(p, ctx = {}) {
       x2: x, y2: y,
     };
   } else {
+    let ly = cy + totalH / 2 - margemY - h / 2;
+    for (const l of linhas) { pushLinha(l, ly); ly -= passo; }
     if (p.operacao === "Manter") {
       const first = saida.linhas[0];
       saida.sublinhado = { x1: first.x, y1: first.y - h / 2 - 0.1, x2: first.x + first.largura, y2: first.y - h / 2 - 0.1 };

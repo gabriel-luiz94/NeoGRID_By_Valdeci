@@ -128,13 +128,19 @@ function abrirModalPoste(numero) {
         <div class="ep-sugg-wrap"><input type="text" id="epFPostInstalar" autocomplete="off" value="${escapeHtml(p.estruturasInstalar.join(", "))}"><div class="ep-sugg-list" id="epSugInstalarList"></div></div></div>
       <div class="ep-field full"><span>Estruturas remover</span>
         <div class="ep-sugg-wrap"><input type="text" id="epFPostRemover" autocomplete="off" value="${escapeHtml(p.estruturasRemover.join(", "))}"><div class="ep-sugg-list" id="epSugRemoverList"></div></div></div>
+      <div class="ep-field full"><span>Realocar estrutura (REALOCAR · ESTRUTURAS_REALOCA) — estruturas existentes realocadas para este poste; saem dentro da bolha, abaixo do divisor</span>
+        <span class="ep-check-line"><input type="checkbox" id="epFPostRealocaFlag" ${p.realocar ? "checked" : ""}> Realocar estrutura neste poste</span>
+        <div class="ep-sugg-wrap"><input type="text" id="epFPostRealoca" autocomplete="off" value="${escapeHtml((p.estruturasRealoca || []).join(", "))}" placeholder="Ex.: LD"><div class="ep-sugg-list" id="epSugRealocaList"></div></div></div>
+      <div class="ep-field full"><span>Realocar a retirar (REALOCAR_REMOVER · ESTRUTURAS_REALOCAR_REMOVER) — realocadas retiradas deste poste; saem riscadas com X abaixo da bolha</span>
+        <span class="ep-check-line"><input type="checkbox" id="epFPostRealocaRemFlag" ${p.realocarRemover ? "checked" : ""}> Realocar a retirar neste poste</span>
+        <div class="ep-sugg-wrap"><input type="text" id="epFPostRealocaRem" autocomplete="off" value="${escapeHtml((p.estruturasRealocarRemover || []).join(", "))}" placeholder="Ex.: LD"><div class="ep-sugg-list" id="epSugRealocaRemList"></div></div></div>
       <label class="ep-field full"><span>Barramento (base operacional)</span><input type="text" id="epFPostBarr" value="${escapeHtml(p.baterramento || "")}" placeholder="Digite ou use Vincular barramento"></label>
       <label class="ep-field full"><span>Ramais (um por linha; ex.: RT 03 AA)</span><textarea id="epFPostRamais" rows="2" placeholder="RT 03 AA&#10;RM 02 BC">${escapeHtml(p.ramais || "")}</textarea></label>
     </div>${sug}
     <div class="ep-modal-actions">
       <div class="left">
-        <button class="ep-btn small" id="epBtnMoverAnot" type="button" title="Fechar o modal e arrastar a anotação deste poste no desenho">Realocar anotação</button>
-        ${p.anotacaoPos ? '<button class="ep-btn small" id="epBtnResetAnot" type="button" title="Voltar a anotação para a posição automática">Anotação automática</button>' : ""}
+        <button class="ep-btn small" id="epBtnMoverAnot" type="button" title="Fechar o modal e arrastar a anotação (bolha/texto) deste poste no desenho. Não altera a estrutura nem os campos Realocar.">Mover anotação</button>
+        ${p.anotacaoPos ? '<button class="ep-btn small" id="epBtnResetAnot" type="button" title="Voltar a anotação (bolha/texto) para a posição automática; não altera a estrutura">Anotação automática</button>' : ""}
       </div>
       <button class="ep-btn" data-fechar type="button">Cancelar</button>
       <button class="ep-btn primary" id="epBtnSalvarPoste" type="button">Salvar</button>
@@ -143,6 +149,12 @@ function abrirModalPoste(numero) {
     ligarAutocompleteEstruturas(bg, "epFPostManter", "epSugManterList");
     ligarAutocompleteEstruturas(bg, "epFPostInstalar", "epSugInstalarList");
     ligarAutocompleteEstruturas(bg, "epFPostRemover", "epSugRemoverList");
+    ligarAutocompleteEstruturas(bg, "epFPostRealoca", "epSugRealocaList");
+    ligarAutocompleteEstruturas(bg, "epFPostRealocaRem", "epSugRealocaRemList");
+    for (const [inpId, flagId] of [["epFPostRealoca", "epFPostRealocaFlag"], ["epFPostRealocaRem", "epFPostRealocaRemFlag"]]) {
+      const inp = bg.querySelector("#" + inpId), fl = bg.querySelector("#" + flagId);
+      if (inp && fl) inp.addEventListener("input", () => { if (inp.value.trim()) fl.checked = true; });
+    }
     bg.querySelector("#epBtnMoverAnot")?.addEventListener("click", () => {
       fecharModal();
       if (ctx.realocarAnotacao) ctx.realocarAnotacao(p.numero);
@@ -170,6 +182,8 @@ function abrirModalPoste(numero) {
     }
     bg.querySelector("#epBtnSalvarPoste").addEventListener("click", () => {
       const split = (v) => String(v || "").split(",").map((x) => x.trim()).filter(Boolean);
+      const estruturasRealoca = split(bg.querySelector("#epFPostRealoca").value);
+      const estruturasRealocarRemover = split(bg.querySelector("#epFPostRealocaRem").value);
       const valores = {
         operacao: bg.querySelector("#epFPostOp").value,
         tipo: bg.querySelector("#epFPostTipo").value,
@@ -179,6 +193,10 @@ function abrirModalPoste(numero) {
         estruturasManter: split(bg.querySelector("#epFPostManter").value),
         estruturasInstalar: split(bg.querySelector("#epFPostInstalar").value),
         estruturasRemover: split(bg.querySelector("#epFPostRemover").value),
+        realocar: bg.querySelector("#epFPostRealocaFlag").checked || estruturasRealoca.length > 0,
+        estruturasRealoca,
+        realocarRemover: bg.querySelector("#epFPostRealocaRemFlag").checked || estruturasRealocarRemover.length > 0,
+        estruturasRealocarRemover,
         baterramento: String(bg.querySelector("#epFPostBarr").value || "").trim(),
         ramais: String(bg.querySelector("#epFPostRamais").value || "").replace(/\r/g, "").trim(),
       };
@@ -191,6 +209,10 @@ function abrirModalPoste(numero) {
         || JSON.stringify(valores.estruturasManter) !== JSON.stringify(p.estruturasManter || [])
         || JSON.stringify(valores.estruturasInstalar) !== JSON.stringify(p.estruturasInstalar || [])
         || JSON.stringify(valores.estruturasRemover) !== JSON.stringify(p.estruturasRemover || [])
+        || !!valores.realocar !== !!p.realocar
+        || JSON.stringify(valores.estruturasRealoca) !== JSON.stringify(p.estruturasRealoca || [])
+        || !!valores.realocarRemover !== !!p.realocarRemover
+        || JSON.stringify(valores.estruturasRealocarRemover) !== JSON.stringify(p.estruturasRealocarRemover || [])
         || valores.baterramento !== String(p.baterramento || "").trim()
         || valores.ramais !== String(p.ramais || "").trim();
       editar("Editar poste " + p.id, () => {
@@ -202,6 +224,10 @@ function abrirModalPoste(numero) {
         p.estruturasManter = valores.estruturasManter;
         p.estruturasInstalar = valores.estruturasInstalar;
         p.estruturasRemover = valores.estruturasRemover;
+        p.realocar = valores.realocar;
+        p.estruturasRealoca = valores.estruturasRealoca;
+        p.realocarRemover = valores.realocarRemover;
+        p.estruturasRealocarRemover = valores.estruturasRealocarRemover;
         p.baterramento = valores.baterramento;
         p.ramais = valores.ramais;
         p.semDados = false;

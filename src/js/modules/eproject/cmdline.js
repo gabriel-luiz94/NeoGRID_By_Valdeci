@@ -10,7 +10,7 @@ export const COMANDOS = [
   { nome: "DIVIDIR", aliases: ["D", "DIV", "SPLIT"], desc: "Dividir cabo", acao: "dividir" },
   { nome: "APARAR", aliases: ["A", "TRIM"], desc: "Aparar cabo", acao: "aparar" },
   { nome: "ESTENDER", aliases: ["E", "EXTEND"], desc: "Estender cabo", acao: "estender" },
-  { nome: "ANOTACAO", aliases: ["R", "ANOT", "REALOCAR"], desc: "Realocar anotacao do poste", acao: "anotacao" },
+  { nome: "ANOTACAO", aliases: ["R", "ANOT", "MOVERANOT"], desc: "Mover a anotacao (bolha/texto) do poste no desenho", acao: "anotacao" },
   { nome: "TEXTO", aliases: ["T", "MTEXT", "TEXT"], desc: "Inserir texto MTEXT (opcional: TEXTO texto livre)", acao: "texto" },
   { nome: "DESFAZER", aliases: ["U", "UNDO"], desc: "Desfazer", acao: "desfazer" },
   { nome: "REFAZER", aliases: ["RE", "REDO"], desc: "Refazer", acao: "refazer" },
