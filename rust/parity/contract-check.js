@@ -58,8 +58,13 @@ const EXPECTED = {
   eproject_save_text: ['path', 'content'],
   eproject_read_path: ['path'],
   eproject_convert_dwg: ['path'],
+  eproject_export_dwg: ['dxf'],
+  eproject_cad_probe: ['path'],
   eproject_http_post: ['url', 'headers', 'body', 'timeoutMs'],
+  eproject_mcp_stdio: ['command', 'args', 'env', 'messages', 'timeoutMs'],
   eproject_calcular: ['payload'],
+  eproject_blocks_load: [],
+  eproject_blocks_save: ['json'],
 };
 
 let fails = 0;

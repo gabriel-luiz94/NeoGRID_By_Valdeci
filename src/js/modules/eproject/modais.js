@@ -13,6 +13,15 @@ import { diagnosticarCompatibilidade } from "./diagnostico.js";
 import { ESTILOS_TEXTO, normalizarEstilo, normalizarHalign, normalizarValign } from "./texto.js";
 import { abrirColorPicker, atualizarBotaoCor, htmlBotaoCor, normalizarCor } from "./cores.js";
 import { definirGeo, detectarGeo, geoConfig, bboxDesenho } from "./geo.js";
+import { CERCA, CERCA_CFG_PADRAO, normalizarOpcoesCerca } from "./cerca.js";
+import { lerBlocosDxf, escreverDxfBlocos } from "./dxf.js";
+import {
+  derivarCodigoVariante, normalizarEscalaBloco, formatarEscalaBloco,
+  criarBlocoUsuario, adicionarBlocosUsuario, atualizarBlocoUsuario, removerBlocoUsuario, listarBibliotecaBlocos,
+  exportarJsonBlocos, estadoBibliotecaBlocos, carregarBlocosUsuario, codigosEstruturasUsuario,
+  registrarOuvinteBlocos, bboxPrimsBloco, descreverUsoBloco, OPERACOES_BLOCO, CONTEXTOS_BLOCO,
+} from "./blocos-usuario.js";
+import { preverPadronizacao, OPCOES_PADRONIZACAO_PADRAO } from "./padronizacao.js";
 
 export function criarModais(ctx) {
 /* ------------------------------------------------------------- modais ----- */
@@ -62,9 +71,28 @@ function ligarAutocompleteEstruturas(bg, inputId, listId) {
     fechar();
     inp.dispatchEvent(new Event("input", { bubbles: true }));
   };
+  const normalizar = (s) => String(s || "").toUpperCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
   const render = () => {
     const termo = termoAtual();
-    itens = buscarEstruturas(termo, 10);
+    const q = normalizar(termo);
+    const vistos = new Set();
+    itens = [];
+    if (q) {
+      for (const it of codigosEstruturasUsuario()) {
+        const cod = normalizar(it[0]), nom = normalizar(it[1]);
+        if (!cod.startsWith(q) && !cod.includes(q) && !nom.includes(q) && !normalizar(it[2]).includes(q)) continue;
+        if (vistos.has(it[0])) continue;
+        vistos.add(it[0]);
+        itens.push(it);
+        if (itens.length >= 10) break;
+      }
+    }
+    for (const it of buscarEstruturas(termo, 10)) {
+      if (vistos.has(it[0])) continue;
+      vistos.add(it[0]);
+      itens.push(it);
+      if (itens.length >= 10) break;
+    }
     ativo = -1;
     if (!termo || !itens.length) { fechar(); return; }
     box.innerHTML = "";
@@ -96,29 +124,28 @@ function ligarAutocompleteEstruturas(bg, inputId, listId) {
 function abrirModalPoste(numero) {
   const p = acharPoste(numero);
   if (!p) return;
-  const optsOp = ["Instalar", "Manter", "Remover", "Substituir"].map((o) =>
-    `<option value="${o}"${p.operacao === o ? " selected" : ""}>${o}</option>`).join("");
+  const ops = ["Instalar", "Manter", "Remover", "Substituir"];
+  const opIni = ops.includes(p.operacao) ? p.operacao : "Instalar";
+  const optsOp = ops.map((o) => `<option value="${o}"${opIni === o ? " selected" : ""}>${o}</option>`).join("");
   const optsTipo = ["DT", "Circular", "Fibra"].map((t) =>
     `<option value="${t}"${p.tipo === t ? " selected" : ""}>${t}</option>`).join("");
+  const lista = (v) => (Array.isArray(v) ? v : []).join(", ");
   const sug = p.estruturaSugerida ? `
-    <div class="ep-info-box warn" style="margin-top:10px">Sugestão pela angulação: <b>${escapeHtml(p.estruturaSugerida)}</b>
-      ${p.situacaoEstrutura ? " · " + escapeHtml(p.situacaoEstrutura) : ""}
-      ${p.anguloExterno != null ? " · deflexão " + p.anguloExterno.toFixed(1) + "°" : ""}
-      <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">
-        <button type="button" class="ep-btn small" id="epSugManter">Usar em "manter"</button>
-        <button type="button" class="ep-btn small" id="epSugInstalar">Usar em "instalar"</button>
-        <button type="button" class="ep-btn small" id="epSugRemover">Usar em "remover"</button>
-      </div></div>` : "";
+    <div class="ep-sug-card" style="margin-top:10px">
+      <div class="ep-sug-head">Sugestão pela angulação</div>
+      <div class="ep-sug-main"><span class="ep-sug-code">${escapeHtml(p.estruturaSugerida)}</span>${p.situacaoEstrutura ? `<span class="ep-sug-desc">${escapeHtml(p.situacaoEstrutura)}</span>` : ""}${p.anguloExterno != null ? `<span class="ep-sug-desc">deflexão ${p.anguloExterno.toFixed(1)}°</span>` : ""}</div>
+      <div class="ep-sug-actions"><button type="button" class="ep-btn small" id="epSugUsar">Usar sugestão</button></div>
+    </div>` : "";
+  const principalIni = opIni === "Remover" ? lista(p.estruturasRemover) : opIni === "Manter" ? lista(p.estruturasManter) : lista(p.estruturasInstalar);
   const html = `
-    <h2>Editar poste ${escapeHtml(p.id)}</h2>
-    <div class="ep-modal-sub">Código atual <b>${escapeHtml(p.codigoDescricao)}</b> · bloco DXF: ${escapeHtml(p.blocoDxf || "—")}
-      · localizado no DXF: ${p.encontradoNoDxf ? "sim" : "não"}${p.semDados ? ' · <span style="color:#fcd34d">sem dados no eProject</span>' : ""}</div>
+    <h2>Poste ${escapeHtml(p.id)}</h2>
+    <div class="ep-modal-sub">Código <b>${escapeHtml(p.codigoDescricao)}</b>${p.semDados ? ' · <span style="color:#fcd34d">sem dados no eProject</span>' : ""} · ${p.encontradoNoDxf ? "localizado no DXF" : "fora do DXF"}</div>
     <div class="ep-form-grid">
       <label class="ep-field"><span>Operação</span><select id="epFPostOp">${optsOp}</select></label>
       <label class="ep-field"><span>Tipo</span><select id="epFPostTipo">${optsTipo}</select></label>
       <label class="ep-field"><span>Altura (m)</span><input type="number" id="epFPostAlt" min="4" max="30" step="1" value="${p.altura}"></label>
       <label class="ep-field"><span>Esforço (daN)</span><input type="text" id="epFPostEsf" value="${escapeHtml(p.esforcoTxt)}"></label>
-      <label class="ep-field full"><span>Rotação do bloco (° anti-horário)</span>
+      <label class="ep-field full"><span>Rotação do bloco (°)</span>
         <div class="ep-rot-control">
           <button type="button" class="ep-btn small" id="epRotM90">−90°</button>
           <button type="button" class="ep-btn small" id="epRotM15">−15°</button>
@@ -126,85 +153,152 @@ function abrirModalPoste(numero) {
           <button type="button" class="ep-btn small" id="epRotP15">+15°</button>
           <button type="button" class="ep-btn small" id="epRotP90">+90°</button>
         </div></label>
-      <div class="ep-field full"><span>Estruturas manter (digite para ver sugestões do CadSuite)</span>
-        <div class="ep-sugg-wrap"><input type="text" id="epFPostManter" autocomplete="off" value="${escapeHtml(p.estruturasManter.join(", "))}"><div class="ep-sugg-list" id="epSugManterList"></div></div></div>
-      <div class="ep-field full"><span>Estruturas instalar</span>
-        <div class="ep-sugg-wrap"><input type="text" id="epFPostInstalar" autocomplete="off" value="${escapeHtml(p.estruturasInstalar.join(", "))}"><div class="ep-sugg-list" id="epSugInstalarList"></div></div></div>
-      <div class="ep-field full"><span>Estruturas remover</span>
-        <div class="ep-sugg-wrap"><input type="text" id="epFPostRemover" autocomplete="off" value="${escapeHtml(p.estruturasRemover.join(", "))}"><div class="ep-sugg-list" id="epSugRemoverList"></div></div></div>
-      <div class="ep-field full"><span>Realocar estrutura (REALOCAR · ESTRUTURAS_REALOCA) — estruturas existentes realocadas para este poste; saem dentro da bolha, abaixo do divisor</span>
-        <span class="ep-check-line"><input type="checkbox" id="epFPostRealocaFlag" ${p.realocar ? "checked" : ""}> Realocar estrutura neste poste</span>
-        <div class="ep-sugg-wrap"><input type="text" id="epFPostRealoca" autocomplete="off" value="${escapeHtml((p.estruturasRealoca || []).join(", "))}" placeholder="Ex.: LD"><div class="ep-sugg-list" id="epSugRealocaList"></div></div></div>
-      <div class="ep-field full"><span>Realocar a retirar (REALOCAR_REMOVER · ESTRUTURAS_REALOCAR_REMOVER) — realocadas retiradas deste poste; saem riscadas com X abaixo da bolha</span>
-        <span class="ep-check-line"><input type="checkbox" id="epFPostRealocaRemFlag" ${p.realocarRemover ? "checked" : ""}> Realocar a retirar neste poste</span>
-        <div class="ep-sugg-wrap"><input type="text" id="epFPostRealocaRem" autocomplete="off" value="${escapeHtml((p.estruturasRealocarRemover || []).join(", "))}" placeholder="Ex.: LD"><div class="ep-sugg-list" id="epSugRealocaRemList"></div></div></div>
-      <label class="ep-field"><span>Escala da anotação (1 = CadSuite)</span><input type="number" id="epFPostEscala" min="0.25" max="4" step="0.05" value="${Math.max(0.25, Math.min(4, Number(p.escalaAnotacao) || 1))}"></label>
-      <label class="ep-field full"><span>Barramento (base operacional)</span><input type="text" id="epFPostBarr" value="${escapeHtml(p.baterramento || "")}" placeholder="Digite ou use Vincular barramento"></label>
-      <label class="ep-field full"><span>Ramais (um por linha; ex.: RT 03 AA)</span><textarea id="epFPostRamais" rows="2" placeholder="RT 03 AA&#10;RM 02 BC">${escapeHtml(p.ramais || "")}</textarea></label>
+      <div class="ep-field full" id="epFPostEstruturasWrap"><span id="epFPostEstruturasLbl">Estruturas</span>
+        <div class="ep-sugg-wrap"><input type="text" id="epFPostEstruturas" autocomplete="off" value="${escapeHtml(principalIni)}" placeholder="Digite e use as sugestões do CadSuite"><div class="ep-sugg-list" id="epSugEstruturasList"></div></div></div>
+      <div class="ep-field full" id="epFPostInstalarWrap"><span>Instalar</span>
+        <span class="ep-check-line"><input type="checkbox" id="epFPostInstalarFlag" ${(p.estruturasInstalar || []).length ? "checked" : ""}> Instalar nova estrutura neste poste existente</span>
+        <div class="ep-sugg-wrap" id="epFPostInstalarRow"><input type="text" id="epFPostInstalar" autocomplete="off" value="${escapeHtml(lista(p.estruturasInstalar))}" placeholder="Ex.: N3, N4"><div class="ep-sugg-list" id="epSugInstalarList"></div></div></div>
+      <div class="ep-field full" id="epFPostRemoverWrap"><span id="epFPostRemoverLbl">Remover</span>
+        <span class="ep-check-line" id="epFPostRemoverFlagLine"><input type="checkbox" id="epFPostRemoverFlag" ${(p.estruturasRemover || []).length ? "checked" : ""}> Remover estrutura deste poste</span>
+        <div class="ep-sugg-wrap" id="epFPostRemoverRow"><input type="text" id="epFPostRemover" autocomplete="off" value="${escapeHtml(lista(p.estruturasRemover))}" placeholder="Ex.: B1"><div class="ep-sugg-list" id="epSugRemoverList"></div></div></div>
+      <div class="ep-field full" id="epFPostRealocaWrap"><span>Realocar</span>
+        <span class="ep-check-line"><input type="checkbox" id="epFPostRealocaFlag" ${p.realocar || (p.estruturasRealoca || []).length ? "checked" : ""}> Realocar estrutura neste poste</span>
+        <div class="ep-sugg-wrap" id="epFPostRealocaRow"><input type="text" id="epFPostRealoca" autocomplete="off" value="${escapeHtml(lista(p.estruturasRealoca))}" placeholder="Ex.: LD"><div class="ep-sugg-list" id="epSugRealocaList"></div></div></div>
+      <div class="ep-field full" id="epFPostRealocaRemWrap"><span>Realocar a retirar</span>
+        <span class="ep-check-line"><input type="checkbox" id="epFPostRealocaRemFlag" ${p.realocarRemover || (p.estruturasRealocarRemover || []).length ? "checked" : ""}> Realocar a retirar neste poste</span>
+        <div class="ep-sugg-wrap" id="epFPostRealocaRemRow"><input type="text" id="epFPostRealocaRem" autocomplete="off" value="${escapeHtml(lista(p.estruturasRealocarRemover))}" placeholder="Ex.: LD"><div class="ep-sugg-list" id="epSugRealocaRemList"></div></div></div>
+      <label class="ep-field"><span>Escala da anotação</span><input type="number" id="epFPostEscala" min="0.25" max="4" step="0.05" value="${Math.max(0.25, Math.min(4, Number(p.escalaAnotacao) || 1))}"></label>
+      <label class="ep-field full" id="epFPostBarrWrap"><span>Barramento</span><input type="text" id="epFPostBarr" value="${escapeHtml(p.baterramento || "")}" placeholder="Digite ou use Vincular barramento"></label>
+      <label class="ep-field full" id="epFPostRamaisWrap"><span>Ramais <small>um por linha · ex.: RT 03 AA</small></span><textarea id="epFPostRamais" rows="2" placeholder="RT 03 AA&#10;RM 02 BC">${escapeHtml(p.ramais || "")}</textarea></label>
     </div>${sug}
     <div class="ep-modal-actions">
       <div class="left">
-        <button class="ep-btn small" id="epBtnMoverAnot" type="button" title="Fechar o modal e arrastar a anotação (bolha/texto) deste poste no desenho. Não altera a estrutura nem os campos Realocar.">Mover anotação</button>
-        ${p.anotacaoPos ? '<button class="ep-btn small" id="epBtnResetAnot" type="button" title="Voltar a anotação (bolha/texto) para a posição automática; não altera a estrutura">Anotação automática</button>' : ""}
+        ${p.anotacaoPos ? '<button class="ep-btn small" id="epBtnResetAnot" type="button" title="Voltar a anotação para a posição automática">Anotação automática</button>' : ""}
       </div>
       <button class="ep-btn" data-fechar type="button">Cancelar</button>
       <button class="ep-btn primary" id="epBtnSalvarPoste" type="button">Salvar</button>
     </div>`;
   abrirModal(html, (bg) => {
-    ligarAutocompleteEstruturas(bg, "epFPostManter", "epSugManterList");
+    const q = (id) => bg.querySelector("#" + id);
+    const selOp = q("epFPostOp");
+    const main = q("epFPostEstruturas");
+    const inst = q("epFPostInstalar");
+    const rem = q("epFPostRemover");
+    const estado = {
+      principal: { Instalar: lista(p.estruturasInstalar), Manter: lista(p.estruturasManter), Remover: lista(p.estruturasRemover) },
+      instalar: lista(p.estruturasInstalar), remover: lista(p.estruturasRemover),
+    };
+    const capturar = (op) => {
+      if (op === "Instalar") estado.principal.Instalar = main.value;
+      else if (op === "Manter") { estado.principal.Manter = main.value; estado.instalar = inst.value; estado.remover = rem.value; }
+      else if (op === "Remover") estado.principal.Remover = main.value;
+      else if (op === "Substituir") { estado.principal.Instalar = main.value; estado.remover = rem.value; }
+    };
+    const carregar = (op) => {
+      main.value = op === "Manter" ? estado.principal.Manter : op === "Remover" ? estado.principal.Remover : estado.principal.Instalar;
+      if (op === "Manter") { inst.value = estado.instalar; rem.value = estado.remover; }
+      else if (op === "Substituir") { rem.value = estado.remover; }
+    };
+    const mostrar = (el, on) => { if (el) el.style.display = on ? "" : "none"; };
+    const atualizarCampos = () => {
+      const op = selOp.value;
+      const existente = op === "Manter";
+      q("epFPostEstruturasLbl").textContent = op === "Substituir" ? "Instalar" : "Estruturas";
+      mostrar(q("epFPostInstalarWrap"), existente);
+      mostrar(q("epFPostRemoverWrap"), existente || op === "Substituir");
+      q("epFPostRemoverLbl").textContent = op === "Substituir" ? "Remover" : "Remover estrutura";
+      mostrar(q("epFPostRemoverFlagLine"), existente);
+      const instOn = q("epFPostInstalarFlag").checked;
+      const remOn = q("epFPostRemoverFlag").checked;
+      mostrar(q("epFPostInstalarRow"), instOn);
+      mostrar(q("epFPostRemoverRow"), op === "Substituir" || remOn);
+      mostrar(q("epFPostRealocaWrap"), !existente || instOn);
+      mostrar(q("epFPostRealocaRow"), q("epFPostRealocaFlag").checked);
+      mostrar(q("epFPostRealocaRemWrap"), op === "Substituir" || (existente && remOn));
+      mostrar(q("epFPostRealocaRemRow"), q("epFPostRealocaRemFlag").checked);
+      const temCadastro = op !== "Instalar";
+      mostrar(q("epFPostBarrWrap"), temCadastro);
+      mostrar(q("epFPostRamaisWrap"), temCadastro);
+    };
+    ligarAutocompleteEstruturas(bg, "epFPostEstruturas", "epSugEstruturasList");
     ligarAutocompleteEstruturas(bg, "epFPostInstalar", "epSugInstalarList");
     ligarAutocompleteEstruturas(bg, "epFPostRemover", "epSugRemoverList");
     ligarAutocompleteEstruturas(bg, "epFPostRealoca", "epSugRealocaList");
     ligarAutocompleteEstruturas(bg, "epFPostRealocaRem", "epSugRealocaRemList");
     for (const [inpId, flagId] of [["epFPostRealoca", "epFPostRealocaFlag"], ["epFPostRealocaRem", "epFPostRealocaRemFlag"]]) {
-      const inp = bg.querySelector("#" + inpId), fl = bg.querySelector("#" + flagId);
-      if (inp && fl) inp.addEventListener("input", () => { if (inp.value.trim()) fl.checked = true; });
+      const inp = q(inpId), fl = q(flagId);
+      if (inp && fl) inp.addEventListener("input", () => { if (inp.value.trim() && !fl.checked) { fl.checked = true; atualizarCampos(); } });
+      if (fl) fl.addEventListener("change", atualizarCampos);
     }
-    bg.querySelector("#epBtnMoverAnot")?.addEventListener("click", () => {
-      fecharModal();
-      if (ctx.realocarAnotacao) ctx.realocarAnotacao(p.numero);
+    q("epFPostInstalarFlag")?.addEventListener("change", atualizarCampos);
+    q("epFPostRemoverFlag")?.addEventListener("change", atualizarCampos);
+    selOp.dataset.opAnterior = opIni;
+    selOp.addEventListener("change", () => {
+      const anterior = selOp.dataset.opAnterior || opIni;
+      capturar(anterior);
+      const chaveAnt = anterior === "Manter" ? "Manter" : anterior === "Remover" ? "Remover" : "Instalar";
+      const nova = selOp.value;
+      const chaveNova = nova === "Manter" ? "Manter" : nova === "Remover" ? "Remover" : "Instalar";
+      const anteriorMain = estado.principal[chaveAnt] || "";
+      if (!String(estado.principal[chaveNova] || "").trim() && String(anteriorMain).trim()) estado.principal[chaveNova] = anteriorMain;
+      carregar(nova);
+      selOp.dataset.opAnterior = nova;
+      atualizarCampos();
     });
     bg.querySelector("#epBtnResetAnot")?.addEventListener("click", () => {
       fecharModal();
       if (ctx.redefinirAnotacao) ctx.redefinirAnotacao(p.numero);
       else { p.anotacaoPos = null; ctx.renderTudo(); ctx.draw(); }
     });
-    const rotInput = bg.querySelector("#epFPostRot");
+    const rotInput = q("epFPostRot");
     const ajustar = (delta) => {
       const atual = parseFloat(String(rotInput.value || "0").replace(",", ".")) || 0;
       let nova = (atual + delta) % 360;
       if (nova < 0) nova += 360;
       rotInput.value = Math.round(nova * 100) / 100;
     };
-    bg.querySelector("#epRotM90").addEventListener("click", () => ajustar(-90));
-    bg.querySelector("#epRotM15").addEventListener("click", () => ajustar(-15));
-    bg.querySelector("#epRotP15").addEventListener("click", () => ajustar(15));
-    bg.querySelector("#epRotP90").addEventListener("click", () => ajustar(90));
+    q("epRotM90").addEventListener("click", () => ajustar(-90));
+    q("epRotM15").addEventListener("click", () => ajustar(-15));
+    q("epRotP15").addEventListener("click", () => ajustar(15));
+    q("epRotP90").addEventListener("click", () => ajustar(90));
     if (p.estruturaSugerida) {
-      bg.querySelector("#epSugManter").addEventListener("click", () => { bg.querySelector("#epFPostManter").value = p.estruturaSugerida; });
-      bg.querySelector("#epSugInstalar").addEventListener("click", () => { bg.querySelector("#epFPostInstalar").value = p.estruturaSugerida; });
-      bg.querySelector("#epSugRemover").addEventListener("click", () => { bg.querySelector("#epFPostRemover").value = p.estruturaSugerida; });
+      q("epSugUsar")?.addEventListener("click", () => {
+        const atual = String(main.value || "").split(",").map((x) => x.trim()).filter(Boolean);
+        const cod = String(p.estruturaSugerida || "").trim();
+        if (cod && !atual.some((x) => x.toUpperCase() === cod.toUpperCase())) atual.push(cod);
+        main.value = atual.join(", ");
+        main.focus();
+      });
     }
-    bg.querySelector("#epBtnSalvarPoste").addEventListener("click", () => {
+    atualizarCampos();
+    q("epBtnSalvarPoste").addEventListener("click", () => {
       const split = (v) => String(v || "").split(",").map((x) => x.trim()).filter(Boolean);
-      const estruturasRealoca = split(bg.querySelector("#epFPostRealoca").value);
-      const estruturasRealocarRemover = split(bg.querySelector("#epFPostRealocaRem").value);
+      capturar(selOp.value);
+      const op = selOp.value;
+      const existente = op === "Manter";
+      const estruturasRealoca = q("epFPostRealocaWrap").style.display === "none" ? [] : split(q("epFPostRealoca").value);
+      const realocar = estruturasRealoca.length > 0 || (q("epFPostRealocaWrap").style.display !== "none" && q("epFPostRealocaFlag").checked);
+      const estruturasRealocarRemover = q("epFPostRealocaRemWrap").style.display === "none" ? [] : split(q("epFPostRealocaRem").value);
+      const realocarRemover = estruturasRealocarRemover.length > 0 || (q("epFPostRealocaRemWrap").style.display !== "none" && q("epFPostRealocaRemFlag").checked);
+      let estruturasManter = [], estruturasInstalar = [], estruturasRemover = [];
+      if (op === "Instalar") estruturasInstalar = split(main.value);
+      else if (existente) {
+        estruturasManter = split(main.value);
+        estruturasInstalar = q("epFPostInstalarFlag").checked ? split(inst.value) : [];
+        estruturasRemover = q("epFPostRemoverFlag").checked ? split(rem.value) : [];
+      } else if (op === "Remover") estruturasRemover = split(main.value);
+      else if (op === "Substituir") { estruturasInstalar = split(main.value); estruturasRemover = split(rem.value); }
       const valores = {
-        operacao: bg.querySelector("#epFPostOp").value,
-        tipo: bg.querySelector("#epFPostTipo").value,
-        altura: Number(bg.querySelector("#epFPostAlt").value || p.altura),
-        esforco: String(bg.querySelector("#epFPostEsf").value || "").trim() || "600",
+        operacao: op,
+        tipo: q("epFPostTipo").value,
+        altura: Number(q("epFPostAlt").value || p.altura),
+        esforco: String(q("epFPostEsf").value || "").trim() || "600",
         rotacao: parseFloat(String(rotInput.value || "0").replace(",", ".")),
-        estruturasManter: split(bg.querySelector("#epFPostManter").value),
-        estruturasInstalar: split(bg.querySelector("#epFPostInstalar").value),
-        estruturasRemover: split(bg.querySelector("#epFPostRemover").value),
-        realocar: bg.querySelector("#epFPostRealocaFlag").checked || estruturasRealoca.length > 0,
-        estruturasRealoca,
-        realocarRemover: bg.querySelector("#epFPostRealocaRemFlag").checked || estruturasRealocarRemover.length > 0,
-        estruturasRealocarRemover,
-        baterramento: String(bg.querySelector("#epFPostBarr").value || "").trim(),
-        ramais: String(bg.querySelector("#epFPostRamais").value || "").replace(/\r/g, "").trim(),
-        escalaAnotacao: Math.max(0.25, Math.min(4, parseFloat(String(bg.querySelector("#epFPostEscala").value || "1").replace(",", ".")) || 1)),
+        estruturasManter, estruturasInstalar, estruturasRemover,
+        realocar, estruturasRealoca, realocarRemover, estruturasRealocarRemover,
+        baterramento: op === "Instalar" ? "" : String(q("epFPostBarr").value || "").trim(),
+        ramais: op === "Instalar" ? "" : String(q("epFPostRamais").value || "").replace(/\r/g, "").trim(),
+        escalaAnotacao: Math.max(0.25, Math.min(4, parseFloat(String(q("epFPostEscala").value || "1").replace(",", ".")) || 1)),
       };
       fecharModal();
       const novaAltura = valores.altura > 0 ? valores.altura : 12;
@@ -249,53 +343,72 @@ function abrirModalPoste(numero) {
 function abrirModalCabo(idx) {
   const t = acharTrecho(idx);
   if (!t) return;
-  const optsOp = ["Instalando", "Removendo", "Existente", "Substituindo"].map((o) =>
-    `<option value="${o}"${t.operacao === o ? " selected" : ""}>${o}</option>`).join("");
+  const opsCabo = ["Instalando", "Removendo", "Existente", "Realocando", "Substituindo"];
+  const optsOp = opsCabo.map((o) =>
+    `<option value="${escapeHtml(o)}"${t.operacao === o ? " selected" : ""}>${escapeHtml(o)}</option>`).join("");
   const lista = t.rede === "MT" ? CABOS_MT : CABOS_BT;
-  const optsCat = ['<option value="">— escolha um cabo do catálogo —</option>']
-    .concat(lista.map((x) => `<option value="${escapeHtml(x)}">${escapeHtml(x)}</option>`)).join("");
+  const optsCat = lista.map((x) => `<option value="${escapeHtml(x)}"></option>`).join("");
+  const posA = acharPoste(t.origem), posB = acharPoste(t.destino);
+  const ini = t.inicio || (posA ? [posA.x, posA.y] : null);
+  const fim = t.fim || (posB ? [posB.x, posB.y] : null);
+  const dist = ini && fim ? Math.hypot(fim[0] - ini[0], fim[1] - ini[1]) : 0;
+  const distArred = dist > 0 ? Math.max(1, Math.round(dist)) : null;
+  const opIni = opsCabo.includes(t.operacao) ? t.operacao : "Instalando";
+  const retiraIni = opIni === "Realocando" || opIni === "Substituindo";
   let info = "";
   if (t.textoOriginal) info += `Anotação original do eProject: <span class="ep-mono">${escapeHtml(t.textoOriginal)}</span><br>`;
   info += `Mapeamento automático: <b>${escapeHtml(t.mapeamento || "—")}</b>`;
   if (t.avisoCondutor) info += "<br>" + escapeHtml(t.avisoCondutor);
   const html = `
     <h2>Editar cabo ${escapeHtml(t.id)}</h2>
-    <div class="ep-modal-sub">Rede <b>${escapeHtml(t.rede)}</b> · ${escapeHtml(t.fonte || "")} · P${t.origem} ↔ P${t.destino}</div>
-    <div class="ep-form-grid">
+    <div class="ep-modal-sub">Rede <b>${escapeHtml(t.rede)}</b> · P${t.origem} → P${t.destino}${distArred ? " · distância entre postes " + distArred + " m" : ""}</div>
+    <div class="ep-cabo-grid">
+      <div class="ep-field"><span>Rede</span><div class="ep-cabo-rede"><span class="tag">${escapeHtml(t.rede)}</span>${escapeHtml(t.rede === "MT" ? "Média tensão" : "Baixa tensão")}</div></div>
       <label class="ep-field"><span>Operação</span><select id="epFCaboOp">${optsOp}</select></label>
-      <label class="ep-field"><span>Metragem (m)</span><input type="number" id="epFCaboMet" min="0" step="1" value="${t.metragem || ""}"></label>
-      <label class="ep-field"><span>Condutor (eProject)</span><input type="text" id="epFCaboCond" value="${escapeHtml(t.condutor || "")}"></label>
-      <label class="ep-field"><span>Fases</span><input type="text" id="epFCaboFases" value="${escapeHtml(t.fases || "")}"></label>
-      <label class="ep-field"><span>Escala da anotação (1 = CadSuite)</span><input type="number" id="epFCaboEscala" min="0.25" max="4" step="0.05" value="${Math.max(0.25, Math.min(4, Number(t.escalaAnotacao) || 1))}"></label>
-      <label class="ep-field full"><span>Descrição final no desenho</span><input type="text" id="epFCaboDesc" value="${escapeHtml(t.descricao || "")}"></label>
-      <label class="ep-field full"><span>Usar cabo do catálogo CadSuite (opcional)</span><select id="epFCaboCat">${optsCat}</select></label>
-      ${t.condutorRemover ? `<label class="ep-field full"><span>Descrição a retirar</span><input type="text" id="epFCaboDescRem" value="${escapeHtml(t.descricaoRemover || "")}"></label>` : ""}
+      <label class="ep-field full"><span>Cabo</span><input type="text" id="epFCaboDesc" list="epFCaboList" autocomplete="off" value="${escapeHtml(t.descricao || "")}" placeholder="Escolha ou digite o cabo (ex.: 3xS04-13,8kV)"><datalist id="epFCaboList">${optsCat}</datalist></label>
+      <label class="ep-field" id="epFCaboDescRemWrap"${retiraIni ? "" : ' style="display:none"'}><span>Remover</span><input type="text" id="epFCaboDescRem" list="epFCaboList" autocomplete="off" value="${escapeHtml(t.descricaoRemover || "")}" placeholder="Cabo a retirar"></label>
+      <label class="ep-field"><span>Metragem (m)</span><input type="number" id="epFCaboMet" min="0" step="1" value="${t.metragem ?? ""}" placeholder="${distArred != null ? distArred : ""}"></label>
+      <label class="ep-field"><span>Escala da anotação</span><input type="number" id="epFCaboEscala" min="0.25" max="4" step="0.05" value="${Math.max(0.25, Math.min(4, Number(t.escalaAnotacao) || 1))}"></label>
     </div>
-    <div class="ep-info-box">${info}</div>
+    <details class="ep-cabo-detalhes">
+      <summary>Detalhes do eProject</summary>
+      <div class="ep-cabo-grid">
+        <label class="ep-field"><span>Condutor (eProject)</span><input type="text" id="epFCaboCond" value="${escapeHtml(t.condutor || "")}"></label>
+        <label class="ep-field"><span>Fases</span><input type="text" id="epFCaboFases" value="${escapeHtml(t.fases || "")}"></label>
+      </div>
+      ${info ? `<div class="ep-cabo-meta">${info}</div>` : ""}
+    </details>
     <div class="ep-modal-actions">
       <div class="left">
-        <button class="ep-btn small" id="epBtnCatUsar" type="button">Usar do catálogo</button>
+        <button class="ep-btn small" id="epBtnUsarDist" type="button"${distArred ? "" : " disabled"}>Usar distância${distArred ? ` (${distArred} m)` : ""}</button>
         <button class="ep-btn small" id="epBtnRestaurar" type="button">Usar condutor original</button>
       </div>
       <button class="ep-btn" data-fechar type="button">Cancelar</button>
       <button class="ep-btn primary" id="epBtnSalvarCabo" type="button">Salvar</button>
     </div>`;
   abrirModal(html, (bg) => {
-    bg.querySelector("#epBtnCatUsar").addEventListener("click", () => {
-      const v = bg.querySelector("#epFCaboCat").value;
-      if (v) bg.querySelector("#epFCaboDesc").value = v;
+    const opSel = bg.querySelector("#epFCaboOp");
+    const remWrap = bg.querySelector("#epFCaboDescRemWrap");
+    opSel.addEventListener("change", () => {
+      const op = opSel.value;
+      if (remWrap) remWrap.style.display = (op === "Realocando" || op === "Substituindo") ? "" : "none";
+    });
+    bg.querySelector("#epBtnUsarDist").addEventListener("click", () => {
+      if (distArred) bg.querySelector("#epFCaboMet").value = String(distArred);
     });
     bg.querySelector("#epBtnRestaurar").addEventListener("click", () => {
       bg.querySelector("#epFCaboDesc").value = bg.querySelector("#epFCaboCond").value.trim();
     });
     bg.querySelector("#epBtnSalvarCabo").addEventListener("click", () => {
       const metRaw = bg.querySelector("#epFCaboMet").value;
+      const opVal = bg.querySelector("#epFCaboOp").value;
+      const remVis = remWrap && remWrap.style.display !== "none";
       const valores = {
-        operacao: bg.querySelector("#epFCaboOp").value,
+        operacao: opVal,
         condutor: bg.querySelector("#epFCaboCond").value.trim(),
         fases: bg.querySelector("#epFCaboFases").value.trim(),
         descricao: bg.querySelector("#epFCaboDesc").value.trim(),
-        descRem: bg.querySelector("#epFCaboDescRem") ? bg.querySelector("#epFCaboDescRem").value.trim() : "",
+        descRem: remVis && bg.querySelector("#epFCaboDescRem") ? bg.querySelector("#epFCaboDescRem").value.trim() : "",
         escalaAnotacao: Math.max(0.25, Math.min(4, parseFloat(String(bg.querySelector("#epFCaboEscala").value || "1").replace(",", ".")) || 1)),
         metRaw,
       };
@@ -452,6 +565,7 @@ function abrirModalCabosLote(indices) {
         <option value="Instalando">Instalando</option>
         <option value="Removendo">Removendo</option>
         <option value="Existente">Existente</option>
+        <option value="Realocando">Realocando</option>
         <option value="Substituindo">Substituindo</option>
       </select></label>
       <label class="ep-field"><span>Metragem (m)</span><input type="number" id="epLoteMet" min="0" step="1" placeholder="não alterar"></label>
@@ -783,7 +897,7 @@ function abrirModalArruamento() {
   const arr = S.projeto.arruamento;
   const html = `
     <h2>Arruamento pelo OpenStreetMap</h2>
-    <div class="ep-modal-sub">Baixa as ruas da área do projeto (UTM do XLSX), desenha o contorno de cada via em <b>polylines</b> na camada <b>ARRUAMENTO</b> (cor 8) e os nomes das ruas — igual ao CadSuite.</div>
+    <div class="ep-modal-sub">Baixa as ruas da área do projeto (UTM do XLSX), desenha o contorno de cada via em <b>polylines</b> na camada <b>ARRUAMENTO</b> (cor 8) e os nomes das ruas — igual ao CadSuite. Depois de gerar, as ruas ficam como elementos editáveis no desenho (selecione, arraste, edite vértices/alças, apague ou copie).</div>
     <div class="ep-form-grid">
       <label class="ep-field"><span>Tipo de via</span><select id="epArrTipo">
         <option value="todas">Todas (rodovias, ruas locais, caminhos)</option>
@@ -918,30 +1032,6 @@ function abrirModalTexto(idx, pos) {
   });
 }
 
-function abrirModalTextoDxf(ent, aoSalvar) {
-  if (!ent) return;
-  const textos = (ent.prims || []).filter((p) => p.t === "text");
-  if (!textos.length) { toast.info("Texto", "Este elemento nǜo possui texto editǭvel."); return; }
-  const atual = textos.map((p) => String(p.txt || "")).join(" ");
-  const html = `
-    <h2>Editar texto do desenho</h2>
-    <div class="ep-modal-sub">${escapeHtml(ent.tipo || "TEXT")} �� camada <b>${escapeHtml(ent.camada || "0")}</b> �� altura ${escapeHtml(Number(textos[0].h || 0).toFixed(2))} m</div>
-    <div class="ep-form-grid">
-      <label class="ep-field full"><span>Texto</span><textarea id="epTxtDxfConteudo" rows="4">${escapeHtml(atual)}</textarea></label>
-    </div>
-    <div class="ep-modal-actions">
-      <button class="ep-btn" data-fechar type="button">Cancelar</button>
-      <button class="ep-btn primary" id="epTxtDxfSalvar" type="button">Salvar</button>
-    </div>`;
-  abrirModal(html, (bg) => {
-    bg.querySelector("#epTxtDxfSalvar").addEventListener("click", () => {
-      const novo = bg.querySelector("#epTxtDxfConteudo").value.replace(/\r/g, "");
-      fecharModal();
-      if (typeof aoSalvar === "function") aoSalvar(novo);
-    });
-  });
-}
-
 function abrirModalAtalhos() {
   const html = `
     <h2>Atalhos de teclado</h2>
@@ -1014,9 +1104,9 @@ function abrirModalAjuda() {
         <p>As ferramentas <b>Linha</b>, <b>Polilinha</b>, <b>Retângulo</b>, <b>Círculo</b> e <b>Arco</b> criam geometria livre na camada
         <b>DESENHO</b>. Selecione e arraste para mover, use os grips para editar vértices, <b>Ctrl+E</b> para girar,
         <b>Ctrl+C</b>/<b>Ctrl+V</b> para duplicar e <b>Del</b> para excluir.
-        Ao selecionar um MTEXT, use a caixa flutuante (cor, tamanho, estilo, alinhamento) e arraste a <b>régua</b> acima da caixa para aumentar/diminuir a largura do texto.
+        Ao selecionar um MTEXT (livre ou importado), use a caixa flutuante/card (cor, tamanho, estilo, alinhamento) e arraste a <b>régua</b> acima da caixa para aumentar/diminuir a largura do texto (as alças nas pontas mudam a largura; no MTEXT importado altera a largura da caixa 41).
         Clique em um poste ou cabo para ver e editar os detalhes na aba lateral <b>Detalhes</b>.
-        Use <b>DAN</b> para ver a angulação, <b>Georreferenciar</b> para ativar mapa/arruamento/base e <b>Layout</b> para inserir layouts de outro DWG/DXF e copiar blocos.</p>
+        Use <b>DAN</b> para ver a angulação, <b>Georreferenciar</b> para ativar mapa/arruamento/base e <b>Layout</b> para inserir layouts de outro DWG/DXF e copiar blocos. No layout, os <b>VIEWPORT</b> existentes mostram o Model recortado; use o comando <b>VIEWPORT</b> ou a ferramenta <b>Viewport</b> (aba Visualizar) para criar uma janela, ajuste a escala/posição nas Propriedades e arraste as alças para redimensionar. Dê <b>duplo clique</b> dentro de um viewport para ativá-lo: arraste para mover a vista do Model, a <b>roda do mouse</b> dá zoom no viewport e duplo clique/Esc sai. Selecione vários postes, cabos, textos, blocos ou elementos do desenho (caixa ou Ctrl+clique) e arraste qualquer um para mover <b>todos juntos</b>.<br>Em <b>Blocos</b> (aba Projeto), importe um DXF, veja o preview de cada bloco, escolha a escala (padrão <b>1:1</b>) e embuta no usuário (salvo em JSON na pasta do app). Códigos de família ganham sufixo por operação (<b>PR_I</b>/<b>PR_E</b>/<b>PR_R</b>) ou funcionam como símbolo solto; use <b>Onde usar</b> para escolher as operações e contextos em que cada bloco aparece (ex.: <b>ATR_I</b> somente em Instalando/Cerca). Selecione um bloco e use <b>Explodir</b> (card/botão da aba Editar ou comando <b>EXPLODIR</b>) para convertê-lo em elementos independentes; os <b>atributos ATTRIB</b> do bloco aparecem editáveis no card. Use <b>Padronizar...</b> (aba Projeto ou comando <b>PADRONIZAR</b>) para normalizar cabos, estruturas e anotações vindas do eProject pelo catálogo/padrão CadSuite.<br>Na aba <b>Cerca</b>, desenhe cercas (<b>Desenhar cerca</b>), converta linhas (<b>Converter linhas</b>) ou abra <b>Padrão...</b> para cercas TR/PL/POR com seccionamentos, aterramentos, porteira e anotação (comandos <b>CERCA</b>, <b>CERCAPADRAO</b> e <b>CERCASELECAO</b>). Arraste qualquer parte da anotação (bolha, textos ou guia) para movê-la: a linha guia acompanha a bolha e mantém a ponta fixa no ponto da cerca.<br>O painel lateral aparece quando um elemento é selecionado (e pode ser aberto pelo botão do canto direito). No card do <b>poste</b> fica o <b>Cálculo de esforço</b> (Rust): use <b>Calcular esforço</b> para a rede ou <b>Vão regulador por poste</b> — clique no poste alvo e depois nos postes do vão regulador; o VR/VR5 é calculado a cada clique e <b>Enter</b> conclui / <b>Esc</b> cancela. Use a <b>busca</b> no topo para localizar poste (P12), barramento, cabo ou estrutura e dar zoom ao clicar na recomendação. O comando <b>LAYOUT</b> lista os layouts do projeto/arquivo para abrir em aba ou escolher um DXF/DWG externo (<b>LAYOUT nome</b> troca de aba).<br>Use <b>TRIM</b> para cortar linhas dentro de um contorno fechado e <b>DAN</b> para selecionar duas linhas e ver o arco com o ângulo. O <b>arruamento</b> gerado fica editável na camada ARRUAMENTO. Arraste anotações, textos e elementos com <b>Selecionar</b> ou <b>Mover (Ctrl+D)</b>.<br>Na aba <b>IA</b>, configure a API do OpenCode e servidores <b>MCP</b> (remoto por URL ou local por comando no app desktop) e use o <b>microfone</b> para ditar mensagens.</p>
       </section>
       <section class="ep-help-card">
         <h4>Atalhos essenciais</h4>
@@ -1230,13 +1320,14 @@ function abrirModalNovoProjeto() {
   });
 }
 
-function abrirModalLayouts(layouts, arquivo, aoEscolher) {
+function abrirModalLayouts(layouts, arquivo, aoEscolher, aoEscolherOutro) {
   const lista = (layouts || []).map((l, i) => {
     const ents = l.desenho || [];
     const blocos = ents.filter((e) => e.tipo === "INSERT").length;
+    const metaOrigem = l.origem === "aba" ? " · aba aberta" : (l.origem === "arquivo" ? " · do arquivo" : "");
     return `<button type="button" class="ep-layout-row" data-layout-idx="${i}">
       <span class="ep-layout-nome">${escapeHtml(l.nome || ("Layout " + (i + 1)))}</span>
-      <span class="ep-layout-meta">${ents.length} entidade(s)${blocos ? " · " + blocos + " bloco(s)" : ""}</span>
+      <span class="ep-layout-meta">${ents.length} entidade(s)${blocos ? " · " + blocos + " bloco(s)" : ""}${metaOrigem}</span>
     </button>`;
   }).join("");
   const html = `
@@ -1245,6 +1336,7 @@ function abrirModalLayouts(layouts, arquivo, aoEscolher) {
       Selecione um bloco ou geometria, use <b>Ctrl+C</b>, volte para a aba <b>Modelo</b> e use <b>Ctrl+V</b> para colar no seu desenho.</div>
     <div class="ep-layout-list">${lista || '<div class="ep-empty-list">Nenhum layout encontrado.</div>'}</div>
     <div class="ep-modal-actions">
+      <div class="left">${typeof aoEscolherOutro === "function" ? '<button class="ep-btn small" id="epLayoutsOutro" type="button">Escolher outro DXF/DWG…</button>' : ""}</div>
       <button class="ep-btn" data-fechar type="button">Cancelar</button>
     </div>`;
   abrirModal(html, (bg) => {
@@ -1254,6 +1346,10 @@ function abrirModalLayouts(layouts, arquivo, aoEscolher) {
         fecharModal();
         if (l && typeof aoEscolher === "function") aoEscolher(l);
       });
+    });
+    bg.querySelector("#epLayoutsOutro")?.addEventListener("click", () => {
+      fecharModal();
+      aoEscolherOutro();
     });
   });
 }
@@ -1339,11 +1435,509 @@ function abrirModalGeo() {
   });
 }
 
+function abrirModalCerca(modoInicial = "padrao", pre = {}) {
+  if (!S.projeto) { toast.warning("Cerca", "Abra ou crie um projeto antes."); return; }
+  const ed = S.editor;
+  const cfg = Object.assign({}, CERCA_CFG_PADRAO, ed.cercaCfg || {}, pre || {});
+  const qtdSel = (ed.cercaSel || []).length;
+  const optTipo = CERCA.tipos.map((t) => `<option value="${t}"${cfg.tipo === t ? " selected" : ""}>${t} — ${escapeHtml(CERCA.tiposNome[t] || t)}</option>`).join("");
+  const optFio = (atual) => CERCA.fiosTipos.map((f) => `<option value="${f}"${atual === f ? " selected" : ""}>${f} — ${escapeHtml(CERCA.fiosNome[f] || f)}</option>`).join("");
+  const html = `
+    <h2>Cerca padrão (CadSuite)</h2>
+    <div class="ep-modal-sub">Cria a cerca na camada <b>${escapeHtml(CERCA.camada)}</b> com linetype <b>${escapeHtml(CERCA.linetype)}</b> (escala ${CERCA.escala}) e os blocos <b>SECC_CERCA</b> / <b>ATR_I</b>.<br>
+      ${qtdSel > 0 ? `<b>${qtdSel} linha(s) selecionada(s)</b> para converter.` : "Nenhuma linha selecionada — use Converter seleção para escolher linhas/polilinhas/arcos e pressionar Enter."}</div>
+    <div class="ep-form-grid">
+      <label class="ep-field"><span>Tipo de cerca</span><select id="epCercaTipo">${optTipo}</select></label>
+      <label class="ep-field"><span>Quantidade de fios (1-99)</span><input type="number" id="epCercaFios" min="1" max="99" step="1" value="${escapeHtml(cfg.fios)}"></label>
+      <label class="ep-field"><span>Tipo de fio</span><select id="epCercaFio">${optFio(cfg.fio)}</select></label>
+      <div class="ep-field" id="epCercaWrapFios2"><span>Fios do 2º batente (porteira)</span><input type="number" id="epCercaFios2" min="1" max="99" step="1" value="${escapeHtml(cfg.fios2)}"></div>
+      <div class="ep-field" id="epCercaWrapFio2"><span>Fio do 2º batente</span><select id="epCercaFio2">${optFio(cfg.fio2)}</select></div>
+      <label class="ep-field" id="epCercaWrapEsp"><span>Aterramento a cada (m)</span><input type="number" id="epCercaEspacamento" min="0.1" step="10" value="${escapeHtml(cfg.espacamento)}"></label>
+      <label class="ep-field ep-check-line" id="epCercaWrapInicio" style="grid-column:1/-1"><input type="checkbox" id="epCercaNoInicio" ${cfg.noInicio !== false ? "checked" : ""}> Posicionar o 1º seccionamento no começo (a 5 m)</label>
+    </div>
+    <div class="ep-info-box">TR: seccionamentos a 3 m das pontas (sobra) + 3 aterramentos.<br>
+      PL: seccionamento + aterramento + nota a cada X m (o 1º a 5 m do início).<br>
+      POR: 3 m de sobra em cada ponta + porteira (2 m de largura); nota por batente.<br>
+      Converter seleção: junta as linhas/polilinhas/arcos em uma polilinha e aplica o padrão.<br>
+      Anotação: ATR-CERCA-&lt;TR|PL|POR&gt; &lt;fios&gt; &lt;FF|FL&gt;.</div>
+    <div class="ep-modal-actions">
+      <div class="left">
+        <button class="ep-btn small" id="epCercaConverter" type="button" title="Converte as linhas selecionadas (ou inicia a seleção de linhas) aplicando o padrão">Converter seleção</button>
+      </div>
+      <button class="ep-btn" data-fechar type="button">Cancelar</button>
+      <button class="ep-btn primary" id="epCercaDesenhar" type="button">Desenhar padrão</button>
+    </div>`;
+  abrirModal(html, (bg) => {
+    const q = (id) => bg.querySelector("#" + id);
+    const atualizarCampos = () => {
+      const tipo = q("epCercaTipo").value;
+      const por = tipo === "POR";
+      const pl = tipo === "PL";
+      q("epCercaWrapFios2").style.display = por ? "" : "none";
+      q("epCercaWrapFio2").style.display = por ? "" : "none";
+      q("epCercaWrapEsp").style.display = pl ? "" : "none";
+      q("epCercaWrapInicio").style.display = pl ? "" : "none";
+    };
+    const lerCfg = () => ({
+      tipo: q("epCercaTipo").value,
+      fios: Number(q("epCercaFios").value),
+      fio: q("epCercaFio").value,
+      fios2: Number(q("epCercaFios2").value),
+      fio2: q("epCercaFio2").value,
+      espacamento: Number(q("epCercaEspacamento").value),
+      noInicio: !!q("epCercaNoInicio").checked,
+    });
+    q("epCercaTipo").addEventListener("change", atualizarCampos);
+    atualizarCampos();
+    q("epCercaDesenhar").addEventListener("click", () => {
+      const norm = normalizarOpcoesCerca(lerCfg(), false);
+      if (norm.erro) { toast.warning("Cerca padrão", norm.erro); return; }
+      delete norm.erro;
+      fecharModal();
+      if (ctx.iniciarCercaPadrao) ctx.iniciarCercaPadrao(norm);
+    });
+    q("epCercaConverter").addEventListener("click", () => {
+      const norm = normalizarOpcoesCerca(lerCfg(), true);
+      if (norm.erro) { toast.warning("Cerca padrão", norm.erro); return; }
+      delete norm.erro;
+      const atual = ctx.cercaSelecionadaQtd ? ctx.cercaSelecionadaQtd() : (S.editor.cercaSel || []).length;
+      fecharModal();
+      if (atual > 0) { if (ctx.converterCercaSelecao) ctx.converterCercaSelecao(norm); }
+      else if (ctx.iniciarConversaoCercaPadrao) ctx.iniciarConversaoCercaPadrao(norm);
+    });
+  });
+}
+
+/* -------------------------------------------------------- padronizacao ----- */
+function abrirModalPadronizar() {
+  if (!S.projeto) { toast.warning("Padronizar", "Abra ou analise um projeto antes."); return; }
+  const opcoes = Object.assign({}, OPCOES_PADRONIZACAO_PADRAO);
+  const html = `
+    <h2>Padronizar projeto (eProject → CadSuite)</h2>
+    <div class="ep-modal-sub">Normaliza em lote os dados vindos do eProject usando o catálogo e o padrão
+      CadSuite: descrições de cabos, códigos de estruturas e anotações. Você pode conferir a prévia
+      antes de aplicar; tudo entra como uma única alteração (Ctrl+Z desfaz).</div>
+    <div class="ep-padron-ops">
+      <label class="ep-check-line"><input type="checkbox" id="epPadCabos" checked> <b>Cabos</b> — descrições pelo catálogo CadSuite, operação e metragem mínima</label>
+      <label class="ep-check-line"><input type="checkbox" id="epPadEstruturas" checked> <b>Estruturas</b> — códigos canônicos, B1..B4 → B1-MT..B4-MT, sem duplicatas</label>
+      <label class="ep-check-line"><input type="checkbox" id="epPadAnotacoes" checked> <b>Anotações</b> — padrão CadSuite (automáticas, escala 1, posição reorganizada)</label>
+    </div>
+    <div class="ep-padron-preview" id="epPadPreview"></div>
+    <div class="ep-modal-actions">
+      <button class="ep-btn" data-fechar type="button">Cancelar</button>
+      <button class="ep-btn primary" id="epPadAplicar" type="button">Aplicar padronização</button>
+    </div>`;
+  abrirModal(html, (bg) => {
+    const q = (id) => bg.querySelector("#" + id);
+    const lerOp = () => ({
+      cabos: !!q("epPadCabos").checked,
+      estruturas: !!q("epPadEstruturas").checked,
+      anotacoes: !!q("epPadAnotacoes").checked,
+    });
+    const renderPreview = () => {
+      const prev = preverPadronizacao(S.projeto, lerOp());
+      const box = q("epPadPreview");
+      if (!box) return;
+      const linhas = [];
+      if (lerOp().cabos) linhas.push(`<li><b>Cabos:</b> ${prev.cabos} trecho(s) — ${prev.cabosDescricao} descrição(ões), ${prev.cabosOperacao} operação(ões), ${prev.cabosMetragem} metragem(ns)</li>`);
+      if (lerOp().estruturas) linhas.push(`<li><b>Estruturas:</b> ${prev.estruturas} poste(s) — ${prev.estruturasCampos} lista(s) de códigos normalizada(s)</li>`);
+      if (lerOp().anotacoes) linhas.push(`<li><b>Anotações:</b> ${prev.anotacoes} anotação(ões) — ${prev.anotacoesPostes} poste(s), ${prev.anotacoesCabos} cabo(s)</li>`);
+      box.innerHTML = linhas.length ? `<b>Prévia das alterações</b><ul>${linhas.join("")}</ul>` : "Selecione ao menos uma padronização.";
+    };
+    ["epPadCabos", "epPadEstruturas", "epPadAnotacoes"].forEach((id) => q(id)?.addEventListener("change", renderPreview));
+    q("epPadAplicar")?.addEventListener("click", () => {
+      const opt = lerOp();
+      if (!opt.cabos && !opt.estruturas && !opt.anotacoes) { toast.warning("Padronizar", "Selecione ao menos uma opção."); return; }
+      fecharModal();
+      if (ctx.aplicarPadronizacao) ctx.aplicarPadronizacao(opt);
+    });
+    renderPreview();
+  });
+}
+
+/* ---------------------------------------------------- biblioteca de blocos - */
+function desenharPreviewBloco(canvas, bloco) {
+  if (!canvas || !bloco) return;
+  const W = 132, H = 88;
+  const dpr = Math.min(2, (typeof window !== "undefined" && window.devicePixelRatio) || 1);
+  canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+  canvas.style.width = W + "px"; canvas.style.height = H + "px";
+  const c = canvas.getContext && canvas.getContext("2d");
+  if (!c) return;
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.clearRect(0, 0, W, H);
+  const bb = bloco.bbox || bboxPrimsBloco(bloco.prims || []);
+  if (!bb) {
+    c.fillStyle = "#64748b"; c.font = "10px sans-serif"; c.textAlign = "center";
+    c.fillText("sem geometria", W / 2, H / 2);
+    return;
+  }
+  const bw = Math.max(1e-6, bb[2] - bb[0]), bh = Math.max(1e-6, bb[3] - bb[1]);
+  const pad = 10;
+  const k = Math.min((W - pad * 2) / bw, (H - pad * 2) / bh);
+  const cx = (bb[0] + bb[2]) / 2, cy = (bb[1] + bb[3]) / 2;
+  const tx = (x) => W / 2 + (x - cx) * k;
+  const ty = (y) => H / 2 - (y - cy) * k;
+  c.lineJoin = "round"; c.lineCap = "round"; c.lineWidth = 1.15;
+  for (const pr of bloco.prims || []) {
+    if (!pr) continue;
+    const cor = pr.color || (pr.aci === 1 ? "#ff6b6b" : pr.aci === 2 ? "#ffd166" : pr.aci === 3 ? "#4ade80" : "#cbd5e1");
+    if (pr.t === "poly") {
+      const pts = pr.pts || [];
+      if (pts.length < 2) continue;
+      c.beginPath();
+      c.moveTo(tx(pts[0][0]), ty(pts[0][1]));
+      for (let i = 1; i < pts.length; i++) c.lineTo(tx(pts[i][0]), ty(pts[i][1]));
+      if (pr.closed) c.closePath();
+      if (pr.fill) { c.fillStyle = cor; c.globalAlpha = 0.55; c.fill(); c.globalAlpha = 1; }
+      c.strokeStyle = cor; c.stroke();
+    } else if (pr.t === "circle") {
+      const r = Math.max(0.2, (pr.r || 0) * k);
+      c.beginPath(); c.arc(tx(pr.c[0]), ty(pr.c[1]), r, 0, Math.PI * 2);
+      if (pr.fill) { c.fillStyle = cor; c.globalAlpha = 0.55; c.fill(); c.globalAlpha = 1; }
+      c.strokeStyle = cor; c.stroke();
+    } else if (pr.t === "hatch") {
+      for (const lp of pr.loops || []) {
+        if (!lp || lp.length < 3) continue;
+        c.beginPath();
+        c.moveTo(tx(lp[0][0]), ty(lp[0][1]));
+        for (let i = 1; i < lp.length; i++) c.lineTo(tx(lp[i][0]), ty(lp[i][1]));
+        c.closePath();
+        c.strokeStyle = cor; c.globalAlpha = 0.7; c.stroke(); c.globalAlpha = 1;
+      }
+    } else if (pr.t === "point") {
+      c.fillStyle = cor; c.beginPath(); c.arc(tx(pr.p[0]), ty(pr.p[1]), 1.6, 0, Math.PI * 2); c.fill();
+    } else if (pr.t === "text") {
+      c.fillStyle = cor; c.font = "8px sans-serif"; c.textAlign = "left"; c.textBaseline = "middle";
+      c.fillText(String(pr.txt || "").slice(0, 12), tx(pr.p[0]), ty(pr.p[1]));
+    }
+  }
+  // Origem do bloco (ponto de insercao)
+  c.strokeStyle = "rgba(56,189,248,.55)"; c.lineWidth = 1;
+  c.beginPath();
+  c.moveTo(tx(0) - 4, ty(0)); c.lineTo(tx(0) + 4, ty(0));
+  c.moveTo(tx(0), ty(0) - 4); c.lineTo(tx(0), ty(0) + 4);
+  c.stroke();
+}
+
+function abrirModalBlocos() {
+  const html = `
+    <h2>Biblioteca de blocos</h2>
+    <div class="ep-modal-sub">Importe um <b>DXF</b> para listar todos os blocos com preview e embuta no usuário (sem depender do DXF externo).
+      A escala padrão é <b>1:1</b>. Códigos de família ganham sufixo por operação
+      (<b>PR_I</b> Instalando, <b>PR_E</b> Existente/Manter, <b>PR_R</b> Removendo) ou podem ser símbolos soltos.
+      Blocos do usuário prevalecem sobre os padrões CadSuite; os blocos originais de DWG/DXF do projeto continuam dinâmicos.</div>
+    <div class="ep-blocos-toolbar">
+      <button class="ep-btn small primary" id="epBlocosEscolher" type="button">Escolher DXF</button>
+      <button class="ep-btn small" id="epBlocosExportJson" type="button">Exportar JSON</button>
+      <button class="ep-btn small" id="epBlocosExportDxf" type="button">Exportar DXF</button>
+      <span class="ep-blocos-arq" id="epBlocosArquivoNome">Nenhum DXF selecionado</span>
+    </div>
+    <div class="ep-blocos-section hidden" id="epBlocosImportWrap">
+      <div class="ep-blocos-head"><span>Blocos encontrados no DXF</span> <span class="ep-blocos-meta" id="epBlocosQtd"></span></div>
+      <div class="ep-blocos-import-tools">
+        <label class="ep-blocos-inline">Escala padrão da importação <input type="text" id="epBlocosEscalaGlobal" value="1:1" title="Numérica com padrão 1:1; aceita 1:1, 1:50 ou 0.02"></label>
+        <label class="ep-check-line"><input type="checkbox" id="epBlocosMarcarTodos" checked> Marcar todos</label>
+        <button class="ep-btn small primary" id="epBlocosImportarSel" type="button">Embutir selecionados no usuário</button>
+      </div>
+      <div class="ep-blocos-import-list" id="epBlocosImportList"></div>
+    </div>
+    <div class="ep-blocos-section">
+      <div class="ep-blocos-head"><span>Biblioteca ativa (usuário + CadSuite)</span> <span class="ep-blocos-meta" id="epBlocosTotal"></span></div>
+      <div class="ep-info-box">Em <b>Onde usar</b> (blocos do usuário) escolha em quais operações e contextos o bloco deve aparecer — ex.: <b>ATR_I</b> somente em <b>Instalando</b> / <b>Cerca</b>. Vazio = qualquer operação/contexto.</div>
+      <div class="ep-blocos-grid" id="epBlocosLista"></div>
+    </div>
+    <div class="ep-info-box" id="epBlocosStatus"></div>
+    <div class="ep-modal-actions">
+      <div class="left"><button class="ep-btn small" id="epBlocosRecarregar" type="button">Recarregar JSON salvo</button></div>
+      <button class="ep-btn" data-fechar type="button">Fechar</button>
+    </div>`;
+  abrirModal(html, (bg) => {
+    const q = (id) => bg.querySelector("#" + id);
+    const importacao = { arquivo: "", blocos: [] };
+
+    const renderStatus = () => {
+      const st = estadoBibliotecaBlocos();
+      const el = q("epBlocosStatus");
+      if (!el) return;
+      const onde = st.persistencia === "arquivo" ? ("arquivo: " + (st.caminho || "%LOCALAPPDATA%\\NeoGrid\\blocos\\blocos-usuario.json"))
+        : st.persistencia === "localStorage" ? "armazenamento local do app (modo web/preview)"
+        : "memória da sessão";
+      el.innerHTML = `<b>${st.total}</b> bloco(s) do usuário · persistência: ${escapeHtml(onde)}` +
+        (st.erro ? ` · <span class="ep-blocos-warn">${escapeHtml(st.erro)}</span>` : "");
+    };
+
+    let blocoCfgAberto = null;
+    const renderBiblioteca = () => {
+      const grid = q("epBlocosLista");
+      if (!grid) return;
+      const lista = listarBibliotecaBlocos();
+      const usr = lista.filter((b) => b.origem !== "cadSuite").length;
+      if (q("epBlocosTotal")) q("epBlocosTotal").textContent = `${usr} usuário · ${lista.length - usr} CadSuite`;
+      grid.innerHTML = lista.length ? lista.map((b, i) => {
+        const ehUsr = b.origem !== "cadSuite";
+        const badge = ehUsr ? "Usuário" : "CadSuite";
+        const fam = b.generico ? `${b.codigo} (solto)` : `${b.codigo}_${b.variante}`;
+        const esc = formatarEscalaBloco(b.escalaPadrao);
+        const bb = b.bbox ? `${b.bbox[0].toFixed(2)}, ${b.bbox[1].toFixed(2)} → ${b.bbox[2].toFixed(2)}, ${b.bbox[3].toFixed(2)}` : "sem geometria";
+        const cfgAberto = ehUsr && blocoCfgAberto === b.id;
+        const ops = Array.isArray(b.operacoes) ? b.operacoes : [];
+        const ctxs = Array.isArray(b.contextos) ? b.contextos : [];
+        let cfgHtml = "";
+        if (cfgAberto) {
+          const opsHtml = OPERACOES_BLOCO.map((o) =>
+            `<label class="ep-bloc-chk"><input type="checkbox" data-cfg-op value="${escapeHtml(o)}"${ops.includes(o) ? " checked" : ""}> ${escapeHtml(o)}</label>`
+          ).join("");
+          const ctxHtml = CONTEXTOS_BLOCO.map(([id, nome]) =>
+            `<label class="ep-bloc-chk"><input type="checkbox" data-cfg-ctx value="${escapeHtml(id)}"${ctxs.includes(id) ? " checked" : ""}> ${escapeHtml(nome)}</label>`
+          ).join("");
+          cfgHtml = `<div class="ep-bloc-uso" data-cfg-box>
+            <div class="ep-bloc-uso-title">Onde usar — operações</div>
+            <div class="ep-bloc-chks">${opsHtml}</div>
+            <div class="ep-bloc-uso-title">Contextos</div>
+            <div class="ep-bloc-chks">${ctxHtml}</div>
+            <div class="ep-bloc-uso-hint">Sem marcas = aparece em qualquer operação/contexto. Ex.: ATR_I só em Instalando.</div>
+            <div class="ep-bloc-card-actions">
+              <button type="button" class="ep-btn small primary ep-bloc-cfg-save" data-id="${escapeHtml(b.id)}">Salvar onde usar</button>
+              <button type="button" class="ep-btn small ep-bloc-cfg-cancel">Cancelar</button>
+            </div>
+          </div>`;
+        }
+        const acoes = ehUsr
+          ? `<button type="button" class="ep-btn small ep-bloc-cfg" data-id="${escapeHtml(b.id)}" title="Configurar operações e contextos em que o bloco aparece">Onde usar</button>` +
+            `<button type="button" class="ep-btn small ep-bloc-remove" data-nome="${escapeHtml(b.nome)}">Remover</button>`
+          : "";
+        return `<div class="ep-bloc-card${ehUsr ? " usuario" : ""}${cfgAberto ? " cfg-open" : ""}">
+          <canvas class="ep-bloc-canvas" data-preview="${i}"></canvas>
+          <div class="ep-bloc-info">
+            <div class="ep-bloc-name" title="${escapeHtml(b.nome)}">${escapeHtml(b.nome)}</div>
+            <div class="ep-bloc-tags"><span class="ep-bloc-badge ${ehUsr ? "user" : "cs"}">${badge}</span>
+              <span class="ep-bloc-meta">${escapeHtml(fam)} · escala ${escapeHtml(esc)}</span></div>
+            <div class="ep-bloc-meta">${escapeHtml(bb)} · ${(b.prims || []).length} prim.</div>
+            <div class="ep-bloc-meta ep-bloc-uso-resumo" title="${escapeHtml(descreverUsoBloco(b))}">Onde usar: ${escapeHtml(descreverUsoBloco(b))}</div>
+            <div class="ep-bloc-card-actions">${acoes}</div>
+            ${cfgHtml}
+          </div>
+        </div>`;
+      }).join("") : '<div class="ep-empty-list">Nenhum bloco na biblioteca.</div>';
+      grid.querySelectorAll("[data-preview]").forEach((cv) => {
+        const b = lista[Number(cv.dataset.preview)];
+        desenharPreviewBloco(cv, b);
+      });
+      grid.querySelectorAll(".ep-bloc-cfg").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          blocoCfgAberto = blocoCfgAberto === btn.dataset.id ? null : btn.dataset.id;
+          renderBiblioteca();
+        });
+      });
+      grid.querySelectorAll(".ep-bloc-cfg-cancel").forEach((btn) => {
+        btn.addEventListener("click", () => { blocoCfgAberto = null; renderBiblioteca(); });
+      });
+      grid.querySelectorAll(".ep-bloc-cfg-save").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const box = btn.closest(".ep-bloc-card")?.querySelector("[data-cfg-box]");
+          if (!box) return;
+          const operacoes = Array.from(box.querySelectorAll("[data-cfg-op]:checked")).map((el) => el.value);
+          const contextos = Array.from(box.querySelectorAll("[data-cfg-ctx]:checked")).map((el) => el.value);
+          const r = await atualizarBlocoUsuario(btn.dataset.id, { operacoes, contextos });
+          if (r && r.ok) {
+            toast.success("Onde usar atualizado", descreverUsoBloco(r.bloco));
+            blocoCfgAberto = null;
+            renderBiblioteca();
+          } else toast.warning("Blocos", (r && r.error) || "falha ao salvar");
+        });
+      });
+      grid.querySelectorAll(".ep-bloc-remove").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const r = await removerBlocoUsuario(btn.dataset.nome);
+          if (r && r.ok) {
+            toast.success("Bloco removido", btn.dataset.nome);
+            renderBiblioteca();
+            renderStatus();
+          } else toast.warning("Blocos", (r && r.error) || "falha ao remover");
+        });
+      });
+      renderStatus();
+    };
+
+    const renderImportacao = () => {
+      const wrap = q("epBlocosImportWrap");
+      const list = q("epBlocosImportList");
+      if (!wrap || !list) return;
+      if (!importacao.blocos.length) { wrap.classList.add("hidden"); return; }
+      wrap.classList.remove("hidden");
+      if (q("epBlocosQtd")) q("epBlocosQtd").textContent = `(${importacao.blocos.length})`;
+      if (q("epBlocosArquivoNome")) q("epBlocosArquivoNome").textContent = importacao.arquivo || "DXF";
+      const escGlobal = (q("epBlocosEscalaGlobal") && q("epBlocosEscalaGlobal").value) || "1:1";
+      list.innerHTML = importacao.blocos.map((b, i) => {
+        const dv = derivarCodigoVariante(b.nome);
+        const opsPadrao = dv.generico || !dv.variante ? [] : [({ I: "Instalando", E: "Existente", R: "Removendo", S: "Substituindo" })[dv.variante]].filter(Boolean);
+        return `<div class="ep-bloc-import-row" data-i="${i}">
+          <label class="ep-check-line ep-bloc-import-chk"><input type="checkbox" class="ep-bloc-sel" ${b.vazia ? "" : "checked"}></label>
+          <canvas class="ep-bloc-canvas" data-preview-imp="${i}"></canvas>
+          <div class="ep-bloc-import-fields">
+            <div class="ep-bloc-import-name"><b>${escapeHtml(b.nome)}</b>
+              <span class="ep-bloc-meta">${(b.prims || []).length} primitiva(s)${b.vazia ? " · vazio" : ""}</span></div>
+            <div class="ep-bloc-import-inputs">
+              <label>Código/família <input type="text" class="ep-bloc-cod" value="${escapeHtml(dv.codigo)}" autocomplete="off"></label>
+              <label>Escala <input type="text" class="ep-bloc-esc" value="${escapeHtml(escGlobal)}" title="Numérica; padrão 1:1. Ex.: 1:1, 1:50, 0.02"></label>
+              <label class="ep-check-line"><input type="checkbox" class="ep-bloc-gen" ${dv.generico ? "checked" : ""}> Símbolo solto</label>
+              <label class="ep-bloc-import-ops">Operações <select class="ep-bloc-operacoes" multiple title="Onde usar (Ctrl/clique para múltiplas; vazio = qualquer)">${OPERACOES_BLOCO.map((o) => `<option value="${escapeHtml(o)}"${opsPadrao.includes(o) ? " selected" : ""}>${escapeHtml(o)}</option>`).join("")}</select></label>
+            </div>
+          </div>
+        </div>`;
+      }).join("");
+      list.querySelectorAll("[data-preview-imp]").forEach((cv) => {
+        desenharPreviewBloco(cv, importacao.blocos[Number(cv.dataset.previewImp)]);
+      });
+    };
+
+    const carregarTexto = (nome, texto) => {
+      importacao.arquivo = nome || "blocos.dxf";
+      const res = lerBlocosDxf(texto);
+      importacao.blocos = res.blocos || [];
+      renderImportacao();
+      if (!importacao.blocos.length) toast.info("Blocos", "Nenhum bloco encontrado no DXF.");
+      for (const av of res.avisos || []) toast.info("Blocos", av);
+    };
+
+    const lerArquivoFallback = () => new Promise((resolve) => {
+      const inp = document.createElement("input");
+      inp.type = "file"; inp.accept = ".dxf,.dwg"; inp.style.display = "none";
+      document.body.appendChild(inp);
+      inp.onchange = async () => {
+        const f = inp.files && inp.files[0];
+        inp.remove();
+        if (!f) { resolve({ canceled: true }); return; }
+        try {
+          if (/\.dwg$/i.test(f.name)) { resolve({ error: "DWG na importacao de blocos requer o app desktop; salve como DXF no CAD." }); return; }
+          const buf = await f.arrayBuffer();
+          resolve({ ok: true, name: f.name, text: new TextDecoder("utf-8").decode(buf) });
+        } catch (e) { resolve({ error: e.message || String(e) }); }
+      };
+      inp.click();
+    });
+
+    q("epBlocosEscolher")?.addEventListener("click", async () => {
+      try {
+        const r = ctx.lerArquivoBlocosDxf ? await ctx.lerArquivoBlocosDxf() : await lerArquivoFallback();
+        if (!r || r.canceled) return;
+        if (r.error) throw new Error(r.error);
+        carregarTexto(r.name, r.text);
+        toast.success("DXF lido", `${importacao.blocos.length} bloco(s) encontrado(s) em ${r.name || "DXF"}`);
+      } catch (e) {
+        toast.error("Falha ao ler DXF", e.message || String(e));
+      }
+    });
+
+    q("epBlocosEscalaGlobal")?.addEventListener("change", () => {
+      const val = q("epBlocosEscalaGlobal").value || "1:1";
+      const norm = normalizarEscalaBloco(val);
+      q("epBlocosEscalaGlobal").value = formatarEscalaBloco(norm);
+      bg.querySelectorAll(".ep-bloc-esc").forEach((inp) => { inp.value = formatarEscalaBloco(norm); });
+    });
+    q("epBlocosMarcarTodos")?.addEventListener("change", () => {
+      const on = !!q("epBlocosMarcarTodos").checked;
+      bg.querySelectorAll(".ep-bloc-sel").forEach((chk) => { chk.checked = on; });
+    });
+
+    q("epBlocosImportarSel")?.addEventListener("click", async () => {
+      const rows = Array.from(bg.querySelectorAll(".ep-bloc-import-row"));
+      const novos = [];
+      for (const row of rows) {
+        if (!row.querySelector(".ep-bloc-sel")?.checked) continue;
+        const b = importacao.blocos[Number(row.dataset.i)];
+        if (!b || b.vazia || !(b.prims || []).length) continue;
+        const codigo = String(row.querySelector(".ep-bloc-cod")?.value || "").trim().toUpperCase();
+        const dv = derivarCodigoVariante(b.nome);
+        const generico = !!row.querySelector(".ep-bloc-gen")?.checked;
+        const escala = row.querySelector(".ep-bloc-esc")?.value || "1:1";
+        const operacoes = Array.from(row.querySelector(".ep-bloc-operacoes")?.selectedOptions || []).map((o) => o.value);
+        const bloco = criarBlocoUsuario({
+          nome: b.nome,
+          codigo: codigo || dv.codigo,
+          familia: codigo || dv.codigo,
+          variante: generico ? "" : dv.variante,
+          generico,
+          operacoes,
+          escalaPadrao: normalizarEscalaBloco(escala),
+          origem: "dxf",
+          arquivoOrigem: importacao.arquivo,
+          prims: b.prims,
+          bbox: b.bbox,
+        });
+        if (bloco) novos.push(bloco);
+      }
+      if (!novos.length) {
+        toast.warning("Blocos", "Selecione ao menos um bloco com geometria para embutir.");
+        return;
+      }
+      const r = await adicionarBlocosUsuario(novos);
+      if (r && r.ok) {
+        let msg = `${novos.length} bloco(s) embutido(s) no usuário`;
+        if (r.salvo && !r.salvo.ok) msg += " · aviso: JSON não gravado (" + (r.salvo.error || "sem persistência") + ")";
+        else if (r.salvo && r.salvo.persistencia) msg += " · " + r.salvo.persistencia;
+        toast.success("Blocos cadastrados", msg);
+        importacao.blocos = [];
+        renderImportacao();
+        renderBiblioteca();
+        renderStatus();
+      } else {
+        toast.warning("Blocos", (r && r.error) || "não foi possível cadastrar");
+      }
+    });
+
+    q("epBlocosExportJson")?.addEventListener("click", async () => {
+      try {
+        const conteudo = exportarJsonBlocos();
+        const r = ctx.salvarTexto
+          ? await ctx.salvarTexto({
+              titulo: "Exportar biblioteca de blocos (JSON)",
+              nomePadrao: "neogrid_blocos.json",
+              filtros: [{ name: "JSON", extensions: ["json"] }],
+              conteudo,
+            })
+          : null;
+        if (r && r.salvo) toast.success("JSON de blocos exportado", r.caminho || "neogrid_blocos.json");
+        else if (!ctx.salvarTexto) toast.warning("Exportar JSON", "Salvamento de arquivos indisponível neste ambiente.");
+      } catch (e) { toast.error("Falha ao exportar JSON", e.message || String(e)); }
+    });
+
+    q("epBlocosExportDxf")?.addEventListener("click", async () => {
+      try {
+        const conteudo = escreverDxfBlocos();
+        const r = ctx.salvarTexto
+          ? await ctx.salvarTexto({
+              titulo: "Exportar biblioteca de blocos (DXF)",
+              nomePadrao: "neogrid_blocos.dxf",
+              filtros: [{ name: "Desenho DXF", extensions: ["dxf"] }],
+              conteudo,
+            })
+          : null;
+        if (r && r.salvo) toast.success("DXF de blocos exportado", r.caminho || "neogrid_blocos.dxf");
+        else if (!ctx.salvarTexto) toast.warning("Exportar DXF", "Salvamento de arquivos indisponível neste ambiente.");
+      } catch (e) { toast.error("Falha ao exportar DXF", e.message || String(e)); }
+    });
+
+    q("epBlocosRecarregar")?.addEventListener("click", async () => {
+      await carregarBlocosUsuario({ local: false });
+      renderBiblioteca();
+      toast.info("Blocos", "Biblioteca recarregada do JSON salvo.");
+    });
+
+    const pararOuvinte = registrarOuvinteBlocos(() => { renderBiblioteca(); });
+    S._modalCleanup = () => { try { pararOuvinte(); } catch (e) { /* */ } };
+    renderBiblioteca();
+    renderImportacao();
+  });
+}
+
 return {
   abrirModalPoste, abrirModalCabo, fecharModal,
   abrirModalVincularBarramento, abrirModalVincularTodos, abrirModalCabosLote,
   abrirModalOffset, abrirModalCamadas, abrirModalAlteracoes, abrirModalPonte,
-  abrirModalFind, abrirModalArruamento, abrirModalTexto, abrirModalTextoDxf, abrirModalAtalhos,
+  abrirModalFind, abrirModalArruamento, abrirModalTexto, abrirModalAtalhos,
   abrirModalAjuda, abrirModalDiagnostico, abrirModalNovoProjeto, abrirModalLayouts, abrirModalGeo,
+  abrirModalCerca, abrirModalBlocos, abrirModalPadronizar,
 };
 }

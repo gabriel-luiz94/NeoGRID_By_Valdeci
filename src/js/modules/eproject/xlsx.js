@@ -47,6 +47,7 @@ export function normalizarOperacaoPoste(texto) {
 }
 export function normalizarOperacaoCabo(texto) {
   const t = String(texto ?? "").trim().toUpperCase();
+  if (t.includes("REALOC")) return "Realocando";
   if (t.includes("SUBSTITU")) return "Substituindo";
   if (t.includes("REMOV")) return "Removendo";
   if (t.includes("MANTER") || t.includes("EXIST")) return "Existente";
@@ -372,7 +373,7 @@ export async function lerXlsx(arrayBuffer) {
         condutorRemover: condRem, fasesRemover: fasesRem,
         distanciaGps: gps, distanciaTrena: trena,
         observacao: textoCelula(val(row, cObs)), metragem,
-        metragemRemover: operacao === "Substituindo" && metragem ? metragem : null,
+        metragemRemover: (operacao === "Substituindo" || operacao === "Realocando") && metragem ? metragem : null,
       });
     }
   }

@@ -79,6 +79,56 @@ fn rede_sintetica_tramo_vr5_norma() {
 }
 
 #[test]
+fn calculo_por_poste_vao_regulador_manual() {
+    let mut payload: Value = serde_json::json!({
+        "area": "urbana",
+        "postes": [
+            {"id":"P1","numero":1,"x":0.0,"y":0.0,"rotacao":0.0,"altura":12.0,"esforco":"600","tipo":"DT","operacao":"Manter"},
+            {"id":"P2","numero":2,"x":0.0,"y":30.0,"rotacao":0.0,"altura":12.0,"esforco":"600","tipo":"DT","operacao":"Manter"},
+            {"id":"P3","numero":3,"x":0.0,"y":90.0,"rotacao":0.0,"altura":12.0,"esforco":"600","tipo":"DT","operacao":"Manter"}
+        ],
+        "trechos": [
+            {"rede":"MT","origem":1,"destino":2,"operacao":"Existente","descricao":"3xS04-13,8kV","metragem":30},
+            {"rede":"MT","origem":2,"destino":3,"operacao":"Existente","descricao":"3xS04-13,8kV","metragem":60}
+        ]
+    });
+    // Rede completa: um tramo P1-P2-P3 com vaos [30, 60].
+    let auto = calcular_rede_payload(&payload).unwrap();
+    assert_eq!(auto["resumo"]["postes"], 3);
+    assert_eq!(auto["tramos"][0]["vaos"], serde_json::json!([30.0, 60.0]));
+    assert!((auto["tramos"][0]["vr5"].as_f64().unwrap() - 50.0).abs() < 1e-9);
+
+    // Vao regulador por poste: alvo P1 + P2 forma so o trecho P1-P2 (30 m).
+    payload["porPoste"] = serde_json::json!({"alvo":"P1","postes":["P2"]});
+    let so = calcular_rede_payload(&payload).unwrap();
+    assert_eq!(so["resumo"]["postes"], 1);
+    assert_eq!(so["resumo"]["tramos"], 1);
+    assert_eq!(so["resumo"]["calculados"], 1);
+    assert_eq!(so["postes"][0]["id"], "P1");
+    assert_eq!(so["postes"][0]["calculado"], true);
+    assert_eq!(so["postes"][0]["vr5s"], serde_json::json!([30.0]));
+    assert_eq!(so["postes"][0]["dirs"][0]["vao"], 30.0);
+    assert_eq!(so["tramos"][0]["vaos"], serde_json::json!([30.0]));
+    assert_eq!(so["tramos"][0]["vr5"], 30.0);
+    assert_eq!(so["tramos"][0]["tipo"], "PorPoste");
+    assert_eq!(so["tramos"][0]["postes"], serde_json::json!(["P1", "P2"]));
+
+    // Alvo P1 + P2 + P3 forma o caminho completo (vaos [30, 60], VR5 50).
+    payload["porPoste"] = serde_json::json!({"alvo":"P1","postes":["P2","P3"]});
+    let completo = calcular_rede_payload(&payload).unwrap();
+    assert_eq!(completo["resumo"]["postes"], 1);
+    assert_eq!(completo["tramos"][0]["vaos"], serde_json::json!([30.0, 60.0]));
+    assert_eq!(completo["tramos"][0]["vr5"], 50.0);
+    assert_eq!(completo["tramos"][0]["postes"], serde_json::json!(["P1", "P2", "P3"]));
+
+    // Sem outro poste do vao regulador -> erro tratado.
+    payload["porPoste"] = serde_json::json!({"alvo":"P1","postes":[]});
+    let erro = calcular_rede_payload(&payload).unwrap();
+    assert_eq!(erro["ok"], false);
+    assert!(erro["error"].as_str().unwrap_or("").contains("vao regulador"));
+}
+
+#[test]
 fn rural_e_carta_antiga_consulta() {
     let r = neogrid_calculo::rural::consultar("4 CAA Swan", "N3", 0.0, 100.0, true);
     assert!(r.ok);

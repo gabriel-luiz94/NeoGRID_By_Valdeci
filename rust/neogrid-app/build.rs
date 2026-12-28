@@ -52,8 +52,13 @@ fn main() {
             "eproject_save_text",
             "eproject_read_path",
             "eproject_convert_dwg",
+            "eproject_export_dwg",
+            "eproject_cad_probe",
             "eproject_http_post",
+            "eproject_mcp_stdio",
             "eproject_calcular",
+            "eproject_blocks_load",
+            "eproject_blocks_save",
         ])),
     )
     .expect("tauri build");

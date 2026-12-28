@@ -23,6 +23,15 @@ pub struct TramoAutomaticoInfo {
     pub tipo: String, pub postes: Vec<String>, pub vaos: Vec<f64>, pub vr: f64, pub vr5: f64,
 }
 
+/// Selecao manual do vao regulador por poste (mesma ideia do
+/// "Tramo por postes"/"Vao regulador por poste" do CadSuite):
+/// clique no poste alvo e depois nos postes que formam o vao regulador.
+#[derive(Clone, Debug, Default)]
+pub struct SelecaoPorPoste {
+    pub alvo: String,
+    pub postes: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct PosteCalculoAutomatico {
     pub id: String, pub papel: String, pub origem: String, pub familia: String,
@@ -51,6 +60,81 @@ pub struct ResultadoCalculoAutomatico {
     pub lista_postes: Vec<PosteCalculoAutomatico>,
     pub lista_tramos: Vec<TramoAutomaticoInfo>,
     pub avisos: Vec<String>,
+}
+
+fn ler_selecao_por_poste(payload: &Value) -> Option<SelecaoPorPoste> {
+    let pp = payload.get("porPoste")?;
+    if pp.is_null() { return None; }
+    if let Some(s) = pp.as_str() {
+        let alvo = s.trim().to_uppercase();
+        if alvo.is_empty() { return None; }
+        return Some(SelecaoPorPoste { alvo, postes: Vec::new() });
+    }
+    let obj = pp.as_object()?;
+    let alvo = obj.get("alvo").and_then(|v| v.as_str()).unwrap_or("").trim().to_uppercase();
+    if alvo.is_empty() { return None; }
+    let mut postes: Vec<String> = Vec::new();
+    if let Some(arr) = obj.get("postes").and_then(|v| v.as_array()) {
+        for x in arr {
+            let id = match x {
+                Value::String(s) => s.trim().to_uppercase(),
+                Value::Number(n) => format!("P{}", n.as_i64().unwrap_or(0)),
+                _ => String::new(),
+            };
+            if !id.is_empty() && !id.eq_ignore_ascii_case(&alvo) && !postes.iter().any(|p| p.eq_ignore_ascii_case(&id)) {
+                postes.push(id);
+            }
+        }
+    }
+    Some(SelecaoPorPoste { alvo, postes })
+}
+
+fn caminho_arestas_mt(adjacencia: &HashMap<String, Vec<usize>>, arestas: &[ArestaMt],
+                      inicio: &str, fim: &str) -> Option<Vec<usize>> {
+    let ini = inicio.to_lowercase();
+    let obj = fim.to_lowercase();
+    if ini == obj { return Some(Vec::new()); }
+    let mut dist: HashMap<String, f64> = HashMap::new();
+    let mut anterior: HashMap<String, (String, usize)> = HashMap::new();
+    let mut visitados: HashSet<String> = HashSet::new();
+    dist.insert(ini.clone(), 0.0);
+    loop {
+        let mut atual: Option<(String, f64)> = None;
+        for (k, d) in dist.iter() {
+            if visitados.contains(k) { continue; }
+            if atual.as_ref().map(|(_, md)| *d < *md).unwrap_or(true) {
+                atual = Some((k.clone(), *d));
+            }
+        }
+        let (no, dno) = match atual { Some(v) => v, None => break };
+        if no == obj { break; }
+        visitados.insert(no.clone());
+        if let Some(ligadas) = adjacencia.get(&no) {
+            for &ei in ligadas {
+                let a = &arestas[ei];
+                let prox = if a.a_nome.eq_ignore_ascii_case(&no) { a.b_nome.to_lowercase() } else { a.a_nome.to_lowercase() };
+                if visitados.contains(&prox) { continue; }
+                let peso = if a.vao > 0.0 { a.vao } else { 1.0 };
+                let nd = dno + peso;
+                if nd < *dist.get(&prox).unwrap_or(&f64::MAX) {
+                    dist.insert(prox.clone(), nd);
+                    anterior.insert(prox.clone(), (no.clone(), ei));
+                }
+            }
+        }
+    }
+    let mut rev: Vec<usize> = Vec::new();
+    let mut cur = obj;
+    let mut guard = 0;
+    while cur != ini && guard < 100000 {
+        let (prev, ei) = match anterior.get(&cur) { Some(v) => v.clone(), None => return None };
+        rev.push(ei);
+        cur = prev;
+        guard += 1;
+    }
+    if cur != ini { return None; }
+    rev.reverse();
+    Some(rev)
 }
 
 fn txt(v: &Value, k: &str) -> String { v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string() }
@@ -369,6 +453,21 @@ fn classificar_visual(projeto: &CalculoProjeto, pi: usize) -> (i32, String, Stri
 
 pub fn executar_de_importados(importados: Vec<PosteImportado>, mensagem: String, avisos: Vec<String>,
                              area: &str) -> ResultadoCalculoAutomatico {
+    match executar_de_importados_com_selecao(importados, mensagem.clone(), avisos.clone(), area, None) {
+        Ok(r) => r,
+        Err(e) => {
+            let mut r = ResultadoCalculoAutomatico::default();
+            r.mensagem = mensagem;
+            r.avisos = avisos;
+            r.avisos.push(e);
+            r
+        }
+    }
+}
+
+fn executar_de_importados_com_selecao(importados: Vec<PosteImportado>, mensagem: String, avisos: Vec<String>,
+                                      area: &str, selecao: Option<&SelecaoPorPoste>)
+    -> Result<ResultadoCalculoAutomatico, String> {
     let mut r = ResultadoCalculoAutomatico::default();
     r.mensagem = mensagem;
     r.avisos = avisos;
@@ -376,7 +475,7 @@ pub fn executar_de_importados(importados: Vec<PosteImportado>, mensagem: String,
         if r.avisos.is_empty() {
             r.avisos.push(if r.mensagem.is_empty() { "Nenhum poste encontrado no desenho.".to_string() } else { r.mensagem.clone() });
         }
-        return r;
+        return Ok(r);
     }
 
     let mut projeto = CalculoProjeto::novo();
@@ -487,23 +586,142 @@ pub fn executar_de_importados(importados: Vec<PosteImportado>, mensagem: String,
         classif.insert(p.nome.to_lowercase(), classificador::classificar(p, Some(&calc), &estruturas, g));
     }
 
-    let mut visitadas: HashSet<String> = HashSet::new();
-    let mut indice_tramo = 1i32;
-    for &pi in &ordenados {
-        let p_nome = projeto.posts[pi].nome.clone();
-        let g = *grau.get(&p_nome.to_lowercase()).unwrap_or(&0);
-        if g <= 0 { continue; }
-        let cl = classif.get(&p_nome.to_lowercase()).cloned().unwrap_or_default();
-        if !classificador::eh_limite_tramo(&cl.papel, g) { continue; }
-        let mut ligadas = adjacencia.get(&p_nome.to_lowercase()).cloned().unwrap_or_default();
-        ordenar_arestas(&mut ligadas, &arestas);
-        for &eidx in &ligadas {
-            let key0 = arestas[eidx].key.to_lowercase();
-            if visitadas.contains(&key0) { continue; }
+    let mut arestas_focadas: Option<usize> = None;
+    if let Some(sel) = selecao {
+        // Modo "vao regulador por poste": monta um tramo manual com o
+        // caminho de MT passando pelo poste alvo e pelos postes clicados.
+        if sel.postes.is_empty() {
+            return Err("Selecione ao menos um poste para o vao regulador.".to_string());
+        }
+        let alvo_l = sel.alvo.to_lowercase();
+        if !postes_idx.contains_key(&alvo_l) {
+            return Err(format!("Poste {} nao encontrado na rede de calculo.", sel.alvo));
+        }
+        let mut waypoints: Vec<String> = vec![sel.alvo.clone()];
+        for p in &sel.postes {
+            let pl = p.to_lowercase();
+            if !postes_idx.contains_key(&pl) { continue; }
+            if !waypoints.iter().any(|w| w.eq_ignore_ascii_case(p)) { waypoints.push(p.clone()); }
+        }
+        if waypoints.len() < 2 {
+            return Err("Clique em outro(s) poste(s) para formar o vao regulador.".to_string());
+        }
+        let mut caminho_edges: Vec<usize> = Vec::new();
+        let mut nos_caminho: Vec<String> = vec![waypoints[0].clone()];
+        let mut chaves: HashSet<String> = HashSet::new();
+        let mut atual_no = waypoints[0].clone();
+        for i in 0..waypoints.len() - 1 {
+            let ini = waypoints[i].clone();
+            let fim = waypoints[i + 1].clone();
+            let leg = match caminho_arestas_mt(&adjacencia, &arestas, &ini, &fim) {
+                Some(l) => l,
+                None => return Err(format!("Sem caminho de MT entre {} e {}.", ini, fim)),
+            };
+            for ei in leg {
+                let a = &arestas[ei];
+                let prox = if a.a_nome.eq_ignore_ascii_case(&atual_no) {
+                    a.b_nome.clone()
+                } else if a.b_nome.eq_ignore_ascii_case(&atual_no) {
+                    a.a_nome.clone()
+                } else {
+                    continue;
+                };
+                let key = a.key.to_lowercase();
+                if chaves.contains(&key) { continue; }
+                chaves.insert(key);
+                caminho_edges.push(ei);
+                nos_caminho.push(prox.clone());
+                atual_no = prox;
+            }
+        }
+        let vaos: Vec<f64> = caminho_edges.iter().map(|&ei| arestas[ei].vao).filter(|v| *v > 0.0).collect();
+        if vaos.is_empty() {
+            return Err("Nenhum vao MT valido no caminho selecionado.".to_string());
+        }
+        let nome = format!("Vao regulador {}", nos_caminho.join(" - "));
+        let mut tramo = TramoCalc {
+            id: "PV1".to_string(), nome: nome.clone(), rede: "MT".to_string(),
+            vaos: vaos.clone(), vr: 0.0, vr5: 0.0,
+        };
+        if let Some(reg) = motor::calcular_vao_regulador(&vaos) {
+            tramo.vr = reg.vr; tramo.vr5 = reg.vr5;
+        }
+        projeto.tramos.push(tramo.clone());
+        for &ei in &caminho_edges {
+            let a = &arestas[ei];
+            if let Some((pi, di)) = a.dir_a {
+                if let Some(d) = projeto.posts[pi].direcoes.get_mut(di) { d.tramo_id = tramo.id.clone(); }
+            }
+            if let Some((pi, di)) = a.dir_b {
+                if let Some(d) = projeto.posts[pi].direcoes.get_mut(di) { d.tramo_id = tramo.id.clone(); }
+            }
+        }
+        r.lista_tramos.push(TramoAutomaticoInfo {
+            id: tramo.id.clone(), nome: nome.clone(), rede: "MT".to_string(),
+            inicio: nos_caminho.first().cloned().unwrap_or_default(),
+            fim: nos_caminho.last().cloned().unwrap_or_default(),
+            tipo: "PorPoste".to_string(),
+            postes: nos_caminho.clone(), vaos: vaos.clone(), vr: tramo.vr, vr5: tramo.vr5,
+        });
+        r.mensagem = format!(
+            "Vao regulador {}: {} vao(s), VR5 {} m.",
+            nos_caminho.join(" - "), vaos.len(), fmt_0(tramo.vr5),
+        );
+        arestas_focadas = Some(vaos.len());
+    } else {
+        let mut visitadas: HashSet<String> = HashSet::new();
+        let mut indice_tramo = 1i32;
+        for &pi in &ordenados {
+            let p_nome = projeto.posts[pi].nome.clone();
+            let g = *grau.get(&p_nome.to_lowercase()).unwrap_or(&0);
+            if g <= 0 { continue; }
+            let cl = classif.get(&p_nome.to_lowercase()).cloned().unwrap_or_default();
+            if !classificador::eh_limite_tramo(&cl.papel, g) { continue; }
+            let mut ligadas = adjacencia.get(&p_nome.to_lowercase()).cloned().unwrap_or_default();
+            ordenar_arestas(&mut ligadas, &arestas);
+            for &eidx in &ligadas {
+                let key0 = arestas[eidx].key.to_lowercase();
+                if visitadas.contains(&key0) { continue; }
+                let mut caminho: Vec<usize> = Vec::new();
+                let mut nos: Vec<String> = vec![p_nome.clone()];
+                let mut atual = p_nome.clone();
+                let mut aresta_opt: Option<usize> = Some(eidx);
+                while let Some(ai) = aresta_opt {
+                    let key = arestas[ai].key.to_lowercase();
+                    if visitadas.contains(&key) { break; }
+                    visitadas.insert(key);
+                    caminho.push(ai);
+                    let proximo = arestas[ai].outro(&atual);
+                    nos.push(proximo.clone());
+                    let kp = proximo.to_lowercase();
+                    let grau_prox = *grau.get(&kp).unwrap_or(&0);
+                    let cl_prox = classif.get(&kp).cloned().unwrap_or_default();
+                    if classificador::eh_limite_tramo(&cl_prox.papel, grau_prox) { break; }
+                    let mut lig_prox = adjacencia.get(&kp).cloned().unwrap_or_default();
+                    ordenar_arestas(&mut lig_prox, &arestas);
+                    let mut seguinte: Option<usize> = None;
+                    for cand in lig_prox {
+                        if visitadas.contains(&arestas[cand].key.to_lowercase()) { continue; }
+                        if seguinte.is_none() { seguinte = Some(cand); }
+                        else { r.avisos.push(format!("Ramificacao no poste {} (nao e amarracao); tramo dividido.", proximo)); break; }
+                    }
+                    match seguinte {
+                        Some(next) => { atual = proximo; aresta_opt = Some(next); }
+                        None => break,
+                    }
+                }
+                let cl_fim = nos.last().and_then(|n| classif.get(&n.to_lowercase())).cloned().unwrap_or_default();
+                let tipo = format!("{}-{}", cl.papel, cl_fim.papel);
+                criar_tramo_automatico(&mut projeto, &mut r, &mut arestas, &caminho, &nos, &tipo, &mut indice_tramo);
+            }
+        }
+
+        for ei in 0..arestas.len() {
+            if visitadas.contains(&arestas[ei].key.to_lowercase()) { continue; }
             let mut caminho: Vec<usize> = Vec::new();
-            let mut nos: Vec<String> = vec![p_nome.clone()];
-            let mut atual = p_nome.clone();
-            let mut aresta_opt: Option<usize> = Some(eidx);
+            let mut atual = arestas[ei].a_nome.clone();
+            let mut nos: Vec<String> = vec![atual.clone()];
+            let mut aresta_opt: Option<usize> = Some(ei);
             while let Some(ai) = aresta_opt {
                 let key = arestas[ai].key.to_lowercase();
                 if visitadas.contains(&key) { break; }
@@ -511,65 +729,48 @@ pub fn executar_de_importados(importados: Vec<PosteImportado>, mensagem: String,
                 caminho.push(ai);
                 let proximo = arestas[ai].outro(&atual);
                 nos.push(proximo.clone());
-                let kp = proximo.to_lowercase();
-                let grau_prox = *grau.get(&kp).unwrap_or(&0);
-                let cl_prox = classif.get(&kp).cloned().unwrap_or_default();
-                if classificador::eh_limite_tramo(&cl_prox.papel, grau_prox) { break; }
-                let mut lig_prox = adjacencia.get(&kp).cloned().unwrap_or_default();
-                ordenar_arestas(&mut lig_prox, &arestas);
                 let mut seguinte: Option<usize> = None;
-                for cand in lig_prox {
-                    if visitadas.contains(&arestas[cand].key.to_lowercase()) { continue; }
-                    if seguinte.is_none() { seguinte = Some(cand); }
-                    else { r.avisos.push(format!("Ramificacao no poste {} (nao e amarracao); tramo dividido.", proximo)); break; }
+                if let Some(lista) = adjacencia.get(&proximo.to_lowercase()) {
+                    let mut l = lista.clone();
+                    ordenar_arestas(&mut l, &arestas);
+                    for cand in l {
+                        if !visitadas.contains(&arestas[cand].key.to_lowercase()) { seguinte = Some(cand); break; }
+                    }
                 }
                 match seguinte {
                     Some(next) => { atual = proximo; aresta_opt = Some(next); }
                     None => break,
                 }
             }
-            let cl_fim = nos.last().and_then(|n| classif.get(&n.to_lowercase())).cloned().unwrap_or_default();
-            let tipo = format!("{}-{}", cl.papel, cl_fim.papel);
-            criar_tramo_automatico(&mut projeto, &mut r, &mut arestas, &caminho, &nos, &tipo, &mut indice_tramo);
+            let inicio = nos.first().cloned().unwrap_or_default();
+            criar_tramo_automatico(&mut projeto, &mut r, &mut arestas, &caminho, &nos, "SemAmarracao", &mut indice_tramo);
+            r.avisos.push(format!("Tramo sem amarracao montado a partir de {}; ele nao entra no calculo de esforco.", inicio));
         }
-    }
-
-    for ei in 0..arestas.len() {
-        if visitadas.contains(&arestas[ei].key.to_lowercase()) { continue; }
-        let mut caminho: Vec<usize> = Vec::new();
-        let mut atual = arestas[ei].a_nome.clone();
-        let mut nos: Vec<String> = vec![atual.clone()];
-        let mut aresta_opt: Option<usize> = Some(ei);
-        while let Some(ai) = aresta_opt {
-            let key = arestas[ai].key.to_lowercase();
-            if visitadas.contains(&key) { break; }
-            visitadas.insert(key);
-            caminho.push(ai);
-            let proximo = arestas[ai].outro(&atual);
-            nos.push(proximo.clone());
-            let mut seguinte: Option<usize> = None;
-            if let Some(lista) = adjacencia.get(&proximo.to_lowercase()) {
-                let mut l = lista.clone();
-                ordenar_arestas(&mut l, &arestas);
-                for cand in l {
-                    if !visitadas.contains(&arestas[cand].key.to_lowercase()) { seguinte = Some(cand); break; }
-                }
-            }
-            match seguinte {
-                Some(next) => { atual = proximo; aresta_opt = Some(next); }
-                None => break,
-            }
-        }
-        let inicio = nos.first().cloned().unwrap_or_default();
-        criar_tramo_automatico(&mut projeto, &mut r, &mut arestas, &caminho, &nos, "SemAmarracao", &mut indice_tramo);
-        r.avisos.push(format!("Tramo sem amarracao montado a partir de {}; ele nao entra no calculo de esforco.", inicio));
     }
 
     crate::projeto::resolver_tramos(&mut projeto);
     executar_calculo_final(projeto, &mut r, &ordenados, &classif, &importados, &imp_por_id);
+    if let Some(sel) = selecao {
+        let alvo_l = sel.alvo.to_lowercase();
+        r.lista_postes.retain(|pc| pc.id.to_lowercase() == alvo_l);
+        if r.lista_postes.is_empty() {
+            return Err(format!("Poste {} nao entrou no calculo.", sel.alvo));
+        }
+        r.amaracoes = 0; r.fins = 0; r.derivacoes = 0; r.passagens = 0; r.calculados = 0; r.divergencias = 0;
+        for pc in &r.lista_postes {
+            let papel = pc.papel.to_lowercase();
+            if papel == classificador::PAPEL_AMARRACAO.to_lowercase() { r.amaracoes += 1; }
+            else if papel == classificador::PAPEL_FIM.to_lowercase() { r.fins += 1; }
+            else if papel == classificador::PAPEL_DERIVACAO.to_lowercase() { r.derivacoes += 1; }
+            else if papel == classificador::PAPEL_PASSAGEM.to_lowercase() { r.passagens += 1; }
+            if pc.calculado { r.calculados += 1; }
+            if !pc.divergencias.is_empty() { r.divergencias += 1; }
+        }
+        if let Some(n) = arestas_focadas { r.arestas_mt = n; }
+    }
     r.postes = r.lista_postes.len();
     r.tramos = r.lista_tramos.len();
-    r
+    Ok(r)
 }
 
 fn executar_calculo_final(mut projeto: CalculoProjeto, r: &mut ResultadoCalculoAutomatico,
@@ -701,7 +902,11 @@ pub fn calcular_rede_payload(payload: &Value) -> Result<Value, String> {
     let (importados, mensagem, avisos) = importar_rede_payload(payload);
     let a = texto_payload(payload, "area");
     let area = if a.is_empty() { "urbana".to_string() } else { a };
-    let r = executar_de_importados(importados, mensagem, avisos, &area);
+    let selecao = ler_selecao_por_poste(payload);
+    let r = match executar_de_importados_com_selecao(importados, mensagem, avisos, &area, selecao.as_ref()) {
+        Ok(r) => r,
+        Err(e) => return Ok(json!({ "ok": false, "error": e })),
+    };
     Ok(resultado_para_json(&r, &area))
 }
 

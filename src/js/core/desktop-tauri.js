@@ -143,16 +143,27 @@ import { listen } from '../../vendor/tauri/event.js';
       eprojectOpenFile: (kind) => invoke('eproject_open_file', { kind: kind || null }),
       eprojectReadPath: (path) => invoke('eproject_read_path', { path: path || '' }),
       eprojectConvertDwg: (path) => invoke('eproject_convert_dwg', { path: path || '' }),
+      eprojectExportDwg: (dxf) => invoke('eproject_export_dwg', { dxf: dxf == null ? '' : String(dxf) }),
+      eprojectCadProbe: (path) => invoke('eproject_cad_probe', { path: path || '' }),
       eprojectSaveText: (path, content) => invoke('eproject_save_text', {
         path: path || '',
         content: content == null ? '' : String(content),
       }),
       eprojectCalcular: (payload) => invoke('eproject_calcular', { payload: payload || '' }),
+      eprojectBlocksLoad: () => invoke('eproject_blocks_load'),
+      eprojectBlocksSave: (json) => invoke('eproject_blocks_save', { json: json == null ? '' : String(json) }),
       
       eprojectHttpPost: (url, headers, body, timeoutMs) => invoke('eproject_http_post', {
         url: url || '',
         headers: headers || null,
         body: body == null ? '' : String(body),
+        timeoutMs: timeoutMs || null,
+      }),
+      eprojectMcpStdio: (command, args, env, messages, timeoutMs) => invoke('eproject_mcp_stdio', {
+        command: command || '',
+        args: Array.isArray(args) ? args.map((a) => String(a)) : null,
+        env: env && typeof env === 'object' ? env : null,
+        messages: messages == null ? '' : String(messages),
         timeoutMs: timeoutMs || null,
       }),
       getPathForFile: () => '',

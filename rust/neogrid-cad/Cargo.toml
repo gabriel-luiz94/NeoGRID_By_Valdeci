@@ -1,0 +1,10 @@
+[package]
+name = "neogrid-cad"
+version = "0.1.0"
+edition = "2021"
+description = "Spike CAD do NeoGrid: leitura estruturada DXF/DWG, display list e indice espacial sem egui"
+
+[dependencies]
+acadrust = { version = "0.6.9", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

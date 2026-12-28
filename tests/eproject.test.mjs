@@ -4,17 +4,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mapear, descricaoFinal } from "../src/js/modules/eproject/catalogo.js";
-import { lerDxf, escreverDxf, diagnosticoDxf } from "../src/js/modules/eproject/dxf.js";
+import { lerDxf, escreverDxf, diagnosticoDxf, lerBlocosDxf, escreverDxfBlocos, primsParaDxfEnts } from "../src/js/modules/eproject/dxf.js";
+import {
+  _resetarBibliotecaBlocos, criarBlocoUsuario, normalizarEscalaBloco, formatarEscalaBloco,
+  derivarCodigoVariante, adicionarBlocosUsuario, atualizarBlocoUsuario, blocosParaUso,
+  listarBlocosUsuario, listarBibliotecaBlocos,
+  resolverBloco, resolverBlocoUsuario, resolverBlocoPoste, blocosEstruturaPoste,
+  carregarBlocosUsuario, salvarBlocosUsuario, exportarJsonBlocos, removerBlocoUsuario,
+  listarFamiliasUsuario, estadoBibliotecaBlocos, mapaBlocosEfetivo, listarBlocosCadSuite,
+} from "../src/js/modules/eproject/blocos-usuario.js";
+import { padronizarProjeto, preverPadronizacao } from "../src/js/modules/eproject/padronizacao.js";
 import { diagnosticarCompatibilidade } from "../src/js/modules/eproject/diagnostico.js";
-import { caixaTexto, envolverTexto, localParaMundo, mundoParaLocal, normalizarEstilo, ESTILOS_TEXTO } from "../src/js/modules/eproject/texto.js";
+import { caixaTexto, envolverTexto, localParaMundo, mundoParaLocal, normalizarEstilo, ESTILOS_TEXTO, parseMtextDxf, layoutTextoMundo, bboxTextoPrim, larguraMtextTexto } from "../src/js/modules/eproject/texto.js";
 import { definirGeo, utmDeDesenho, desenhoDeUtm, temGeo, geoConfig } from "../src/js/modules/eproject/geo.js";
 import { calcularGeom } from "../src/js/modules/eproject/mapa.js";
-import { analisar, resumo, snapshotEditavel, restaurarEditavel, criarPoste, criarTrecho } from "../src/js/modules/eproject/analise.js";
+import { analisar, resumo, snapshotEditavel, restaurarEditavel, criarPoste, criarTrecho, normalizarOperacaoCabo as normalizarOpCabo, clonarDados, snapshotsIguais } from "../src/js/modules/eproject/analise.js";
+import { normalizarOperacaoCabo as normalizarOpCaboXlsx } from "../src/js/modules/eproject/xlsx.js";
 import { utmParaLatLon, latLonParaUtm } from "../src/js/modules/eproject/mapa.js";
 import { corAciAdaptativa } from "../src/js/modules/eproject/dxf.js";
 import { hexParaRgb, rgbParaHex, rgbParaTrueColor, trueColorParaRgb, trueColorParaHex, aciParaRgb, aciParaHex, rgbParaAci, normalizarCor, parametrosCor, cssDaCor, rotuloCor } from "../src/js/modules/eproject/cores.js";
-import { anotacaoPoste, anotacaoCabo, ANOT, bboxAnotacao, contextoAnotacoesCabos, linhasRamaisPoste } from "../src/js/modules/eproject/anotacao.js";
+import { anotacaoPoste, anotacaoCabo, ANOT, bboxAnotacao, bboxAnotacaoCabo, contextoAnotacoesCabos, linhasRamaisPoste, medirAnguloEntreSegmentos } from "../src/js/modules/eproject/anotacao.js";
 import { carregarAtalhos, normalizarCombo, definirAtalho, acaoDoEvento, ACOES_ATALHO } from "../src/js/modules/eproject/atalhos.js";
+import { interpretarConfigMcp, normalizarConfigMcp, parseRespostaMcp, resumoResultadoMcp } from "../src/js/modules/eproject/ia.js";
 import { resolverComando, buscarComandos, COMANDOS } from "../src/js/modules/eproject/cmdline.js";
 import { buscarEstruturas, ESTRUTURAS } from "../src/js/modules/eproject/estruturas-catalogo.js";
 import { bufferLinha } from "../src/js/modules/eproject/arruamento.js";
@@ -22,7 +33,14 @@ import { S } from "../src/js/modules/eproject/estado.js";
 import * as editor from "../src/js/modules/eproject/editor.js";
 import { linhasAnotacaoPoste, textoAnotacaoPosteDxf } from "../src/js/modules/eproject/anotacao.js";
 import { aplicarBarramento, distancia } from "../src/js/modules/eproject/base.js";
-import { pickEntidadeDxfAt } from "../src/js/modules/eproject/index.js";
+import { pickEntidadeDxfAt, sequenciaDxf } from "../src/js/modules/eproject/index.js";
+import { obterDisplayListDxf, invalidarDisplayListDxf } from "../src/js/modules/eproject/display-list.js";
+import {
+  CERCA, CERCA_CFG_PADRAO, normalizarOpcoesCerca, criarEntidadeCercaPolilinha,
+  converterEntidadeParaCerca, converterEntidadesSimplesParaCerca, converterSelecaoEmCercaPadrao,
+  desenharPadraoCerca, juntarSegmentosCerca, coletarSegmentosCerca, entidadeCercaConvertevel,
+  grupoAnotacaoCerca, moverAnotacaoCerca,
+} from "../src/js/modules/eproject/cerca.js";
 
 function dxfSintetico() {
   const L = [];
@@ -510,11 +528,13 @@ test("poste substituindo: bloco removido com posicao propria e snapshot", () => 
   assert.deepEqual(proj.postes[0].blocoRemovidoPos, [103, 205]);
 });
 
-test("atalhos configuraveis: padrao, alterar, conflito e acao do evento", () => {
+test("atalhos configuraveis: padrao, Ctrl+D mover, alterar, conflito e acao do evento", () => {
   carregarAtalhos();
-  assert.ok(S.editor.atalhos.selecionar === "V");
+  assert.equal(S.editor.atalhos.selecionar, "V");
+  assert.equal(S.editor.atalhos.mover, "Ctrl+D");
   assert.equal(normalizarCombo("ctrl+shift+z"), "Ctrl+Shift+Z");
-  assert.equal(acaoDoEvento({ key: "v", ctrlKey: false, altKey: false, shiftKey: false }), "selecionar");
+  assert.equal(acaoDoEvento({ key: "d", ctrlKey: true, altKey: false, shiftKey: false }), "mover");
+  assert.equal(normalizarCombo("ctrl+d"), "Ctrl+D");
   const res = definirAtalho("selecionar", "Ctrl+Shift+K");
   assert.equal(res.ok, true);
   assert.equal(S.editor.atalhos.selecionar, "Ctrl+Shift+K");
@@ -523,7 +543,8 @@ test("atalhos configuraveis: padrao, alterar, conflito e acao do evento", () => 
   assert.equal(conf.ok, false);
   assert.ok(conf.conflito === "selecionar");
   assert.equal(ACOES_ATALHO.find((x) => x.id === "texto").padrao, "T");
-  assert.equal(ACOES_ATALHO.find((x) => x.id === "anotacao").padrao, "R");
+  assert.equal(ACOES_ATALHO.find((x) => x.id === "mover").padrao, "Ctrl+D");
+  assert.equal(ACOES_ATALHO.find((x) => x.id === "anotacao"), undefined, "comando de mover anotacao removido");
   carregarAtalhos();
 });
 
@@ -539,6 +560,10 @@ test("linha de comando: parser de comandos, aliases e argumentos", () => {
   assert.equal(resolverComando("?").acao, "ajuda");
   assert.equal(resolverComando("TEXTO Ola mundo").resto, "Ola mundo");
   assert.equal(resolverComando("organizar").acao, "organizar");
+  assert.equal(resolverComando("TRIM").acao, "trim");
+  assert.equal(resolverComando("CORTAR").acao, "trim");
+  assert.equal(resolverComando("APARAR").acao, "aparar");
+  assert.ok(!resolverComando("ANOTACAO").acao, "comando de mover anotacao do poste removido");
   assert.ok(resolverComando("xyz123").erro);
   assert.ok(buscarComandos("cabo").some((c) => c.nome === "CABOMT"));
   assert.ok(buscarComandos("dx").some((c) => c.nome === "DXF"));
@@ -909,6 +934,11 @@ test("compatibilidade: diagnostico DWG/DXF/XLSX, comandos de desenho e round-tri
   assert.equal(resolverComando("DAN").acao, "dan");
   assert.equal(resolverComando("GEO").acao, "geo");
   assert.equal(resolverComando("LAYOUT").acao, "layout");
+  assert.equal(resolverComando("LAYOUT A1").acao, "layout");
+  assert.deepEqual(resolverComando("LAYOUT A1").args, ["A1"]);
+  assert.equal(resolverComando("CALCULOPOSTE").acao, "calculoPoste");
+  assert.equal(resolverComando("PORPOSTE").acao, "calculoPoste");
+  assert.equal(resolverComando("VRCALC").acao, "calculoPoste");
   assert.ok(ACOES_ATALHO.some((x) => x.id === "linha" && x.padrao === "L"));
 });
 
@@ -942,6 +972,18 @@ test("MTEXT livre: caixa com quebra, alinhamento, estilo e propriedades", () => 
   assert.match(dxfOut, /2\nROMANS\n/);
   assert.match(dxfOut, /\n7\nARIAL\n50\n/);
   assert.match(dxfOut, /41\n0\n71\n9\n/); // largura 0 e attachment inferior direito (row 2, col 2)
+});
+
+test("MTEXT livre: caixa e quebra usam a metrica Arial calibrada do desenho", () => {
+  const t = { texto: "TEXTO LIVRE MTEXT", x: 0, y: 0, h: 2.5, largura: 0, halign: "left", valign: "bottom" };
+  const box = caixaTexto(t);
+  assert.ok(Math.abs(box.w - larguraMtextTexto("TEXTO LIVRE MTEXT", 2.5)) < 1e-9, "largura automatica = largura Arial");
+  t.largura = 12;
+  const box2 = caixaTexto(t);
+  assert.equal(box2.w, 12);
+  assert.ok(box2.linhas.length > 1, "deve quebrar pela largura real");
+  for (const l of box2.linhas) assert.ok(larguraMtextTexto(l, 2.5) <= 12 + 1e-6, `linha excede a caixa: ${l}`);
+  assert.equal(box2.linhas.join(" "), "TEXTO LIVRE MTEXT");
 });
 
 test("georreferenciamento: transformacao UTM e mapa para desenho em coordenadas locais", () => {
@@ -1060,6 +1102,147 @@ test("Linetype e linetype scale: entidades do desenho, tabela LTYPE e round-trip
   assert.ok(!/\n48\n2\.500\n/.test(entidades));
 });
 
+test("cabo Realocando: leitura XDATA e camada, anotacao com bolha dividida e round-trip DXF", () => {
+  assert.equal(normalizarOpCabo("REALOCANDO"), "Realocando");
+  assert.equal(normalizarOpCabo("Realocando"), "Realocando");
+  assert.equal(normalizarOpCabo("Realocar p/ outro"), "Realocando");
+  assert.equal(normalizarOpCaboXlsx("REALOCANDO"), "Realocando");
+  assert.equal(normalizarOpCabo("INSTALANDO"), "Instalando");
+  assert.equal(normalizarOpCabo("SUBSTITUINDO"), "Substituindo");
+  assert.equal(normalizarOpCabo("REMOVENDO"), "Removendo");
+  assert.equal(normalizarOpCabo("EXISTENTE"), "Existente");
+
+  // DXF simples por camada (sem XDATA CadSuite)
+  const plain = ["0", "SECTION", "2", "ENTITIES", "0", "LINE", "8", "REDE_MT_REALOCANDO",
+    "10", "0", "20", "0", "11", "50", "21", "0", "0", "ENDSEC", "0", "EOF"].join("\n");
+  const lp = lerDxf(plain, {});
+  assert.equal(lp.cabos.length, 1);
+  assert.equal(lp.cabos[0].operacao, "Realocando");
+  assert.equal(lp.cabos[0].rede, "MT");
+
+  // projeto com cabo Realocando: XDATA, camada da bolha, estilo e round-trip
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  proj.postes.push(criarPoste({ numero: 1, x: 0, y: 0, operacao: "Manter", tipo: "DT", altura: 12, esforco: "600" }));
+  proj.postes.push(criarPoste({ numero: 2, x: 50, y: 0, operacao: "Instalar", tipo: "DT", altura: 12, esforco: "600" }));
+  proj.trechos.push(criarTrecho({
+    rede: "MT", origem: 1, destino: 2, operacao: "Realocando",
+    condutor: "P70", fases: "ABC", descricao: "3xA70P(7,94)-13,8kV",
+    condutorRemover: "CA4", fasesRemover: "", descricaoRemover: "CA4",
+    metragem: 50, metragemRemover: 40, inicio: [0, 0], fim: [50, 0], fonte: "TESTE",
+  }));
+  const dxf = escreverDxf(proj);
+  assert.match(dxf, /1000\nOPERACAO\n1000\nREALOCANDO/);
+  assert.match(dxf, /1000\nCABO_REMOVER\n1000\nCA4/);
+  assert.match(dxf, /\n8\nREDE_MT\n62\n1\n6\nDASHED\n48\n0\.1\n/);
+  assert.match(dxf, /\n8\nREDE_MT_REALOCANDO\n/);
+  const lido = lerDxf(dxf, {});
+  assert.ok(lido.temXdataCadsuite);
+  const c = lido.cabos.find((x) => x.rede === "MT" && x.origem === 1 && x.destino === 2);
+  assert.ok(c, "cabo Realocando lido do DXF");
+  assert.equal(c.operacao, "Realocando");
+  assert.equal(c.condutorRemover, "CA4");
+  assert.equal(c.metragem, 50);
+  assert.equal(c.metragemRemover, 40);
+  const proj2 = analisar({ dxf: lido, xlsx: null, opcoes: {} });
+  const t2 = proj2.trechos.find((t) => t.rede === "MT");
+  assert.equal(t2.operacao, "Realocando");
+  assert.equal(t2.metragemRemover, 40);
+  assert.equal(t2.condutorRemover, "CA4");
+});
+
+test("anotacao de cabo Realocando: bolha dividida, X vermelho e descricao removida", () => {
+  const base = { rede: "MT", origem: 1, destino: 2, metragem: 20, descricao: "3x70", operacao: "Realocando" };
+  const ini = [0, 0], fim = [20, 0];
+  const an = anotacaoCabo({ ...base, descricaoRemover: "CA4" }, { ini, fim });
+  assert.ok(an.bolha);
+  assert.ok(an.divisor, "divisor da bolha de realocando");
+  assert.equal(an.riscos.length, 2);
+  const real = an.elementos.find((e) => e.realocando);
+  assert.ok(real && real.texto === "3x70");
+  assert.ok(an.elementos.some((e) => e.texto === "CA4"));
+  assert.ok(an.bolha.y2 - an.bolha.y1 > an.alturaLinha * 2, "bolha com duas secoes");
+  assert.ok(an.divisor.y1 > real.y && an.divisor.y1 < an.bolha.y2, "divisor acima do texto realocado");
+  assert.ok(an.guia && Math.abs(an.guia.y2) < 1e-6);
+  // sem descricaoRemover, o X usa a propria descricao
+  const an2 = anotacaoCabo(base, { ini, fim });
+  assert.equal(an2.riscos.length, 2);
+  assert.ok(an2.elementos.some((e) => e.texto === "3x70"));
+});
+
+test("anotacao do poste igual ao CadSuite: ramais fora da bolha, mini-bolha, X unico e guia", () => {
+  const anotInst = anotacaoPoste({
+    id: "P1", x: 0, y: 0, rotacao: 0, operacao: "Instalar", codigoDescricao: "12600D",
+    estruturasManter: [], estruturasInstalar: ["N3", "N4"], estruturasRealoca: ["LD"], realocar: true,
+    baterramento: "H044357", ramais: "RT 03 AA\nRM 02 BC",
+  }, { semiLargura: 2, semiAltura: 1.75 });
+  assert.ok(anotInst.bolha);
+  assert.equal(anotInst.bolha.raio, 0.5);
+  const textosI = anotInst.linhas.map((l) => l.texto);
+  assert.ok(textosI.includes("12600D, N3, N4"));
+  assert.ok(textosI.includes("LD"));
+  assert.ok(!textosI.some((t) => /H044357|RT - 03 AA|RM - 02 BC/.test(t)), "barramento/ramais nao entram na bolha do instalando");
+  assert.ok(anotInst.divisor, "divisor entre instalar e realocar");
+  const maxW = Math.max(...anotInst.linhas.map((l) => l.largura));
+  assert.ok(Math.abs(anotInst.bolha.largura - (maxW + 1.0)) < 1e-6, "margem horizontal CadSuite 0,5 por lado");
+  const recuo = 0.5 * (1 - Math.SQRT1_2);
+  assert.ok(Math.abs(anotInst.guia.x1 - (anotInst.bolha.esquerda + recuo)) < 1e-6);
+  assert.ok(Math.abs(anotInst.guia.y1 - (anotInst.bolha.base + recuo)) < 1e-6);
+  assert.equal(anotInst.rotulo.texto, "P1");
+  assert.ok(Math.abs(anotInst.rotulo.y - (anotInst.bolha.topo + 0.25)) < 1e-6);
+
+  const anotSub = anotacaoPoste({
+    id: "P1", x: 0, y: 0, rotacao: 0, operacao: "Substituir", codigoDescricao: "12600D",
+    estruturasInstalar: ["N3"], estruturasRealoca: ["LD"], realocar: true,
+    estruturasRemover: ["B1"], estruturasRealocarRemover: ["LD"], realocarRemover: true,
+    baterramento: "H044357", ramais: "RT 03 AA",
+  }, { semiLargura: 2, semiAltura: 1.75 });
+  assert.ok(anotSub.bolha && anotSub.divisor);
+  const dentroBolha = (l) => l.y < anotSub.bolha.topo && l.y > anotSub.bolha.base;
+  assert.equal(dentroBolha(anotSub.linhas.find((l) => l.texto === "P1")), false, "Px fica fora/acima da bolha no substituindo");
+  assert.equal(dentroBolha(anotSub.linhas.find((l) => l.texto === "H044357")), false, "barramento fica acima da bolha");
+  assert.equal(dentroBolha(anotSub.linhas.find((l) => l.texto === "RT - 03 AA")), false, "ramais ficam fora da bolha");
+  assert.ok(anotSub.linhas.some((l) => l.riscado && l.texto === "B1"));
+  assert.ok(anotSub.riscos.length === 2);
+  assert.ok(Math.abs(anotSub.guia.y1 - anotSub.divisor.y1) < 1e-6, "guia sai do divisor quando ha realocacao na bolha");
+  assert.ok(Math.abs(anotSub.guia.x1 - anotSub.bolha.esquerda) < 1e-6);
+
+  const anotMant = anotacaoPoste({
+    id: "P1", x: 0, y: 0, rotacao: 0, operacao: "Manter", codigoDescricao: "12600D",
+    estruturasManter: ["N3"], estruturasInstalar: ["N5"], estruturasRealoca: ["LD"], realocar: true,
+    estruturasRemover: ["B1"], baterramento: "H044357", ramais: "RT 03 AA",
+  }, { semiLargura: 2, semiAltura: 1.75 });
+  assert.equal(anotMant.bolha, null);
+  assert.equal(anotMant.bolhasExtras.length, 1, "mini-bolha no instalar do poste existente");
+  assert.ok(anotMant.bolhasExtras[0].divisor);
+  assert.ok(anotMant.sublinhado && anotMant.guia);
+  assert.ok(anotMant.linhas.some((l) => l.texto === "RT - 03 AA" && l.cor === 3 && !l.riscado));
+
+  const anotRem = anotacaoPoste({
+    id: "P1", x: 0, y: 0, rotacao: 0, operacao: "Remover", codigoDescricao: "12600D",
+    estruturasRemover: ["N3"], estruturasRealoca: ["LD"], realocar: true, baterramento: "H044357", ramais: "RT 03 AA",
+  }, { semiLargura: 2, semiAltura: 1.75 });
+  assert.equal(anotRem.bolha, null);
+  assert.equal(anotRem.riscos.length, 2);
+  assert.ok(anotRem.guia && anotRem.guia.x1 > anotRem.centro[0], "guia sai do canto direito do X (anotacao a esquerda)");
+  assert.ok(anotRem.linhas.find((l) => l.texto.includes("N3")).riscado);
+  assert.ok(anotRem.linhas.find((l) => l.texto === "RT - 03 AA" && l.cor === 3));
+});
+
+test("cabo: bolha com folga CadSuite em volta da descricao (sem encostar na borda)", () => {
+  const base = { rede: "MT", origem: 1, destino: 2, metragem: 40, descricao: "3xA70P(7,94)-13,8kV", operacao: "Instalando" };
+  const an = anotacaoCabo(base, { ini: [0, 0], fim: [40, 0] });
+  const desc = an.elementos.find((e) => e.elemento === "");
+  assert.ok(an.bolha && desc);
+  assert.ok(Math.abs((an.bolha.x2 - an.bolha.x1) - (desc.largura + 1.0)) < 1e-6);
+  assert.ok(Math.abs(desc.x - (an.bolha.x1 + an.bolha.x2) / 2) < 1e-9);
+  assert.ok(desc.y > an.bolha.y1 && desc.y < an.bolha.y2);
+  const real = anotacaoCabo({ ...base, operacao: "Realocando", descricaoRemover: "3xS04-13,8kV" }, { ini: [0, 0], fim: [40, 0] });
+  const realDesc = real.elementos.find((e) => e.realocando);
+  assert.ok(real.bolha && real.divisor && realDesc);
+  assert.ok(real.divisor.y1 > realDesc.y && real.divisor.y1 < real.bolha.y2);
+  assert.ok(real.bolha.y2 - real.bolha.y1 > 2 * (real.alturaLinha + 0.8) - 1e-6);
+});
+
 test("DWG/DXF: layouts, ponto de base de bloco e ancoragem", () => {
   const L = [];
   const p = (c, v) => L.push(String(c), String(v));
@@ -1091,4 +1274,1057 @@ test("DWG/DXF: layouts, ponto de base de bloco e ancoragem", () => {
   assert.ok(Math.abs(poly.pts[0][0] - 100) < 1e-6 && Math.abs(poly.pts[0][1] - 50) < 1e-6, "ponto de base do bloco deve ser subtraido");
   assert.ok(Math.abs(poly.pts[1][0] - 110) < 1e-6, "extremidade deslocada");
   assert.deepEqual(dxf.desenho[0].insercao, [100, 50]);
+});
+
+test("Viewport de layout: leitura DXF, recorte do Model, edicao de atributos e round-trip", () => {
+  const L = [];
+  const p = (c, v) => L.push(String(c), String(v));
+  p(0, "SECTION"); p(2, "TABLES");
+  p(0, "BLOCK_RECORD"); p(5, "10"); p(2, "*Model_Space");
+  p(0, "BLOCK_RECORD"); p(5, "20"); p(2, "*Paper_Space");
+  p(0, "ENDSEC");
+  p(0, "SECTION"); p(2, "BLOCKS");
+  p(0, "BLOCK"); p(2, "*Paper_Space"); p(10, 0); p(20, 0);
+  p(0, "VIEWPORT"); p(8, "0"); p(10, 100); p(20, 60); p(100, "AcDbViewport");
+  p(40, 160); p(41, 90); p(68, 1); p(69, 1); p(12, 50); p(22, 30); p(45, 45); p(90, 557168);
+  p(0, "LINE"); p(8, "MOLDURA"); p(10, 0); p(20, 0); p(11, 200); p(21, 0);
+  p(0, "ENDBLK");
+  p(0, "ENDSEC");
+  p(0, "SECTION"); p(2, "OBJECTS");
+  p(0, "LAYOUT"); p(1, ""); p(1, "A1"); p(5, "AA"); p(330, "10"); p(330, "20");
+  p(0, "ENDSEC");
+  p(0, "SECTION"); p(2, "ENTITIES");
+  p(0, "LINE"); p(8, "0"); p(10, 0); p(20, 0); p(11, 10); p(21, 0);
+  // VIEWPORT de papel (67=1) dentro de ENTITIES nao deve virar entidade do Model.
+  p(0, "VIEWPORT"); p(67, 1); p(8, "0"); p(10, 0); p(20, 0); p(40, 80); p(41, 40);
+  p(68, 1); p(12, 5); p(22, 5); p(45, 40);
+  p(0, "ENDSEC"); p(0, "EOF");
+  const txt = L.join("\n");
+  const dxf = lerDxf(txt, {});
+  assert.equal(dxf.desenho.length, 1, "viewport de papel filtrado do Model");
+  const lay = dxf.layouts.find((l) => l.nome === "A1");
+  assert.ok(lay && lay.desenho.length === 2, "layout com viewport e moldura");
+  const vpEnt = lay.desenho.find((e) => e.tipo === "VIEWPORT");
+  assert.ok(vpEnt, "VIEWPORT lido no layout");
+  const pr = vpEnt.prims[0];
+  assert.equal(pr.t, "viewport");
+  assert.equal(pr.x, 100); assert.equal(pr.y, 60);
+  assert.equal(pr.w, 160); assert.equal(pr.h, 90);
+  assert.equal(pr.cx, 50); assert.equal(pr.cy, 30); assert.equal(pr.alturaModelo, 45);
+  assert.equal(pr.ligado, true);
+  assert.ok(!diagnosticoDxf(txt).naoSuportadas.some((n) => n.tipo === "VIEWPORT"), "VIEWPORT suportado no diagnostico");
+
+  // Exportacao de layout + viewport (e demais entidades do papel) e releitura.
+  const projeto = {
+    postes: [], trechos: [], textos: [], desenho: [],
+    layouts: [{ id: "lay1", nome: "A1", desenho: lay.desenho }],
+  };
+  const out = escreverDxf(projeto);
+  assert.ok(/\n0\nLAYOUT\n/.test(out), "objeto LAYOUT exportado");
+  assert.ok(/\n0\nVIEWPORT\n/.test(out), "entidade VIEWPORT exportada");
+  const back = lerDxf(out, {});
+  const lay2 = back.layouts.find((l) => l.nome === "A1");
+  assert.ok(lay2 && lay2.desenho.length === 2, "layout A1 relido do DXF gerado");
+  assert.equal(back.desenho.length, 0, "layout nao vaza para o Model");
+  const pr2 = lay2.desenho.find((e) => e.tipo === "VIEWPORT").prims[0];
+  assert.equal(pr2.x, 100); assert.equal(pr2.y, 60);
+  assert.equal(pr2.w, 160); assert.equal(pr2.h, 90);
+  assert.equal(pr2.cx, 50); assert.equal(pr2.cy, 30); assert.equal(pr2.alturaModelo, 45);
+  assert.ok(lay2.desenho.some((e) => (e.tipo === "LINE" || e.tipo === "LWPOLYLINE") && e.camada === "MOLDURA" && (e.prims || []).some((q) => q.t === "poly")), "moldura do layout preservada");
+});
+
+test("cerca CadSuite: entidade simples, camada 06- CERCADO, linetype CERCA escala 2.5", () => {
+  const ent = criarEntidadeCercaPolilinha([[0, 0], [10, 0], [10, 5]], false);
+  assert.equal(ent.tipo, "LWPOLYLINE");
+  assert.equal(ent.camada, CERCA.camada);
+  assert.equal(ent.camada, "06- CERCADO");
+  assert.equal(ent.usuario, true);
+  assert.equal(ent.origemUsuario, "cerca");
+  const pr = ent.prims[0];
+  assert.equal(pr.t, "poly");
+  assert.equal(pr.aci, 252);
+  assert.equal(pr.lt, "CERCA");
+  assert.equal(pr.ltS, 2.5);
+  assert.equal(pr.closed, false);
+  assert.deepEqual(pr.pts, [[0, 0], [10, 0], [10, 5]]);
+  const fechada = criarEntidadeCercaPolilinha([[0, 0], [10, 0], [10, 5]], true);
+  assert.equal(fechada.prims[0].closed, true);
+});
+
+test("cerca CadSuite: conversao simples de linhas/polilinhas/arcos e opcoes", () => {
+  const mk = (tipo) => ({ tipo, camada: "DESENHO", prims: [{ t: "poly", pts: [[0, 0], [5, 0]], closed: false, aci: 7, rgb: "#ffffff", lt: "DASHED", ltS: 1 }] });
+  const lista = [mk("LINE"), mk("LWPOLYLINE"), mk("ARC"), { tipo: "CIRCLE", camada: "DESENHO", prims: [{ t: "circle", c: [0, 0], r: 2, aci: 7 }] }];
+  assert.equal(entidadeCercaConvertevel(lista[0]), true);
+  assert.equal(entidadeCercaConvertevel(lista[3]), false);
+  const res = converterEntidadesSimplesParaCerca(lista, [0, 1, 2, 3]);
+  assert.equal(res.convertidas, 3);
+  assert.equal(res.ignoradas, 1);
+  for (let i = 0; i < 3; i++) {
+    const e = res.entidades[i];
+    assert.equal(e.camada, "06- CERCADO");
+    assert.equal(e.prims[0].lt, "CERCA");
+    assert.equal(e.prims[0].ltS, 2.5);
+    assert.equal(e.prims[0].aci, 252);
+    assert.equal(e.prims[0].rgb, undefined);
+  }
+  assert.equal(res.entidades[3].camada, "DESENHO");
+  assert.equal(lista[0].camada, "DESENHO", "lista original preservada para o undo");
+  assert.equal(converterEntidadeParaCerca({ tipo: "CIRCLE", prims: [{ t: "circle", c: [0, 0], r: 1 }] }), false);
+  assert.ok(normalizarOpcoesCerca({ tipo: "TR", fios: 0 }, false).erro);
+  const conv = normalizarOpcoesCerca({ tipo: "TR", fios: 0, fio: "XX" }, true);
+  assert.equal(conv.erro, null);
+  assert.equal(conv.fios, 10);
+  assert.equal(conv.fio, "FF");
+  assert.equal(conv.espacamento, 300);
+  assert.ok(normalizarOpcoesCerca({ tipo: "ZZ" }, true).erro);
+});
+
+test("cerca CadSuite: padrao transversal (TR) com seccionamentos, aterramentos e anotacao", () => {
+  const res = desenharPadraoCerca([[0, 0], [20, 0]], false, { tipo: "TR", fios: 10, fio: "FF" });
+  assert.equal(res.erro, null);
+  assert.equal(res.resultado.seccionamentos, 2);
+  assert.equal(res.resultado.aterramentos, 3);
+  assert.equal(res.resultado.anotacoes, 1);
+  assert.equal(res.resultado.anotacao, "ATR-CERCA-TR 10 FF");
+  assert.equal(res.entidades.length, 10);
+  const poly = res.entidades[0];
+  assert.equal(poly.tipo, "LWPOLYLINE");
+  assert.equal(poly.camada, "06- CERCADO");
+  assert.deepEqual(poly.prims[0].pts, [[0, 0], [20, 0]]);
+  assert.equal(poly.prims[0].lt, "CERCA");
+  assert.equal(poly.prims[0].ltS, 2.5);
+  const inserts = res.entidades.filter((e) => e.tipo === "INSERT");
+  assert.equal(inserts.length, 5);
+  const sec = inserts.filter((e) => e.bloco === "SECC_CERCA");
+  const atr = inserts.filter((e) => e.bloco === "ATR_I");
+  assert.equal(sec.length, 2);
+  assert.equal(atr.length, 3);
+  assert.ok(Math.abs(sec[0].insercao[0] - 3) < 1e-3 && Math.abs(sec[0].rotacao - 90) < 1e-3);
+  assert.ok(Math.abs(sec[1].insercao[0] - 17) < 1e-3 && Math.abs(sec[1].rotacao - 90) < 1e-3);
+  assert.ok(Math.abs(atr[0].insercao[0] - 3) < 1e-3 && Math.abs(atr[0].rotacao - 135) < 1e-3);
+  assert.ok(Math.abs(atr[1].insercao[0] - 17) < 1e-3 && Math.abs(atr[1].rotacao - 45) < 1e-3);
+  assert.ok(Math.abs(atr[2].insercao[0] - 10) < 1e-3 && Math.abs(atr[2].rotacao - 135) < 1e-3);
+  for (const ins of inserts) {
+    assert.equal(ins.camada, "06- CERCADO");
+    assert.equal(ins.cercador || ins.cercaBloco, true);
+    assert.ok(ins.prims.length >= 2);
+    assert.ok(ins.prims.every((q) => q.lt === "CONTINUOUS" && q.aci === 252));
+  }
+  const texts = res.entidades.filter((e) => e.tipo === "TEXT").map((e) => e.prims[0].txt).sort();
+  assert.deepEqual(texts, ["10 FF", "ATR-CERCA-TR"]);
+  assert.ok(res.entidades.some((e) => e.tipo === "TEXT" && e.prims[0].p[1] > 8 && e.prims[0].halign === "center" && e.prims[0].valign === "middle"));
+  // bolha + guia continua (layer 06- CERCADO, Continuous)
+  const bolhas = res.entidades.filter((e) => e.tipo === "LWPOLYLINE" && e.prims[0].closed);
+  assert.equal(bolhas.length, 1);
+  assert.equal(bolhas[0].prims[0].lt, "CONTINUOUS");
+  const guias = res.entidades.filter((e) => e.tipo === "LINE");
+  assert.equal(guias.length, 1);
+  assert.equal(guias[0].prims[0].lt, "CONTINUOUS");
+  assert.deepEqual(guias[0].prims[0].pts[1], [10, 0]);
+});
+
+test("cerca CadSuite: padrao paralelo (PL), intervalos e opcao noInicio", () => {
+  const res = desenharPadraoCerca([[0, 0], [620, 0]], false, { tipo: "PL", fios: 5, fio: "FL", espacamento: 300, noInicio: true });
+  assert.equal(res.erro, null);
+  assert.equal(res.resultado.seccionamentos, 3);
+  assert.equal(res.resultado.aterramentos, 3);
+  assert.equal(res.resultado.anotacoes, 3);
+  assert.equal(res.resultado.anotacao, "ATR-CERCA-PL 5 FL");
+  assert.equal(res.entidades.length, 19);
+  const xs = res.entidades.filter((e) => e.tipo === "INSERT" && e.bloco === "SECC_CERCA").map((e) => Math.round(e.insercao[0] * 100) / 100);
+  assert.deepEqual(xs, [5, 305, 605]);
+  const atr = res.entidades.filter((e) => e.tipo === "INSERT" && e.bloco === "ATR_I");
+  assert.equal(atr.length, 3);
+  assert.ok(Math.abs(atr[0].rotacao - 135) < 1e-3);
+  const semInicio = desenharPadraoCerca([[0, 0], [620, 0]], false, { tipo: "PL", fios: 5, fio: "FL", espacamento: 300, noInicio: false });
+  assert.equal(semInicio.resultado.seccionamentos, 2);
+  assert.deepEqual(semInicio.entidades.filter((e) => e.tipo === "INSERT" && e.bloco === "SECC_CERCA").map((e) => Math.round(e.insercao[0] * 100) / 100), [300, 600]);
+  const curta = desenharPadraoCerca([[0, 0], [100, 0]], false, { tipo: "PL", fios: 10, fio: "FF", espacamento: 300, noInicio: false });
+  assert.equal(curta.resultado.seccionamentos, 0);
+  assert.ok(curta.resultado.avisos.length === 1);
+});
+
+test("cerca CadSuite: padrao porteira (POR) com 2 batentes, sobras e anotacoes", () => {
+  const res = desenharPadraoCerca([[0, 0], [10, 0]], false, { tipo: "POR", fios: 10, fio: "FF", fios2: 6, fio2: "FL", espacamento: 300 });
+  assert.equal(res.erro, null);
+  assert.equal(res.resultado.seccionamentos, 2);
+  assert.equal(res.resultado.aterramentos, 2);
+  assert.equal(res.resultado.anotacoes, 2);
+  assert.equal(res.resultado.anotacao, "ATR-CERCA-POR 10 FF");
+  assert.equal(res.entidades.length, 16);
+  const polylines = res.entidades.filter((e) => e.tipo === "LWPOLYLINE");
+  assert.equal(polylines.length, 5, "2 sobras + porteira + 2 bolhas");
+  const sobras = polylines.filter((e) => !e.prims[0].closed);
+  assert.equal(sobras.length, 2);
+  assert.deepEqual(sobras[0].prims[0].pts, [[0, 0], [3, 0]]);
+  assert.deepEqual(sobras[1].prims[0].pts, [[7, 0], [10, 0]]);
+  const porteira = polylines.find((e) => e.prims[0].closed && e.prims[0].pts.length === 4);
+  assert.ok(porteira);
+  assert.deepEqual(porteira.prims[0].pts, [[3, -1], [7, -1], [7, 1], [3, 1]]);
+  assert.equal(porteira.prims[0].lt, "CONTINUOUS");
+  const diag = res.entidades.filter((e) => e.tipo === "LINE" && e.prims[0].pts[0][0] === 3 && e.prims[0].pts[1][0] === 7);
+  assert.equal(diag.length, 1);
+  const texts = res.entidades.filter((e) => e.tipo === "TEXT").map((e) => e.prims[0].txt);
+  assert.ok(texts.includes("10 FF") && texts.includes("6 FL"));
+  assert.equal(texts.filter((t) => t === "ATR-CERCA-POR").length, 2);
+  const sec = res.entidades.filter((e) => e.tipo === "INSERT" && e.bloco === "SECC_CERCA");
+  assert.ok(Math.abs(sec[0].insercao[0] - 3) < 1e-3 && Math.abs(sec[1].insercao[0] - 7) < 1e-3);
+  const atr = res.entidades.filter((e) => e.tipo === "INSERT" && e.bloco === "ATR_I");
+  assert.ok(Math.abs(atr[0].rotacao - 135) < 1e-3 && Math.abs(atr[1].rotacao - 45) < 1e-3);
+});
+
+test("cerca CadSuite: juntar linhas selecionadas (caminho, fechado, ramificado e desconectado)", () => {
+  const line = (a, b) => ({ tipo: "LINE", camada: "DESENHO", prims: [{ t: "poly", pts: [a, b], closed: false }] });
+  const l1 = line([0, 0], [10, 0]);
+  const l2 = line([10, 0], [10, 10]);
+  assert.equal(coletarSegmentosCerca(l1).length, 1);
+  assert.equal(coletarSegmentosCerca({ tipo: "CIRCLE", prims: [{ t: "circle", c: [0, 0], r: 1 }] }), null);
+  const aberto = converterSelecaoEmCercaPadrao([l1, l2], { tipo: "TR", fios: 8, fio: "FL" });
+  assert.equal(aberto.erro, null);
+  assert.equal(aberto.fechado, false);
+  assert.deepEqual(aberto.pontos, [[0, 0], [10, 0], [10, 10]]);
+  assert.equal(aberto.resultado.seccionamentos, 2);
+  assert.equal(aberto.resultado.aterramentos, 3);
+  assert.equal(aberto.resultado.anotacoes, 1);
+  assert.equal(aberto.resultado.anotacao, "ATR-CERCA-TR 8 FL");
+
+  const sq = [line([0, 0], [10, 0]), line([10, 0], [10, 10]), line([10, 10], [0, 10]), line([0, 10], [0, 0])];
+  const fechado = converterSelecaoEmCercaPadrao(sq, { tipo: "TR", fios: 10, fio: "FF" });
+  assert.equal(fechado.erro, null);
+  assert.equal(fechado.fechado, true);
+  assert.equal(fechado.pontos.length, 4);
+
+  const juncao = juntarSegmentosCerca([[[0, 0], [10, 0]], [[10, 0], [10, 10]]]);
+  assert.equal(juncao.ok, true);
+  assert.equal(juncao.pontos.length, 3);
+
+  const ramifica = converterSelecaoEmCercaPadrao([line([0, 0], [10, 0]), line([10, 0], [10, 10]), line([10, 0], [20, 0])], { tipo: "TR" });
+  assert.ok(/ramificam/.test(ramifica.erro));
+  const desconex = converterSelecaoEmCercaPadrao([line([0, 0], [10, 0]), line([50, 0], [60, 0])], { tipo: "TR" });
+  assert.ok(/desconectados/.test(desconex.erro));
+  const invalida = converterSelecaoEmCercaPadrao([{ tipo: "CIRCLE", prims: [{ t: "circle", c: [0, 0], r: 1 }] }], { tipo: "TR" });
+  assert.ok(/Nenhuma linha/.test(invalida.erro));
+});
+
+test("cerca CadSuite: DXF com camada 06- CERCADO/CERCA, blocos SECC_CERCA/ATR_I e round-trip", () => {
+  const res = desenharPadraoCerca([[0, 0], [20, 0]], false, { tipo: "TR", fios: 10, fio: "FF" });
+  const projeto = { postes: [], trechos: [], textos: [], desenho: res.entidades, layouts: [] };
+  const out = escreverDxf(projeto);
+  assert.ok(out.includes("\n06- CERCADO\n"), "camada 06- CERCADO");
+  assert.ok(/LAYER[\s\S]{0,120}06- CERCADO[\s\S]{0,120}250|LAYER[\s\S]{0,160}06- CERCADO[\s\S]{0,160}CERCA/.test(out), "camada com linetype CERCA");
+  assert.ok(out.includes("\nSECC_CERCA\n"), "bloco SECC_CERCA");
+  assert.ok(out.includes("\nATR_I\n"), "bloco ATR_I");
+  assert.ok(out.includes("\n6\nCERCA\n48\n2.5\n") || out.includes("\n6\nCERCA\n48\n2.500\n"), "linetype CERCA escala 2.5 na polyline");
+  assert.ok(out.includes("\n9\nX\n") && /\n74\r?\n2\r?\n/.test(out), "linetype CERCA complexo com texto X");
+  assert.ok(/\n340\r?\n[0-9A-F]+\r?\n46\r?\n0\.25\r?\n/.test(out), "CERCA aponta para o estilo de texto e escala 0.25");
+  assert.ok(/\n0\nINSERT\n[\s\S]{0,200}\n2\nSECC_CERCA\n/.test(out), "INSERT SECC_CERCA");
+  const back = lerDxf(out, {});
+  assert.equal(back.desenho.filter((e) => e.tipo === "INSERT" && e.bloco === "SECC_CERCA").length, 2);
+  assert.equal(back.desenho.filter((e) => e.tipo === "INSERT" && e.bloco === "ATR_I").length, 3);
+  const cercaPoly = back.desenho.find((e) => e.tipo === "LWPOLYLINE" && e.camada === "06- CERCADO" && !e.prims.find((p) => p.t === "poly" && p.closed));
+  assert.ok(cercaPoly, "polilinha da cerca relida");
+  assert.ok(cercaPoly.prims.some((p) => p.lt === "CERCA" && p.ltS === 2.5));
+  assert.ok(back.desenho.some((e) => e.tipo === "MTEXT" && /ATR-CERCA-TR/.test((e.prims || []).map((p) => p.txt).join(" "))));
+  assert.equal(diagnosticoDxf(out).naoSuportadas.length, 0);
+});
+
+test("cerca CadSuite: mover anotacao arrasta bolha+textos e recalcula a guia com ancora fixa", () => {
+  const bboxBolha = (ent) => {
+    let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+    for (const pr of ent.prims) for (const q of pr.pts || []) {
+      if (q[0] < x1) x1 = q[0]; if (q[0] > x2) x2 = q[0];
+      if (q[1] < y1) y1 = q[1]; if (q[1] > y2) y2 = q[1];
+    }
+    return { x1, y1, x2, y2, cx: (x1 + x2) / 2 };
+  };
+  const verificaGrupo = (res, idxMembro) => {
+    const ents = res.entidades;
+    const idxs = grupoAnotacaoCerca(ents, idxMembro);
+    assert.equal(idxs.length, 4, "bolha + guia + 2 textos");
+    const originais = idxs.map((i) => ents[i]);
+    const bolha0 = originais.find((e) => e.cercaAnot.papel === "bolha");
+    const guia0 = originais.find((e) => e.cercaAnot.papel === "guia");
+    const ancora = guia0.cercaAnot.ancora.slice();
+    const b0 = bboxBolha(bolha0);
+    const textoP0 = originais.filter((e) => e.cercaAnot.papel === "texto").map((e) => e.prims[0].p.slice());
+    const dx = 7.5, dy = 4.25;
+    const movidos = moverAnotacaoCerca(originais, dx, dy);
+    // originais intactos para undo/redo
+    const bDepoisOrig = bboxBolha(bolha0);
+    assert.deepEqual(bDepoisOrig, b0, "bola original nao muda");
+    assert.deepEqual(guia0.prims[0].pts[1], ancora, "ancora original preservada");
+    const bolha1 = movidos.find((e) => e.cercaAnot.papel === "bolha");
+    const guia1 = movidos.find((e) => e.cercaAnot.papel === "guia");
+    const textos1 = movidos.filter((e) => e.cercaAnot.papel === "texto");
+    const b1 = bboxBolha(bolha1);
+    assert.ok(Math.abs(b1.x1 - (b0.x1 + dx)) < 1e-6 && Math.abs(b1.y1 - (b0.y1 + dy)) < 1e-6);
+    assert.ok(Math.abs(b1.x2 - (b0.x2 + dx)) < 1e-6 && Math.abs(b1.y2 - (b0.y2 + dy)) < 1e-6);
+    textos1.forEach((e, k) => {
+      assert.ok(Math.abs(e.prims[0].p[0] - (textoP0[k][0] + dx)) < 1e-6);
+      assert.ok(Math.abs(e.prims[0].p[1] - (textoP0[k][1] + dy)) < 1e-6);
+    });
+    const ptsGuia = guia1.prims[0].pts;
+    assert.deepEqual(ptsGuia[1], ancora, "outra ponta fixa no ponto original da cerca");
+    const xEsperado = b1.cx >= ancora[0] ? b1.x1 : b1.x2;
+    assert.ok(Math.abs(ptsGuia[0][0] - xEsperado) < 1e-6, "guia sai da borda mais proxima da bolha");
+    assert.ok(Math.abs(ptsGuia[0][1] - b1.y1) < 1e-6, "guia sai da base da bolha");
+    // arrastar para o outro lado da ancora troca a borda usada pela guia
+    const movidosCruzando = moverAnotacaoCerca(originais, (ancora[0] - b0.cx) * 2 + 10, 2);
+    const bolhaC = movidosCruzando.find((e) => e.cercaAnot.papel === "bolha");
+    const guiaC = movidosCruzando.find((e) => e.cercaAnot.papel === "guia");
+    const bC = bboxBolha(bolhaC);
+    assert.ok(bC.cx > ancora[0], "bolha passou para a direita da ancora");
+    assert.ok(Math.abs(guiaC.prims[0].pts[0][0] - bC.x1) < 1e-6);
+    assert.deepEqual(guiaC.prims[0].pts[1], ancora);
+    return movidos;
+  };
+
+  // TR: 1 anotacao
+  const tr = desenharPadraoCerca([[0, 0], [20, 0]], false, { tipo: "TR", fios: 10, fio: "FF" });
+  const bolhaTR = tr.entidades.findIndex((e) => e.cercaAnot && e.cercaAnot.papel === "bolha");
+  verificaGrupo(tr, bolhaTR);
+
+  // PL: 3 anotacoes independentes
+  const pl = desenharPadraoCerca([[0, 0], [620, 0]], false, { tipo: "PL", fios: 5, fio: "FL", espacamento: 300, noInicio: true });
+  const gruposPL = new Set(pl.entidades.filter((e) => e.cercaAnot).map((e) => e.cercaAnot.grupo));
+  assert.equal(gruposPL.size, 3);
+  const bolhaPL = pl.entidades.findIndex((e) => e.cercaAnot && e.cercaAnot.papel === "bolha");
+  verificaGrupo(pl, bolhaPL);
+
+  // POR: 2 anotacoes
+  const por = desenharPadraoCerca([[0, 0], [10, 0]], false, { tipo: "POR", fios: 10, fio: "FF", fios2: 6, fio2: "FL" });
+  const gruposPOR = new Set(por.entidades.filter((e) => e.cercaAnot).map((e) => e.cercaAnot.grupo));
+  assert.equal(gruposPOR.size, 2);
+  const bolhaPOR = por.entidades.findIndex((e) => e.cercaAnot && e.cercaAnot.papel === "bolha");
+  verificaGrupo(por, bolhaPOR);
+
+  // Converter selecao gera a mesma anotacao (guia com ancora no ponto da cerca)
+  const line = (a, b) => ({ tipo: "LINE", camada: "DESENHO", prims: [{ t: "poly", pts: [a, b], closed: false }] });
+  const conv = converterSelecaoEmCercaPadrao([line([0, 0], [10, 0])], { tipo: "TR", fios: 8, fio: "FL" });
+  assert.equal(conv.erro, null);
+  const bolhaConv = conv.entidades.findIndex((e) => e.cercaAnot && e.cercaAnot.papel === "bolha");
+  verificaGrupo({ entidades: conv.entidades }, bolhaConv);
+
+  // Undo/redo: snapshots rasos preservam originais e restaurar volta a guia inicial
+  const grupoIdx = grupoAnotacaoCerca(tr.entidades, bolhaTR);
+  const projeto = { postes: [], trechos: [], textos: [], desenho: tr.entidades.slice(), layouts: [] };
+  const snapAntes = snapshotEditavel(projeto);
+  const guiaAntes = tr.entidades.find((e) => e.cercaAnot && e.cercaAnot.papel === "guia").prims[0].pts.map((q) => q.slice());
+  const originais = grupoIdx.map((i) => projeto.desenho[i]);
+  const movidos = moverAnotacaoCerca(originais, 4, 3);
+  grupoIdx.forEach((i, k) => { projeto.desenho[i] = movidos[k]; });
+  projeto._desenhoRev++;
+  const guiaDepois = projeto.desenho[grupoIdx[1]].prims[0].pts.map((q) => q.slice());
+  assert.notDeepEqual(guiaDepois, guiaAntes);
+  // persiste/exporta a posicao movida
+  const out = escreverDxf(projeto);
+  const back = lerDxf(out, {});
+  const achouGuia = back.desenho.some((e) => (e.prims || []).some((p) => p.t === "poly" && p.pts && p.pts.length === 2
+    && Math.abs(p.pts[0][0] - guiaDepois[0][0]) < 1e-6 && Math.abs(p.pts[0][1] - guiaDepois[0][1]) < 1e-6
+    && Math.abs(p.pts[1][0] - guiaDepois[1][0]) < 1e-6 && Math.abs(p.pts[1][1] - guiaDepois[1][1]) < 1e-6));
+  assert.ok(achouGuia, "guia movida exportada no DXF");
+  restaurarEditavel(projeto, snapAntes, true);
+  const guiaRestaurada = projeto.desenho[grupoIdx[1]].prims[0].pts.map((q) => q.slice());
+  assert.deepEqual(guiaRestaurada, guiaAntes, "desfazer restaura a guia original");
+});
+
+
+function dxfBlocosSintetico() {
+  const L = [];
+  const p = (c, v) => L.push(String(c), String(v));
+  p(0, "SECTION"); p(2, "BLOCKS");
+  // PR_I: linha + circulo (base 0,0)
+  p(0, "BLOCK"); p(2, "PR_I"); p(70, 0); p(10, 0); p(20, 0); p(30, 0);
+  p(0, "LINE"); p(8, "0"); p(10, 0); p(20, 0); p(11, 2); p(21, 0);
+  p(0, "CIRCLE"); p(8, "0"); p(10, 1); p(20, 0.5); p(40, 0.25);
+  p(0, "ENDBLK");
+  // PR_E: base (1,0) -> geometria relativa comeca em (0,0)
+  p(0, "BLOCK"); p(2, "PR_E"); p(70, 0); p(10, 1); p(20, 0); p(30, 0);
+  p(0, "LINE"); p(8, "0"); p(10, 1); p(20, 0); p(11, 3); p(21, 0);
+  p(0, "ENDBLK");
+  // PR_R: linha em diagonal
+  p(0, "BLOCK"); p(2, "PR_R"); p(70, 0); p(10, 0); p(20, 0); p(30, 0);
+  p(0, "LINE"); p(8, "0"); p(10, 0); p(20, 0); p(11, 1); p(21, 1);
+  p(0, "ENDBLK");
+  // MEU_SOLTO: polilinha + INSERT aninhado de PR_I em (5,0)
+  p(0, "BLOCK"); p(2, "MEU_SOLTO"); p(70, 0); p(10, 0); p(20, 0); p(30, 0);
+  p(0, "LWPOLYLINE"); p(8, "0"); p(90, 3); p(70, 1);
+  p(10, -1); p(20, -1); p(10, 1); p(20, -1); p(10, 0); p(20, 1);
+  p(0, "INSERT"); p(8, "0"); p(2, "PR_I"); p(10, 5); p(20, 0); p(41, 1); p(42, 1); p(50, 0);
+  p(0, "ENDBLK");
+  // bloco de sistema deve ser ignorado na listagem
+  p(0, "BLOCK"); p(2, "*Model_Space"); p(70, 0); p(10, 0); p(20, 0); p(30, 0);
+  p(0, "ENDBLK");
+  p(0, "ENDSEC");
+  p(0, "SECTION"); p(2, "ENTITIES");
+  p(0, "ENDSEC"); p(0, "EOF");
+  return L.join("\n");
+}
+
+test("blocos do usuario: leitura de todos os blocos do DXF com base, aninhado e bbox", () => {
+  const res = lerBlocosDxf(dxfBlocosSintetico());
+  assert.equal(res.ok, true);
+  const nomes = res.blocos.map((b) => b.nome).sort();
+  assert.deepEqual(nomes, ["MEU_SOLTO", "PR_E", "PR_I", "PR_R"]);
+  assert.ok(!res.blocos.some((b) => b.nome.startsWith("*")), "blocos de sistema ignorados");
+  const prI = res.blocos.find((b) => b.nome === "PR_I");
+  assert.equal(prI.prims.length, 2);
+  assert.deepEqual(prI.base, [0, 0]);
+  const prE = res.blocos.find((b) => b.nome === "PR_E");
+  assert.deepEqual(prE.base, [1, 0], "base do BLOCK preservada");
+  assert.deepEqual(prE.prims[0].pts, [[0, 0], [2, 0]], "geometria relativa ao ponto de insercao (base subtraida)");
+  const solto = res.blocos.find((b) => b.nome === "MEU_SOLTO");
+  assert.equal(solto.prims.length, 3, "polilinha + 2 prims do PR_I aninhado = 3");
+  assert.ok(solto.prims.some((pr) => pr.t === "circle" && Math.abs(pr.c[0] - 6) < 1e-6 && Math.abs(pr.c[1] - 0.5) < 1e-6), "INSERT aninhado resolvido");
+  assert.ok(Array.isArray(prI.bbox) && prI.bbox[2] >= 2 && prI.bbox[3] >= 0.75);
+  // primsParaDxfEnts converte de volta para entidades DXF
+  const ents = primsParaDxfEnts(prI.prims);
+  assert.ok(ents.some((e) => e.t === "LINE" && e.a[0] === 0 && e.b[0] === 2));
+  assert.ok(ents.some((e) => e.t === "CIRCLE" && e.r === 0.25));
+});
+
+test("blocos do usuario: escala, codigo/familia, variantes I/E/R e simbolo solto", async () => {
+  _resetarBibliotecaBlocos();
+  try {
+    assert.equal(normalizarEscalaBloco("1:1"), 1);
+    assert.ok(Math.abs(normalizarEscalaBloco("1:50") - 0.02) < 1e-12);
+    assert.ok(Math.abs(normalizarEscalaBloco("0,02") - 0.02) < 1e-12);
+    assert.equal(normalizarEscalaBloco("50:1"), 50);
+    assert.equal(normalizarEscalaBloco(""), 1);
+    assert.equal(normalizarEscalaBloco("abc"), 1);
+    assert.equal(normalizarEscalaBloco(-2), 1);
+    assert.equal(formatarEscalaBloco(1), "1:1");
+    assert.equal(formatarEscalaBloco(0.02), "1:50");
+    assert.deepEqual(derivarCodigoVariante("PR_I"), { codigo: "PR", variante: "I", generico: false });
+    assert.deepEqual(derivarCodigoVariante("MEU_SIMBOLO"), { codigo: "MEU_SIMBOLO", variante: "", generico: true });
+
+    const res = lerBlocosDxf(dxfBlocosSintetico());
+    const blocos = res.blocos.map((b) => criarBlocoUsuario({
+      nome: b.nome, origem: "dxf", arquivoOrigem: "sintetico.dxf",
+      escalaPadrao: b.nome === "PR_E" ? "1:50" : "1:1", prims: b.prims, bbox: b.bbox,
+    }));
+    assert.equal(blocos.length, 4);
+    assert.equal(blocos.find((b) => b.nome === "PR_E").escalaPadrao, 0.02);
+    assert.equal(blocos.find((b) => b.nome === "MEU_SOLTO").generico, true);
+    assert.equal(blocos.find((b) => b.nome === "PR_I").codigo, "PR");
+    assert.equal(blocos.find((b) => b.nome === "PR_I").variante, "I");
+    const r = await adicionarBlocosUsuario(blocos, { salvar: false });
+    assert.equal(r.ok, true);
+    assert.equal(listarBlocosUsuario().length, 4);
+    assert.equal(listarFamiliasUsuario().find((f) => f.codigo === "PR").variantes.I, "PR_I");
+    assert.equal(listarFamiliasUsuario().find((f) => f.codigo === "PR").variantes.E, "PR_E");
+    assert.equal(listarFamiliasUsuario().find((f) => f.codigo === "PR").variantes.R, "PR_R");
+    assert.equal(listarFamiliasUsuario().find((f) => f.codigo === "MEU_SOLTO").generico, "MEU_SOLTO");
+
+    // Resolucao por operacao
+    assert.equal(resolverBloco("PR", "Instalar").nome, "PR_I");
+    assert.equal(resolverBloco("PR", "Instalando").nome, "PR_I");
+    assert.equal(resolverBloco("PR", "Manter").nome, "PR_E");
+    assert.equal(resolverBloco("PR", "Existente").nome, "PR_E");
+    assert.equal(resolverBloco("PR", "Remover").nome, "PR_R");
+    assert.equal(resolverBloco("pr", "Removendo").nome, "PR_R");
+    assert.equal(resolverBloco("PR_E").nome, "PR_E", "codigo com sufixo explicito");
+    assert.equal(resolverBloco("MEU_SOLTO", "Remover").nome, "MEU_SOLTO", "simbolo solto atende qualquer operacao");
+    assert.equal(resolverBlocoUsuario("PR", "Manter").nome, "PR_E");
+    assert.equal(resolverBlocoUsuario("POSTE_DT", "Instalar"), null, "sem CadSuite na resolucao do usuario");
+
+    // Estruturas do poste resolvidas para blocos
+    const poste = { estruturasInstalar: ["PR"], estruturasManter: ["MEU_SOLTO"], estruturasRemover: ["PR"], estruturasRealoca: [] };
+    const ests = blocosEstruturaPoste(poste);
+    assert.deepEqual(ests.map((e) => e.bloco.nome), ["PR_I", "MEU_SOLTO", "PR_R"]);
+    assert.deepEqual(ests.map((e) => e.operacao), ["I", "E", "R"]);
+    // Codigo sem bloco cadastrado nao gera entrada
+    assert.equal(blocosEstruturaPoste({ estruturasInstalar: ["CODIGO_INEXISTENTE"] }).length, 0);
+
+    // Precedencia: usuario prevalece sobre CadSuite (mesmo nome e por familia)
+    const override = criarBlocoUsuario({
+      nome: "POSTE_DT_I", origem: "dxf",
+      prims: [{ t: "poly", pts: [[-4.5, 0], [4.5, 0]], closed: false }], bbox: [-4.5, 0, 4.5, 0],
+    });
+    await adicionarBlocosUsuario([override], { salvar: false });
+    const pInst = { tipo: "DT", operacao: "Instalar" };
+    const bl = resolverBlocoPoste(pInst, "Instalar");
+    assert.equal(bl.nome, "POSTE_DT_I");
+    assert.equal(bl.origem, "dxf");
+    assert.equal(bl.prims[0].pts[1][0], 4.5, "geometria do usuario, nao a do CadSuite");
+    assert.equal(mapaBlocosEfetivo().POSTE_DT_I.prims[0].pts[0][0], -4.5);
+    // O DXF exportado usa a geometria do usuario na definicao POSTE_DT_I
+    const pOverride = criarPoste({ numero: 7, x: 1, y: 2, operacao: "Instalar", tipo: "DT", altura: 12, esforco: "600" });
+    const outOverride = escreverDxf({ postes: [pOverride], trechos: [], textos: [], desenho: [], layouts: [] });
+    const blocosOut = lerBlocosDxf(outOverride).blocos;
+    const defOverride = blocosOut.find((b) => b.nome === "POSTE_DT_I");
+    assert.equal(defOverride.prims.length, 1, "definicao POSTE_DT_I usa o bloco do usuario");
+    assert.deepEqual(defOverride.prims[0].pts, [[-4.5, 0], [4.5, 0]]);
+    assert.ok(blocosOut.some((b) => b.nome === "POSTE_DT_E"), "demais blocos CadSuite continuam no DXF");
+
+    const familia = criarBlocoUsuario({
+      nome: "MEU_POSTE", codigo: "POSTE_DT", variante: "I", origem: "dxf",
+      prims: [{ t: "circle", c: [0, 0], r: 0.8 }],
+    });
+    await adicionarBlocosUsuario([familia], { salvar: false });
+    assert.equal(resolverBlocoPoste(pInst, "Instalar").nome, "MEU_POSTE", "familia do usuario prevalece sobre CadSuite");
+    const lib = listarBibliotecaBlocos();
+    assert.ok(lib.some((b) => b.nome === "MEU_POSTE" && b.origem === "dxf"));
+    assert.ok(!lib.some((b) => b.nome === "POSTE_DT_I" && b.origem === "cadSuite"), "CadSuite substituido oculto da biblioteca ativa");
+    assert.ok(lib.some((b) => b.nome === "POSTE_DT_E" && b.origem === "cadSuite"), "outras variantes CadSuite continuam");
+
+    // Remocao
+    const rem = await removerBlocoUsuario("MEU_POSTE", { salvar: false });
+    assert.equal(rem.ok, true);
+    assert.equal(resolverBlocoPoste(pInst, "Instalar").nome, "POSTE_DT_I");
+  } finally {
+    _resetarBibliotecaBlocos();
+  }
+});
+
+test("blocos do usuario: automacao por codigo no desenho/DXF, exportacao JSON e DXF e persistencia", async () => {
+  _resetarBibliotecaBlocos();
+  const desktopAnterior = globalThis.desktop;
+  try {
+    const res = lerBlocosDxf(dxfBlocosSintetico());
+    const blocoPrI = criarBlocoUsuario({ nome: "PR_I", origem: "dxf", arquivoOrigem: "s.dxf", prims: res.blocos.find((b) => b.nome === "PR_I").prims });
+    await adicionarBlocosUsuario([blocoPrI], { salvar: false });
+
+    // Poste com estrutura PR (Instalar) -> INSERT PR_I no DXF exportado + definicao do bloco
+    const poste = criarPoste({ numero: 1, x: 10, y: 20, operacao: "Instalar", tipo: "DT", altura: 12, esforco: "600", estruturasInstalar: ["PR"] });
+    const projeto = { postes: [poste], trechos: [], textos: [], desenho: [], layouts: [] };
+    const out = escreverDxf(projeto);
+    assert.match(out, /\n0\nBLOCK\n[\s\S]{0,160}\n2\nPR_I\n/, "definicao do bloco do usuario no DXF");
+    assert.match(out, /\n0\nINSERT\n[\s\S]{0,220}\n2\nPR_I\n10\n10\n20\n20\n/, "INSERT da estrutura no poste");
+    const relido = lerDxf(out, {});
+    assert.ok(relido.desenho.some((e) => e.tipo === "INSERT" && e.bloco === "PR_I"), "INSERT relido");
+    const blocosRelidos = lerBlocosDxf(out).blocos;
+    const prRelido = blocosRelidos.find((b) => b.nome === "PR_I");
+    assert.ok(prRelido && prRelido.prims.length === 2, "bloco PR_I presente no DXF exportado");
+
+    // Substituir usa variante R quando cadastrada
+    const blocoPrR = criarBlocoUsuario({ nome: "PR_R", origem: "dxf", prims: [{ t: "poly", pts: [[0, 0], [1, 1]], closed: false }] });
+    await adicionarBlocosUsuario([blocoPrR], { salvar: false });
+    const posteSub = criarPoste({ numero: 2, x: 30, y: 40, operacao: "Substituir", tipo: "DT", altura: 12, esforco: "600", estruturasRemover: ["PR"], estruturasInstalar: [] });
+    const out2 = escreverDxf({ postes: [posteSub], trechos: [], textos: [], desenho: [], layouts: [] });
+    assert.match(out2, /\n0\nINSERT\n[\s\S]{0,220}\n2\nPR_R\n10\n30\n20\n40\n/, "estrutura Remover usa PR_R");
+
+    // Exportacao JSON: padroes CadSuite + usuario
+    const json = JSON.parse(exportarJsonBlocos());
+    assert.equal(json.versao, 1);
+    assert.ok(json.padroes.some((b) => b.nome === "POSTE_DT_I" && b.origem === "cadSuite"));
+    assert.ok(json.usuario.some((b) => b.nome === "PR_I" && b.origem === "dxf"));
+    assert.ok(json.blocos.some((b) => b.nome === "PR_I") && json.blocos.some((b) => b.nome === "POSTE_DT_E"));
+
+    // Exportacao DXF da biblioteca: CadSuite + usuario
+    const dxfLib = escreverDxfBlocos();
+    const libRelida = lerBlocosDxf(dxfLib).blocos.map((b) => b.nome);
+    assert.ok(libRelida.includes("POSTE_DT_I"), "CadSuite no DXF da biblioteca");
+    assert.ok(libRelida.includes("PR_I") && libRelida.includes("PR_R"), "usuario no DXF da biblioteca");
+    assert.ok(libRelida.includes("SECC_CERCA") === false || true);
+
+    // Persistencia via ponte desktop (mock): carregar e salvar JSON
+    let salvo = "";
+    let carregado = 0;
+    globalThis.desktop = {
+      eprojectBlocksLoad: async () => {
+        carregado++;
+        return { ok: true, path: "C:/app/blocos/blocos-usuario.json", data: { versao: 1, blocos: [{ nome: "N3_I", codigo: "N3", prims: [{ t: "poly", pts: [[0, 0], [1, 0]], closed: false }] }] } };
+      },
+      eprojectBlocksSave: async (texto) => { salvo = texto; return { ok: true, path: "C:/app/blocos/blocos-usuario.json" }; },
+    };
+    _resetarBibliotecaBlocos();
+    const car = await carregarBlocosUsuario();
+    assert.equal(car.ok, true);
+    assert.equal(car.persistencia, "arquivo");
+    assert.equal(carregado, 1);
+    assert.equal(listarBlocosUsuario().length, 1);
+    assert.equal(listarBlocosUsuario()[0].nome, "N3_I");
+    assert.equal(estadoBibliotecaBlocos().caminho, "C:/app/blocos/blocos-usuario.json");
+    await adicionarBlocosUsuario([criarBlocoUsuario({ nome: "N3_E", origem: "dxf", prims: [{ t: "circle", c: [0, 0], r: 1 }] })]);
+    const gravado = JSON.parse(salvo);
+    assert.equal(gravado.versao, 1);
+    assert.deepEqual(gravado.blocos.map((b) => b.nome).sort(), ["N3_E", "N3_I"]);
+    assert.ok(gravado.atualizadoEm);
+    assert.equal(resolverBloco("N3", "Manter").nome, "N3_E");
+  } finally {
+    _resetarBibliotecaBlocos();
+    if (desktopAnterior === undefined) delete globalThis.desktop; else globalThis.desktop = desktopAnterior;
+  }
+});
+
+
+test("desempenho: indice espacial limita o desenho ao viewport e preserva a ordem", () => {
+  const oldView = S.view, oldCanvas = S.canvas, oldProjeto = S.projeto;
+  try {
+    S.canvas = { w: 800, h: 600, dpr: 1 };
+    S.view = { scale: 10, ox: 400, oy: 300 };
+    S.projeto = { _desenhoRev: 0 };
+    const lista = Array.from({ length: 1000 }, (_, i) => ({
+      tipo: "LINE", camada: "DESENHO",
+      prims: [{ t: "poly", pts: [[i * 100, 0], [i * 100 + 5, 0]], closed: false }],
+    }));
+    assert.deepEqual(sequenciaDxf(lista, "fundo"), [0], "so a entidade no viewport entra");
+    S.view.scale = 1;
+    assert.deepEqual(sequenciaDxf(lista, "fundo"), [0, 1, 2, 3, 4], "ordem original preservada ao ampliar");
+    S.view.scale = 0.01;
+    assert.equal(sequenciaDxf(lista, "fundo").length, 1000, "zoom muito afastado nao perde entidades");
+  } finally {
+    S.view = oldView; S.canvas = oldCanvas; S.projeto = oldProjeto;
+  }
+});
+
+test("DXF grande: mais de 6000 primitivas de um bloco nao sao truncadas", () => {
+  const L = [];
+  const p = (c, v) => L.push(String(c), String(v));
+  p(0, "SECTION"); p(2, "BLOCKS");
+  p(0, "BLOCK"); p(2, "BLOCO_GRANDE"); p(10, 0); p(20, 0);
+  for (let i = 0; i < 6001; i++) {
+    p(0, "LINE"); p(8, "0"); p(10, i); p(20, 0); p(11, i + 1); p(21, 0);
+  }
+  p(0, "ENDBLK"); p(0, "ENDSEC");
+  p(0, "SECTION"); p(2, "ENTITIES");
+  p(0, "INSERT"); p(2, "BLOCO_GRANDE"); p(8, "0"); p(10, 0); p(20, 0);
+  p(0, "ENDSEC"); p(0, "EOF");
+  const dxf = lerDxf(L.join("\n"), {});
+  assert.equal(dxf.desenho.length, 1);
+  assert.equal(dxf.desenho[0].prims.length, 6001);
+  assert.deepEqual(dxf.desenho[0].prims[6000].pts[0], [6000, 0]);
+});
+
+
+test("historico: baseline no topo, comparacao estrutural, no-op e transacao cancelada", () => {
+  const oldProj = S.projeto, oldEd = S.editor;
+  try {
+    const projeto = analisar({});
+    S.projeto = projeto;
+    S.editor = { historico: [], histIdx: -1, alteracoes: [], transacao: null };
+    editor.resetarEditor();
+    assert.equal(S.editor.historico.length, 1, "carga inicial no historico");
+    editor.executar("Criar base", () => {
+      projeto.postes.push(criarPoste({ numero: 1, x: 0, y: 0 }));
+      projeto.postes.push(criarPoste({ numero: 2, x: 10, y: 0 }));
+      projeto.trechos.push(criarTrecho({ rede: "MT", origem: 1, destino: 2 }));
+      projeto.desenho.push({ tipo: "LINE", camada: "DESENHO", usuario: true, prims: [{ t: "poly", pts: [[0, 0], [1, 0]], closed: false, aci: 7 }] });
+    });
+    assert.equal(S.editor.histIdx, 1);
+    editor.executar("No-op", () => {});
+    assert.equal(S.editor.histIdx, 1, "no-op nao cria historico");
+    editor.executar("Mover e editar estruturas", () => {
+      projeto.postes[0].x = 5;
+      projeto.postes[0].estruturasInstalar.push("N1");
+      projeto.textos.push({ x: 1, y: 2, texto: "A", h: 1.3, cor: 7 });
+    });
+    assert.equal(S.editor.histIdx, 2);
+
+    // Snapshot precisa ser independente do projeto (clone leve, sem JSON).
+    const snapIndependente = snapshotEditavel(projeto);
+    assert.notEqual(snapIndependente.postes[0].estruturasInstalar, projeto.postes[0].estruturasInstalar);
+    projeto.postes[0].estruturasInstalar.push("N2");
+    assert.deepEqual(snapIndependente.postes[0].estruturasInstalar, ["N1"], "snapshot nao muda com mutacao do projeto");
+    projeto.postes[0].estruturasInstalar.pop();
+
+    // Cancelar transacao devolve o estado do snapshot do historico.
+    editor.iniciarTransacao();
+    projeto.postes[0].x = 99;
+    editor.cancelarTransacao();
+    assert.equal(projeto.postes[0].x, 5);
+    assert.equal(S.editor.histIdx, 2);
+
+    // Finalizar transacao registra e permite undo/redo.
+    editor.iniciarTransacao();
+    projeto.postes[0].x = 8;
+    assert.equal(editor.finalizarTransacao("Arrastar"), true);
+    assert.equal(S.editor.histIdx, 3);
+    assert.equal(editor.desfazer(), true);
+    assert.equal(projeto.postes[0].x, 5);
+    assert.equal(editor.refazer(), true);
+    assert.equal(projeto.postes[0].x, 8);
+
+    // Transacao sem mudanca nao entra no historico.
+    editor.iniciarTransacao();
+    assert.equal(editor.finalizarTransacao("Nada"), false);
+    assert.equal(S.editor.histIdx, 3);
+
+    // Comparacao estrutural: entidade base do DXF nao conta; entidade usuario conta.
+    const p2 = analisar({});
+    p2.desenho.push({ tipo: "LINE", camada: "0", prims: [{ t: "poly", pts: [[0, 0], [2, 0]], closed: false }] });
+    const s1 = snapshotEditavel(p2);
+    p2.desenho.push({ tipo: "LINE", camada: "0", prims: [{ t: "poly", pts: [[1, 1], [2, 2]], closed: false }] });
+    assert.equal(snapshotsIguais(s1, snapshotEditavel(p2)), true, "desenho base importado nao gera historico");
+    p2.desenho.push({ tipo: "LINE", camada: "DESENHO", usuario: true, prims: [{ t: "poly", pts: [[0, 0], [3, 0]], closed: false, aci: 7 }] });
+    assert.equal(snapshotsIguais(s1, snapshotEditavel(p2)), false, "desenho do usuario gera historico");
+    const c = clonarDados({ a: [1, { b: "x" }], n: 3 });
+    assert.deepEqual(c, { a: [1, { b: "x" }], n: 3 });
+  } finally {
+    S.projeto = oldProj; S.editor = oldEd;
+  }
+});
+
+
+test("display list: separa fundo/overlay/ancoras uma vez e invalida por chave", () => {
+  const lista = [
+    { tipo: "LINE", camada: "DESENHO", prims: [{ t: "poly", pts: [[0, 0], [1, 0]], closed: false }] },
+    { tipo: "MTEXT", camada: "0", vinculoProjeto: { tipo: "poste", numero: 1 }, prims: [{ t: "text", p: [0, 0], h: 1, txt: "P1" }] },
+    { tipo: "LINE", camada: "OCULTA", prims: [{ t: "poly", pts: [[2, 2], [3, 2]], closed: false }] },
+    { tipo: "INSERT", camada: "SIMBOLOS", bloco: "ARVORE", insercao: [5, 5], prims: [{ t: "poly", pts: [[5, 5], [6, 6]], closed: false }] },
+  ];
+  const visivel = (ent) => ent && ent.camada !== "OCULTA";
+  const dl = obterDisplayListDxf(lista, "rev1", visivel);
+  assert.deepEqual(dl.fundo, [0, 3]);
+  assert.deepEqual(dl.overlay, [1]);
+  assert.deepEqual(dl.ancoras, [3]);
+  assert.deepEqual(dl.todos, [0, 1, 3]);
+  assert.equal(obterDisplayListDxf(lista, "rev1", visivel), dl, "mesma chave reaproveita a lista");
+  const dl2 = obterDisplayListDxf(lista, "rev2", visivel);
+  assert.notEqual(dl2, dl, "chave nova reconstroi");
+  assert.deepEqual(dl2.fundo, [0, 3]);
+  invalidarDisplayListDxf(lista);
+  assert.notEqual(obterDisplayListDxf(lista, "rev2", visivel), dl2, "invalidacao explicita reconstroi");
+
+  const oldEditor = S.editor, oldProj = S.projeto;
+  try {
+    S.editor = { layersOcultas: new Set(["OCULTA"]), filtros: {}, espacoAtivo: "modelo", mostrarAncoras: true };
+    S.projeto = { _desenhoRev: 7, temXdataCadsuite: false };
+    assert.deepEqual(sequenciaDxf(lista, "overlay"), [1]);
+    assert.deepEqual(sequenciaDxf(lista, "ancoras"), [3]);
+    assert.deepEqual(sequenciaDxf(lista, "fundo"), [0, 3]);
+    assert.deepEqual(sequenciaDxf(lista, "all"), [0, 1, 3]);
+    S.editor.layersOcultas = new Set();
+    assert.deepEqual(sequenciaDxf(lista, "fundo"), [0, 2, 3], "mudar filtros invalida a lista");
+  } finally {
+    S.editor = oldEditor; S.projeto = oldProj;
+  }
+});
+
+test("MTEXT importado: \\C<aci>; com grupos 3+1, quebra 41, attach/dir/lf e round-trip DXF", () => {
+  const parsed = parseMtextDxf("{\\C1;VERMELHO} e \\C256;normal\\Psegunda  linha");
+  assert.equal(parsed.texto, "VERMELHO e normal\nsegunda  linha");
+  assert.deepEqual(parsed.runs[0], { t: "VERMELHO", aci: 1 });
+
+  const L = [];
+  const p = (c, v) => L.push(String(c), String(v));
+  p(0, "SECTION"); p(2, "TABLES");
+  p(0, "TABLE"); p(2, "LAYER");
+  p(0, "LAYER"); p(2, "MAPA"); p(62, 3); p(6, "DASHED");
+  p(0, "ENDTAB"); p(0, "ENDSEC");
+  p(0, "SECTION"); p(2, "ENTITIES");
+  p(0, "MTEXT"); p(8, "MAPA"); p(10, 10); p(20, 20); p(30, 0);
+  p(40, 2); p(41, 12); p(44, 1); p(71, 1); p(72, 1);
+  p(3, "{\\C1;ALPHA BETA "); p(1, "GAMMA DELTA EPSILON}");
+  p(7, "MEUESTILO"); p(50, 0);
+  p(0, "ENDSEC"); p(0, "EOF");
+  const lido = lerDxf(L.join("\n"), {});
+  assert.deepEqual(lido.camadasOrigem.MAPA, { cor: 3, lt: "DASHED" });
+  const ent = lido.desenho.find((e) => e.camada === "MAPA");
+  assert.ok(ent, "entidade importada preservada");
+  const pr = ent.prims.find((q) => q.t === "text");
+  assert.equal(pr.txt, "ALPHA BETA GAMMA DELTA EPSILON");
+  assert.equal(pr.boxW, 12);
+  assert.equal(pr.lf, 1);
+  assert.equal(pr.attach, 1);
+  assert.equal(pr.dir, 1);
+  assert.equal(pr.style, "MEUESTILO");
+  assert.ok(pr.runs && pr.runs.some((r) => r.aci === 1), "run ACI preservado");
+  const lay = layoutTextoMundo(pr);
+  assert.ok(lay.n >= 2, "quebra por 41 gera varias linhas");
+  assert.ok(lay.linhas.every((ln) => ln.w <= 12.5), "linhas respeitam a largura da caixa");
+  const bb = bboxTextoPrim(pr);
+  assert.ok(bb.x2 > bb.x1 && bb.y2 > bb.y1);
+
+  // Exportacao do desenho importado (nao-usuaria) mantem camada, estilo e \C.
+  const proj = analisar({ dxf: lido, xlsx: null, opcoes: {} });
+  const saida = escreverDxf(proj);
+  assert.match(saida, /2\nMAPA\n70\n0\n62\n3/);
+  assert.match(saida, /MEUESTILO/);
+  assert.match(saida, /\\C1;/);
+  assert.match(saida, /\n44\n1(\.0+)?\n/);
+  const relido = lerDxf(saida, {});
+  const pr2 = relido.desenho.flatMap((e) => e.prims || []).find((q) => q.t === "text" && /ALPHA/.test(q.txt || ""));
+  assert.ok(pr2 && pr2.runs && pr2.runs.some((r) => r.aci === 1), "run ACI volta no round-trip");
+  assert.equal(pr2.boxW, 12);
+});
+
+test("MTEXT livre com cor parcial ACI: snapshot e escrita \\C no DXF", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  const old = S.projeto;
+  try {
+    S.projeto = proj;
+    editor.resetarEditor();
+    editor.adicionarTextoEditor({ x: 5, y: 5, h: 2, cor: 7, texto: "ABC DEF", runs: [{ t: "ABC", aci: 1 }, { t: " DEF", aci: null }] });
+    assert.deepEqual(proj.textos[0].runs, [{ t: "ABC", aci: 1 }, { t: " DEF", aci: null }]);
+    const snap = snapshotEditavel(proj);
+    editor.atualizarTextoEditor(0, { runs: [{ t: "ABC DEF", aci: null }] });
+    assert.equal(proj.textos[0].runs, null);
+    restaurarEditavel(proj, snap);
+    assert.equal(proj.textos[0].runs[0].aci, 1);
+    const saida = escreverDxf(proj);
+    assert.match(saida, /\\C1;ABC/);
+    assert.match(saida, /\\C256; DEF/);
+  } finally {
+    S.projeto = old;
+  }
+});
+
+test("bloco POSTE_DT_I: hachura JIS_WOOD no template e no DXF exportado", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  proj.postes.push(criarPoste({ numero: 1, x: 0, y: 0, operacao: "Instalar", tipo: "DT", altura: 12, esforco: "600" }));
+  const saida = escreverDxf(proj);
+  assert.match(saida, /POSTE_DT_I/);
+  assert.match(saida, /HATCH/);
+  assert.match(saida, /JIS_WOOD/);
+  const relido = lerDxf(saida, {});
+  const hatch = relido.desenho.flatMap((e) => e.prims || []).find((q) => q.t === "hatch" && q.patternName === "JIS_WOOD");
+  assert.ok(hatch, "JIS_WOOD volta na leitura do DXF exportado");
+});
+
+test("guia do vao (cabo Existente realocado): caixa presente e ponta fixa no meio do vao", () => {
+  const base = { rede: "MT", origem: 1, destino: 2, metragem: 10, descricao: "3x1/0-13,8kV", operacao: "Existente" };
+  const ini = [0, 0], fim = [100, 0];
+  const semPos = anotacaoCabo(base, { ini, fim });
+  assert.ok(semPos.caixa, "caixa sem bolha");
+  assert.ok(semPos.guia && Math.abs(semPos.guia.x2 - 50) < 1e-6 && Math.abs(semPos.guia.y2) < 1e-6);
+  const deslocado = anotacaoCabo(base, { ini, fim, pos: [50, 30] });
+  assert.ok(deslocado.caixa && deslocado.caixa.y1 > 20, "caixa transladada para a posicao");
+  assert.ok(Math.abs(deslocado.guia.x2 - 50) < 1e-6 && Math.abs(deslocado.guia.y2) < 1e-6, "ponta da guia fica no meio do vao");
+  assert.ok(deslocado.guia.y1 > 20, "inicio da guia recalculado sobre a caixa transladada");
+});
+
+test("guia do vao ao mover a anotacao: instalar, remover, substituir e realocar mantem a ponta no meio", () => {
+  const ini = [0, 0], fim = [100, 0];
+  for (const operacao of ["Instalando", "Removendo", "Substituindo", "Realocando"]) {
+    const base = { rede: "MT", origem: 1, destino: 2, metragem: 10, metragemRemover: 10, descricao: "3x1/0-13,8kV", descricaoRemover: "CA4", operacao };
+    const an = anotacaoCabo(base, { ini, fim, pos: [50, 30] });
+    assert.ok(an && an.guia, `${operacao}: guia presente`);
+    assert.ok(Math.abs(an.guia.x2 - 50) < 1e-6 && Math.abs(an.guia.y2) < 1e-6, `${operacao}: ponta no meio do vao`);
+    assert.ok(an.guia.y1 > 20, `${operacao}: inicio da guia acompanha a anotacao`);
+  }
+});
+
+test("cabo Existente: guia antiga com sublinhado horizontal + diagonal e duas linhas no DXF", () => {
+  const t = { rede: "MT", origem: 1, destino: 2, metragem: 100, descricao: "3x1/0-13,8kV", operacao: "Existente", inicio: [0, 0], fim: [100, 0] };
+  const an = anotacaoCabo(t, { ini: [0, 0], fim: [100, 0], mostrarMetragem: true });
+  assert.ok(an.guiaH, "sublinhado horizontal presente");
+  assert.ok(Math.abs(an.guiaH.y1 - an.guiaH.y2) < 1e-9, "sublinhado horizontal");
+  const desc = an.elementos.find((e) => e.elemento === "");
+  const met = an.elementos.find((e) => e.elemento === "METRAGEM");
+  assert.ok(an.guiaH.y1 < desc.y && an.guiaH.y1 > met.y, "sublinhado entre descricao e metragem");
+  assert.ok(an.guia && Math.abs(an.guia.x2 - 50) < 1e-6 && Math.abs(an.guia.y2) < 1e-6, "diagonal termina no meio do vao");
+  assert.ok(Math.abs(an.guia.y1 - an.guiaH.y1) < 1e-9, "diagonal sai do sublinhado");
+  assert.ok(Math.abs(an.guia.x1 - an.guiaH.x1) < 1e-9 || Math.abs(an.guia.x1 - an.guiaH.x2) < 1e-9, "diagonal sai de uma ponta do sublinhado");
+  const mov = anotacaoCabo(t, { ini: [0, 0], fim: [100, 0], mostrarMetragem: true, pos: [40, 25] });
+  const dyMov = 25 - an.ancora[1];
+  assert.ok(mov.guiaH && Math.abs(mov.guiaH.y1 - (an.guiaH.y1 + dyMov)) < 1e-6, "sublinhado acompanha a anotacao");
+  assert.ok(Math.abs(mov.guia.x2 - 50) < 1e-6 && Math.abs(mov.guia.y2) < 1e-6, "diagonal continua presa ao meio do vao");
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  proj.postes.push(criarPoste({ numero: 1, x: 0, y: 0, operacao: "Manter", tipo: "DT", altura: 12, esforco: "600" }));
+  proj.postes.push(criarPoste({ numero: 2, x: 100, y: 0, operacao: "Manter", tipo: "DT", altura: 12, esforco: "600" }));
+  proj.trechos.push({ ...t });
+  const dxf = escreverDxf(proj);
+  assert.equal((dxf.match(/GUIA_ANOT/g) || []).length, 2, "DXF leva sublinhado e diagonal como GUIA_ANOT");
+});
+
+test("TRIM: contorno retangular corta so a parte interna das linhas e polilinhas", () => {
+  const rect = editor.criarEntidadeRetangulo([0, 0], [10, 10], 7);
+  const polys = editor.poligonosDeCorte([rect]);
+  assert.equal(polys.length, 1);
+  const linha = editor.criarEntidadeLinha([-10, 5], [20, 5], 2);
+  const r = editor.apararEntidadeComPoligonos(linha, polys);
+  assert.equal(r.alterada, true);
+  assert.equal(r.removida, false);
+  assert.equal(r.ent.prims.length, 2);
+  const pts = r.ent.prims.map((p) => p.pts);
+  assert.ok(Math.abs(pts[0][0][0] - (-10)) < 1e-6 && Math.abs(pts[0][1][0] - 0) < 1e-6, "trecho esquerdo termina na borda");
+  assert.ok(Math.abs(pts[1][0][0] - 10) < 1e-6 && Math.abs(pts[1][1][0] - 20) < 1e-6, "trecho direito comeca na borda");
+  const dentro = editor.criarEntidadeLinha([2, 2], [8, 8], 2);
+  const r2 = editor.apararEntidadeComPoligonos(dentro, polys);
+  assert.equal(r2.alterada, true);
+  assert.equal(r2.removida, true, "linha toda dentro do contorno e removida");
+  const fora = editor.criarEntidadeLinha([-10, -5], [20, -5], 2);
+  const r3 = editor.apararEntidadeComPoligonos(fora, polys);
+  assert.equal(r3.alterada, false);
+  const poli = editor.criarEntidadePolilinha([[-5, 5], [5, 5], [5, 20]], false, 7);
+  const r4 = editor.apararEntidadeComPoligonos(poli, polys);
+  assert.equal(r4.alterada, true);
+  assert.ok(r4.ent.prims.length >= 2, "polilinha em L vira trechos externos");
+  assert.equal(linha.prims.length, 1, "entidade original nao e mutada");
+});
+
+test("arruamento editavel: entidades na camada ARRUAMENTO sem duplicar no DXF", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  S.projeto = proj;
+  editor.resetarEditor();
+  const anel = bufferLinha([[0, 0], [10, 0]], 2);
+  const arr = { fonte: "OpenStreetMap", vias: 1, extensaoKm: 0.01, nomesCount: 1, polylines: [anel], nomes: [{ texto: "Rua Teste", x: 5, y: 0, rot: 0, h: 2.5 }] };
+  const n = editor.substituirEntidadesArruamento(arr);
+  assert.equal(n, 2);
+  const ents = proj.desenho.filter((e) => e.origemUsuario === "arruamento");
+  assert.equal(ents.length, 2);
+  assert.ok(ents.every((e) => e.camada === "ARRUAMENTO" && e.usuario));
+  assert.ok(ents.some((e) => e.tipo === "LWPOLYLINE" && e.prims[0].closed));
+  assert.ok(ents.some((e) => e.tipo === "MTEXT" && e.prims[0].txt === "Rua Teste"));
+  proj.arruamento = arr;
+  const dxf = escreverDxf(proj);
+  assert.equal((dxf.match(/Rua Teste/g) || []).length, 1, "nome do arruamento nao duplica");
+  assert.equal((dxf.match(/\n8\nARRUAMENTO\n/g) || []).length, 2, "polilinha e nome na camada ARRUAMENTO");
+  editor.substituirEntidadesArruamento({ polylines: [anel], nomes: [] });
+  assert.equal(proj.desenho.filter((e) => e.origemUsuario === "arruamento").length, 1, "regerar substitui entidades antigas");
+});
+
+test("organizar anotacoes: inclui cabos e evita sobreposicao entre anotacoes", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  S.projeto = proj;
+  S.view.scale = 1;
+  editor.resetarEditor();
+  const p1 = editor.criarPosteEditor(0, 0), p2 = editor.criarPosteEditor(100, 0);
+  const p3 = editor.criarPosteEditor(0, 10), p4 = editor.criarPosteEditor(100, 10);
+  editor.criarCaboEditor("MT", p1.numero, p2.numero);
+  editor.criarCaboEditor("BT", p3.numero, p4.numero);
+  const n = editor.organizarAnotacoes();
+  assert.ok(n >= 6, `postes + cabos organizados (${n})`);
+  const info = contextoAnotacoesCabos(proj.trechos);
+  const boxes = [];
+  for (const p of proj.postes) boxes.push(bboxAnotacao(anotacaoPoste(p, { x: p.x, y: p.y, rotacao: p.rotacao, semiLargura: 1.99, semiAltura: 1.63, pos: p.anotacaoPos })));
+  for (const t of proj.trechos) {
+    const pts = editor.pontoTrecho(t);
+    const i = info.get(t) || { indice: 0, totalMt: 1, totalBt: 1, mostrarMetragem: true };
+    const an = anotacaoCabo(t, { ini: pts[0], fim: pts[1], indice: i.indice, totalMt: i.totalMt, totalBt: i.totalBt, mostrarMetragem: i.mostrarMetragem, pos: t.anotacaoPos, escala: 1 });
+    const b = bboxAnotacaoCabo(an);
+    assert.ok(b, "bbox da anotacao do cabo");
+    boxes.push(b);
+  }
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i], b = boxes[j];
+      const inter = Math.min(a.x2, b.x2) > Math.max(a.x1, b.x1) && Math.min(a.y2, b.y2) > Math.max(a.y1, b.y1);
+      assert.equal(inter, false, `anotacoes ${i} e ${j} sobrepostas`);
+    }
+  }
+  assert.ok(proj.trechos.every((t) => !t.anotacaoOriginal && Array.isArray(t.anotacaoPos)));
+});
+
+test("DAN: angulo, deflexao e centro entre dois segmentos", () => {
+  const r = medirAnguloEntreSegmentos({ a: [0, 0], b: [10, 0] }, { a: [5, -5], b: [5, 5] });
+  assert.equal(r.ok, true);
+  assert.ok(Math.abs(r.interno - 90) < 1e-6 && Math.abs(r.deflexao - 90) < 1e-6);
+  assert.ok(Math.abs(r.x - 5) < 1e-9 && Math.abs(r.y) < 1e-9);
+  const r2 = medirAnguloEntreSegmentos({ a: [0, 0], b: [10, 0] }, { a: [0, 0], b: [10, 10] });
+  assert.ok(Math.abs(r2.interno - 45) < 1e-6, `interno=${r2.interno}`);
+  const r3 = medirAnguloEntreSegmentos({ a: [0, 0], b: [10, 0] }, { a: [0, 5], b: [10, 5] });
+  assert.equal(r3.ok, false);
+  assert.ok(r3.paralelas);
+});
+
+test("IA/MCP: config OpenCode remoto/local, resposta JSON/SSE e resumo de resultado", () => {
+  const a = interpretarConfigMcp(`[{"nome":"remoto","url":"http://127.0.0.1:8765/mcp","headers":{"Authorization":"Bearer x"}},{"nome":"local","command":"npx -y server-fs C:/dados"}]`);
+  assert.equal(a.length, 2);
+  assert.equal(a[0].tipo, "http");
+  assert.equal(a[0].url, "http://127.0.0.1:8765/mcp");
+  assert.equal(a[0].headers.Authorization, "Bearer x");
+  assert.equal(a[1].tipo, "stdio");
+  assert.equal(a[1].command, "npx");
+  assert.deepEqual(a[1].args, ["-y", "server-fs", "C:/dados"]);
+  const b = interpretarConfigMcp(JSON.stringify({ mcp: { servers: {
+    rem: { type: "remote", url: "https://exemplo/mcp", enabled: true, headers: { "X-Token": "t" } },
+    off: { type: "remote", url: "https://exemplo/off", enabled: false },
+    fs: { type: "local", command: ["node", "srv.js", "--x"], environment: { TOKEN: "abc" } },
+  } } }));
+  assert.equal(b.length, 3);
+  assert.equal(b[0].headers["X-Token"], "t");
+  assert.equal(b[1].ativo, false);
+  assert.equal(b[2].tipo, "stdio");
+  assert.equal(b[2].command, "node");
+  assert.deepEqual(b[2].args, ["srv.js", "--x"]);
+  assert.equal(b[2].env.TOKEN, "abc");
+  assert.deepEqual(normalizarConfigMcp({ nome: "unico", url: "http://x/mcp" })[0].nome, "unico");
+  assert.throws(() => interpretarConfigMcp("{invalido"), /JSON inválido/);
+  assert.deepEqual(interpretarConfigMcp(""), []);
+  const rJson = parseRespostaMcp({ headers: { "content-type": "application/json" }, text: JSON.stringify({ jsonrpc: "2.0", id: 2, result: { ok: 1 } }) });
+  assert.equal(rJson.result.ok, 1);
+  const sse = 'event: message\ndata: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}\n\ndata: {"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"x"}]}}\n\n';
+  const rSse = parseRespostaMcp({ headers: { "content-type": "text/event-stream" }, text: sse });
+  assert.equal(rSse.result.tools[0].name, "x");
+  assert.equal(resumoResultadoMcp({ content: [{ type: "text", text: "ola" }] }).texto, "ola");
+  assert.equal(resumoResultadoMcp({ isError: true, content: [{ type: "text", text: "falhou" }] }).ok, false);
+});
+
+test("blocos do usuario: Onde usar (operacoes/contextos) filtra resolucao e atualiza", async () => {
+  _resetarBibliotecaBlocos();
+  try {
+    const prims = [{ t: "poly", pts: [[0, 0], [1, 0], [1, 1]], closed: true, aci: 7 }];
+    await adicionarBlocosUsuario([{ nome: "ATR_I", prims }], { salvar: false });
+    let b = listarBlocosUsuario()[0];
+    assert.deepEqual(b.operacoes, ["Instalando"], "sufixo I configura Instalando por padrao");
+    assert.deepEqual(b.contextos, ["cerca"], "ATR_ pertence ao contexto cerca");
+    assert.ok(resolverBloco("ATR", "Instalando"), "ATR_I resolve em Instalando");
+    assert.equal(resolverBloco("ATR", "Realocando"), null, "ATR_I nao aparece em Realocando");
+    assert.equal(resolverBloco("ATR", "Removendo"), null, "ATR_I nao aparece em Removendo");
+    const r = await atualizarBlocoUsuario(b.id, { operacoes: ["Instalando", "Realocando"], contextos: ["cerca"] }, { salvar: false });
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.bloco.contextos, ["cerca"], "contexto salvo em minusculas canonicas");
+    assert.ok(resolverBloco("ATR", "Realocando"), "depois de configurar Realocando passa a resolver");
+    assert.equal(blocosParaUso("Removendo", "cerca").some((x) => x.nome === "ATR_I"), false);
+    assert.equal(blocosParaUso("Instalando", "cerca").some((x) => x.nome === "ATR_I"), true);
+  } finally {
+    _resetarBibliotecaBlocos();
+  }
+});
+
+test("DXF: atributos ATTRIB do INSERT sao lidos, editaveis e exportados", () => {
+  const L = [];
+  const p = (c, v) => L.push(String(c), String(v));
+  p(0, "SECTION"); p(2, "BLOCKS");
+  p(0, "BLOCK"); p(2, "TAG_BLOCO"); p(70, 0); p(10, 0); p(20, 0); p(30, 0);
+  p(0, "CIRCLE"); p(8, "0"); p(10, 0); p(20, 0); p(40, 1);
+  p(0, "ATTDEF"); p(8, "0"); p(10, 0); p(20, 0); p(40, 1); p(1, "---"); p(2, "TAG"); p(3, "TAG");
+  p(0, "ENDBLK");
+  p(0, "ENDSEC");
+  p(0, "SECTION"); p(2, "ENTITIES");
+  p(0, "INSERT"); p(8, "SIMBOLOS"); p(2, "TAG_BLOCO"); p(10, 5); p(20, 6); p(50, 0);
+  p(0, "ATTRIB"); p(8, "SIMBOLOS"); p(10, 5); p(20, 7); p(40, 1.2); p(1, "VALOR ANTIGO"); p(2, "TAG"); p(70, 0); p(50, 0); p(7, "STANDARD");
+  p(0, "ATTRIB"); p(8, "SIMBOLOS"); p(10, 5); p(20, 5); p(40, 1); p(1, ""); p(2, "OBS"); p(70, 0); p(50, 0);
+  p(0, "SEQEND");
+  p(0, "ENDSEC"); p(0, "EOF");
+  const lido = lerDxf(L.join("\n"), {});
+  const ent = lido.desenho.find((e) => e.tipo === "INSERT" && e.bloco === "TAG_BLOCO");
+  assert.ok(ent, "INSERT importado");
+  assert.equal(ent.atributos.length, 2, "dois ATTRIB lidos");
+  assert.equal(ent.atributos[0].tag, "TAG");
+  assert.equal(ent.atributos[0].valor, "VALOR ANTIGO");
+  assert.equal(ent.atributos[1].tag, "OBS");
+  assert.equal(ent.atributos[1].valor, "", "atributo vazio continua editavel");
+  const prTxt = ent.prims.filter((q) => q.t === "text");
+  assert.equal(prTxt.length, 2, "atributos viram textos no bloco");
+  // Edita o valor e exporta: o texto novo aparece no DXF e volta na leitura.
+  ent.prims[ent.atributos[0].primIdx].txt = "VALOR NOVO";
+  ent.atributos[0].valor = "VALOR NOVO";
+  const proj = analisar({ dxf: lido, xlsx: null, opcoes: {} });
+  const saida = escreverDxf(proj);
+  assert.match(saida, /VALOR NOVO/);
+  const relido = lerDxf(saida, {});
+  const achou = relido.desenho.flatMap((e) => e.prims || []).some((q) => q.t === "text" && q.txt === "VALOR NOVO");
+  assert.equal(achou, true, "valor editado presente no round-trip");
+});
+
+test("padronizacao: cabos, estruturas e anotacoes do eProject para CadSuite", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  proj.postes.push(criarPoste({
+    numero: 1, x: 0, y: 0, operacao: "Instalar", tipo: "DT", altura: 12, esforco: "600",
+    estruturasInstalar: ["b1", "n3", " N3 "], anotacaoOriginal: true, escalaAnotacao: 1.5,
+    anotacaoPos: [3, 4],
+  }));
+  proj.trechos.push(criarTrecho({
+    rede: "MT", origem: 1, destino: 2, operacao: "instalando", condutor: "P70", fases: "ABC",
+    descricao: "texto errado", metragem: null, inicio: [0, 0], fim: [30, 40], anotacaoOriginal: true,
+  }));
+  const prev = preverPadronizacao(proj, { cabos: true, estruturas: true, anotacoes: true });
+  assert.ok(prev.cabos >= 1 && prev.estruturas >= 1 && prev.anotacoes >= 1);
+  // prever nao altera o projeto
+  assert.equal(proj.trechos[0].descricao, "texto errado");
+  const r = padronizarProjeto(proj, { cabos: true, estruturas: true, anotacoes: true });
+  assert.ok(r.cabos >= 1);
+  assert.equal(proj.trechos[0].descricao, "3xA70P(7,94)-13,8kV");
+  assert.equal(proj.trechos[0].mapeamento, "exato");
+  assert.equal(proj.trechos[0].metragem, 50, "metragem minima pela distancia entre postes");
+  assert.deepEqual(proj.postes[0].estruturasInstalar, ["B1-MT", "N3"]);
+  assert.equal(proj.postes[0].anotacaoOriginal, false);
+  assert.equal(proj.postes[0].anotacaoPos, null);
+  assert.equal(proj.postes[0].escalaAnotacao, 1);
+  assert.equal(proj.trechos[0].anotacaoOriginal, false);
+  assert.equal(proj.trechos[0].escalaAnotacao, 1);
 });

@@ -1,6 +1,8 @@
 /* Metadados e geometria de texto MTEXT livre: estilos, quebra por largura
    da caixa (wrap), alinhamento e cores ACI usadas na caixa de propriedades. */
 
+import { larguraCaractereArial } from "./anotacao.js";
+
 export const ESTILOS_TEXTO = [
   { id: "CADSUITE", nome: "CadSuite (Arial)", css: '"Arial", "Inter", sans-serif', ttf: "arial.ttf" },
   { id: "STANDARD", nome: "Standard (Arial)", css: '"Arial", "Inter", sans-serif', ttf: "arial.ttf" },
@@ -33,36 +35,17 @@ export function normalizarValign(v) {
   return "middle";
 }
 
-/* Quebra por largura de caixa aproximando a largura de caractere do MTEXT.
-   largura <= 0 mantem somente as quebras explicitas do texto. */
+/* Quebra por largura de caixa com a mesma metrica Arial do MTEXT
+   (quebrarMtextRuns), para a caixa de selecao e o editor inline acompanharem
+   a largura real do texto desenhado. largura <= 0 mantem somente as quebras
+   explicitas do texto. */
 export function envolverTexto(texto, largura, h) {
-  const base = String(texto == null ? "" : texto).replace(/\r/g, "").split("\n");
-  const hh = Math.max(0.01, Number(h) || 2.5);
+  const base = String(texto == null ? "" : texto).replace(/\r/g, "");
   const larg = Number(largura) > 0 ? Number(largura) : 0;
-  if (!larg) return base;
-  const charW = hh * 0.62;
-  const maxChars = Math.max(1, Math.floor((larg + 1e-9) / charW));
-  const out = [];
-  for (const par of base) {
-    if (!par) { out.push(""); continue; }
-    const palavras = par.split(/\s+/).filter(Boolean);
-    let linha = "";
-    const fechar = () => { if (linha !== "") { out.push(linha); linha = ""; } };
-    for (const pal of palavras) {
-      if (pal.length > maxChars) {
-        if (linha) fechar();
-        let resto = pal;
-        while (resto.length > maxChars) { out.push(resto.slice(0, maxChars)); resto = resto.slice(maxChars); }
-        linha = resto;
-        continue;
-      }
-      if (!linha) linha = pal;
-      else if ((linha.length + 1 + pal.length) <= maxChars) linha += " " + pal;
-      else { fechar(); linha = pal; }
-    }
-    fechar();
-  }
-  return out.length ? out : [""];
+  if (!larg) return base.split("\n");
+  const hh = Math.max(0.01, Number(h) || 2.5);
+  return quebrarMtextRuns([{ t: base, aci: null }], larg, hh)
+    .map((rs) => rs.map((r) => r.t).join(""));
 }
 
 /* Caixa do texto em coordenadas locais do mundo (y para cima), relativa a
@@ -71,8 +54,7 @@ export function caixaTexto(t) {
   const h = Math.max(0.01, Number(t && t.h) || 2.5);
   const largura = Number(t && t.largura) > 0 ? Number(t.largura) : 0;
   const linhas = envolverTexto(t && t.texto, largura, h);
-  const charW = h * 0.62;
-  const natW = Math.max(0.01, ...linhas.map((l) => l.length)) * charW;
+  const natW = Math.max(0.01, ...linhas.map((l) => larguraMtextTexto(l, h)));
   const w = largura > 0 ? largura : natW;
   const lh = h * 1.35;
   const n = linhas.length;
@@ -85,7 +67,7 @@ export function caixaTexto(t) {
   let y0 = 0, y1 = totalH;
   if (va === "middle") { y0 = -totalH / 2; y1 = totalH / 2; }
   else if (va === "top") { y0 = -totalH; y1 = 0; }
-  return { linhas, w, natW, h, lh, n, totalH, x0, x1, y0, y1, largura, charW, ha, va };
+  return { linhas, w, natW, h, lh, n, totalH, x0, x1, y0, y1, largura, ha, va };
 }
 
 /* Converte ponto local (x a direita, y para cima) em mundo com rotacao e ancora. */
@@ -100,4 +82,263 @@ export function mundoParaLocal(t, wx, wy) {
   const c = Math.cos(r), s = Math.sin(r);
   const dx = wx - (Number(t && t.x) || 0), dy = wy - (Number(t && t.y) || 0);
   return [dx * c + dy * s, -dx * s + dy * c];
+}
+
+/* --------------------- MTEXT importado (DXF/DWG) ------------------------- */
+/* Fator cap/em da Arial: o texto e desenhado com altura de maiuscula igual a h
+   do DXF (mesma referencia do nanoCAD/CadSuite). */
+export const FATOR_CAP_ARIAL = 0.7163;
+/* Entrelinha base do MTEXT: h * (5/3) * fator44. Em 0.81 (padrao CadSuite)
+   resulta em 1.35*h, a mesma distancia usada nas anotacoes do CadSuite. */
+export const FATOR_ENTRELINHA_MTEXT = 5 / 3;
+export const FATOR_LINHA_PADRAO_MTEXT = 0.81;
+const FATOR_LARGURA_MTEXT = 1.0244;
+
+/* Largura Arial (em unidades de mundo) calibrada pelos ActualWidth do DXF. */
+export function larguraMtextTexto(txt, h) {
+  const s = String(txt == null ? "" : txt);
+  if (!s) return 0;
+  let soma = 0;
+  for (let i = 0; i < s.length; i++) soma += larguraCaractereArial(s[i]);
+  return (soma / 1000) * Math.max(0.01, Math.abs(Number(h) || 0)) * (4 / 3) * FATOR_LARGURA_MTEXT;
+}
+
+function limparRunsMtext(runs) {
+  // Remove espacos antes de quebra de linha e nas pontas (como o CadSuite).
+  const out = [];
+  for (const r of runs) {
+    if (!r || !r.t) continue;
+    const t = String(r.t).replace(/[ \t]+\n/g, "\n");
+    if (!t) continue;
+    const last = out[out.length - 1];
+    if (last && last.aci === r.aci) last.t += t;
+    else out.push({ t, aci: r.aci });
+  }
+  while (out.length) {
+    out[0].t = out[0].t.replace(/^[ \t]+/, "");
+    if (out[0].t) break;
+    out.shift();
+  }
+  while (out.length) {
+    out[out.length - 1].t = out[out.length - 1].t.replace(/[ \t]+$/, "");
+    if (out[out.length - 1].t) break;
+    out.pop();
+  }
+  return out;
+}
+
+/* Interpreta o conteudo cru de MTEXT: codigos \\P, \\~, \\C<aci>;, grupos {},
+   \\U+XXXX, \\S...^...; e demais formatacoes. Retorna texto puro e runs ACI. */
+export function parseMtextDxf(raw) {
+  const runs = [];
+  let aci = null;
+  const pilha = [];
+  const push = (ch) => {
+    if (!ch) return;
+    const last = runs[runs.length - 1];
+    if (last && last.aci === aci) last.t += ch;
+    else runs.push({ t: ch, aci });
+  };
+  const s = String(raw == null ? "" : raw);
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "{") { pilha.push(aci); continue; }
+    if (ch === "}") { aci = pilha.length ? pilha.pop() : null; continue; }
+    if (ch === "\\") {
+      const nx = s[i + 1];
+      if (nx === undefined) { push("\\"); break; }
+      if (nx === "P") { push("\n"); i++; continue; }
+      if (nx === "~") { push(" "); i++; continue; }
+      if (nx === "\\" || nx === "{" || nx === "}") { push(nx); i++; continue; }
+      if (nx === "U" && s[i + 2] === "+") {
+        const hex = s.slice(i + 3, i + 7);
+        if (/^[0-9a-fA-F]{4}$/.test(hex)) { push(String.fromCharCode(parseInt(hex, 16))); i += 6; continue; }
+      }
+      if (nx === "L" || nx === "l" || nx === "O" || nx === "o" || nx === "K" || nx === "k") { i++; continue; }
+      if (nx === "S") {
+        const fimS = s.indexOf(";", i + 2);
+        if (fimS > 0) {
+          let dentro = s.slice(i + 2, fimS).replace(/\\([\\{}])/g, "$1");
+          const sep = dentro.includes("^") ? "^" : dentro.includes("#") ? "#" : "/";
+          push(dentro.split(sep).join("/"));
+          i = fimS; continue;
+        }
+      }
+      if (nx === "N") { push("\n"); i++; continue; }
+      // Codigos de formatacao com parametro ate ';' (C, f, H, W, Q, T, A, p...)
+      let j = i + 1, fim = -1;
+      while (j < s.length && j < i + 80) {
+        if (s[j] === ";") { fim = j; break; }
+        if (s[j] === "\\" || s[j] === "{") break;
+        j++;
+      }
+      if (fim > i + 1) {
+        if (nx === "C") {
+          const n = parseInt(s.slice(i + 2, fim), 10);
+          aci = Number.isFinite(n) && n >= 1 && n <= 255 && n !== 256 ? n : null;
+        }
+        i = fim; continue;
+      }
+      // Barra invertida solta: mantem o caractere seguinte.
+      push(nx); i++; continue;
+    }
+    push(ch);
+  }
+  const limpos = limparRunsMtext(runs);
+  return { texto: limpos.map((r) => r.t).join(""), runs: limpos };
+}
+
+/* Quebra os runs em linhas respeitando largura maxima (group 41) com a
+   metrica Arial. Cada linha e uma lista de runs { t, aci }. */
+export function quebrarMtextRuns(runs, larguraMax, h) {
+  const lista = Array.isArray(runs) && runs.length ? runs : [{ t: "", aci: null }];
+  const maxW = Number(larguraMax) > 0 ? Number(larguraMax) : 0;
+  const hh = Math.max(0.01, Math.abs(Number(h) || 0.5));
+  const peso = (ch) => larguraCaractereArial(ch);
+  const limiteUn = maxW > 0 ? (maxW / (hh * (4 / 3) * FATOR_LARGURA_MTEXT)) * 1000 : 0;
+  const chars = [];
+  for (const r of lista) for (const ch of String(r.t || "")) chars.push({ ch, aci: r.aci });
+  // Separa paragrafos em "\n".
+  const paragrafos = [];
+  let par = [];
+  for (const c of chars) {
+    if (c.ch === "\n") { paragrafos.push(par); par = []; }
+    else par.push(c);
+  }
+  paragrafos.push(par);
+  const linhasChars = [];
+  for (const p of paragrafos) {
+    if (!maxW) { linhasChars.push(p); continue; }
+    if (!p.length) { linhasChars.push([]); continue; }
+    const tokens = [];
+    let i = 0;
+    while (i < p.length) {
+      const esp = p[i].ch === " " || p[i].ch === "\t";
+      const arr = [];
+      while (i < p.length && ((p[i].ch === " " || p[i].ch === "\t") === esp)) { arr.push(p[i]); i++; }
+      tokens.push({ esp, chars: arr });
+    }
+    let linha = [];
+    let pesoLinha = 0;
+    let pendente = [];
+    let pesoPend = 0;
+    const empurrarLinha = () => { linhasChars.push(linha); linha = []; pesoLinha = 0; };
+    const colocarPalavra = (pal) => {
+      // Se a palavra cabe na linha atual, adiciona.
+      let pesoPal = 0;
+      for (const c of pal) pesoPal += peso(c.ch);
+      if (linha.length && pesoLinha + pesoPend + pesoPal <= limiteUn + 1e-6) {
+        for (const c of pendente) linha.push(c);
+        for (const c of pal) linha.push(c);
+        pesoLinha += pesoPend + pesoPal;
+        pendente = []; pesoPend = 0;
+        return;
+      }
+      if (linha.length) { empurrarLinha(); pendente = []; pesoPend = 0; }
+      // Linha vazia: quebra por caractere se a palavra exceder a largura.
+      if (pesoPal <= limiteUn + 1e-6) {
+        linha = pal.slice();
+        pesoLinha = pesoPal;
+        return;
+      }
+      let k = 0;
+      while (k < pal.length) {
+        let pesoAtual = 0;
+        let trecho = [];
+        while (k < pal.length) {
+          const pc = peso(pal[k].ch);
+          if (trecho.length && pesoAtual + pc > limiteUn + 1e-6) break;
+          trecho.push(pal[k]); pesoAtual += pc; k++;
+        }
+        if (k < pal.length) linhasChars.push(trecho);
+        else { linha = trecho; pesoLinha = pesoAtual; }
+      }
+    };
+    for (const tk of tokens) {
+      if (tk.esp) {
+        if (linha.length) { pendente = tk.chars.slice(); pesoPend = 0; for (const c of pendente) pesoPend += peso(c.ch); }
+        continue;
+      }
+      colocarPalavra(tk.chars);
+    }
+    linhasChars.push(linha);
+  }
+  const linhas = [];
+  for (const lc of linhasChars) {
+    const rs = [];
+    for (const c of lc) {
+      const last = rs[rs.length - 1];
+      if (last && last.aci === c.aci) last.t += c.ch;
+      else rs.push({ t: c.ch, aci: c.aci });
+    }
+    linhas.push(rs);
+  }
+  return linhas;
+}
+
+/* Layout completo de um prim t:"text" (TEXT/MTEXT/ATTRIB): linhas com runs,
+   largura, entrelinha, altura de caixa e posicoes de baseline no sistema
+   local (x para direita, y para cima) relativos ao ponto de insercao. */
+export function layoutTextoMundo(pr) {
+  const h = Math.max(0.01, Math.abs(Number(pr && pr.h) || 0.5));
+  const mtext = !!pr.mtext;
+  const txt = String(pr && pr.txt != null ? pr.txt : "");
+  const temRuns = Array.isArray(pr && pr.runs) && pr.runs.some((r) => r && r.aci != null);
+  let linhasRuns;
+  if (temRuns) {
+    linhasRuns = mtext && Number(pr.boxW) > 0
+      ? quebrarMtextRuns(pr.runs, Number(pr.boxW), h)
+      : quebrarMtextRuns(pr.runs, 0, h);
+  } else if (mtext && Number(pr.boxW) > 0) {
+    linhasRuns = quebrarMtextRuns([{ t: txt, aci: null }], Number(pr.boxW), h);
+  } else {
+    linhasRuns = txt.split("\n").map((l) => (l ? [{ t: l, aci: null }] : []));
+  }
+  if (!linhasRuns.length) linhasRuns = [[]];
+  const lf = mtext && Number(pr.lf) > 0 ? Number(pr.lf) : FATOR_LINHA_PADRAO_MTEXT;
+  const lh = h * FATOR_ENTRELINHA_MTEXT * lf;
+  const n = linhasRuns.length;
+  const ha = String(pr.halign || "left").toLowerCase();
+  const vaRaw = String(pr.valign || (mtext ? "top" : "alphabetic")).toLowerCase();
+  const va = vaRaw === "alphabetic" || vaRaw === "baseline" ? "alphabetic" :
+    vaRaw === "bottom" ? "bottom" : vaRaw === "middle" || vaRaw === "center" ? "middle" : "top";
+  const altBloco = (n - 1) * lh + h;
+  const linhas = [];
+  let wMax = 0;
+  for (let i = 0; i < n; i++) {
+    const runs = linhasRuns[i];
+    const texto = runs.map((r) => r.t).join("");
+    const w = larguraMtextTexto(texto, h);
+    if (w > wMax) wMax = w;
+    const startX = ha === "center" || ha === "middle" ? -w / 2 : ha === "right" ? -w : 0;
+    let baselineY = 0;
+    if (va === "top") baselineY = -h - i * lh;
+    else if (va === "middle") baselineY = altBloco / 2 - h - i * lh;
+    else if (va === "bottom") baselineY = -(n - 1 - i) * lh;
+    else baselineY = -i * lh; // alphabetic: primeira linha na ancora
+    linhas.push({ texto, runs, w, startX, baselineY });
+  }
+  return { n, linhas, lh, capH: h, altBloco, wMax, halign: ha, valign: va };
+}
+
+/* Bbox em mundo (com rotacao e insercao) do prim de texto, para selecao,
+   indice espacial e exportacao. */
+export function bboxTextoPrim(pr) {
+  const lay = layoutTextoMundo(pr);
+  const rot = ((Number(pr && pr.rot) || 0) * Math.PI) / 180;
+  const cr = Math.cos(rot), sr = Math.sin(rot);
+  const px = Number(pr && pr.p && pr.p[0]) || 0, py = Number(pr && pr.p && pr.p[1]) || 0;
+  let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+  for (const ln of lay.linhas) {
+    const topo = ln.baselineY + lay.capH;
+    const base = ln.baselineY;
+    for (const [lx, ly] of [[ln.startX, base], [ln.startX + ln.w, base], [ln.startX + ln.w, topo], [ln.startX, topo]]) {
+      const wx = px + lx * cr - ly * sr;
+      const wy = py + lx * sr + ly * cr;
+      if (wx < x1) x1 = wx; if (wx > x2) x2 = wx;
+      if (wy < y1) y1 = wy; if (wy > y2) y2 = wy;
+    }
+  }
+  if (!Number.isFinite(x1)) return { x1: px, y1: py, x2: px, y2: py, layout: lay };
+  return { x1, y1, x2, y2, layout: lay };
 }

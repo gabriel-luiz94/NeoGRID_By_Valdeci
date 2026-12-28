@@ -53,8 +53,13 @@
     "allow-eproject-save-text",
     "allow-eproject-read-path",
     "allow-eproject-convert-dwg",
+    "allow-eproject-export-dwg",
+    "allow-eproject-cad-probe",
     "allow-eproject-http-post",
-    "allow-eproject-calcular"
+    "allow-eproject-mcp-stdio",
+    "allow-eproject-calcular",
+    "allow-eproject-blocks-load",
+    "allow-eproject-blocks-save"
   ],
   "remote": {
     "urls": [

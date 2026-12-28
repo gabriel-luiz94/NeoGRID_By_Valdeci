@@ -181,7 +181,7 @@ fn db_query_sync(app: &tauri::AppHandle, channel: &str, payload: &serde_json::Va
 
 // ---- build ----
 
-fn progress_json(event: &ProgressEvent) -> serde_json::Value {
+pub(crate) fn progress_json(event: &ProgressEvent) -> serde_json::Value {
     match event {
         ProgressEvent::Log(message) => serde_json::json!({"type": "log", "message": message}),
         ProgressEvent::Phase { phase, layer, file, file_number, file_count } => serde_json::json!({

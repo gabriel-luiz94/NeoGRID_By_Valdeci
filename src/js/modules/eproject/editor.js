@@ -5,12 +5,13 @@
 import { S, acharPoste, acharTrecho } from "./estado.js";
 import {
   snapshotEditavel, restaurarEditavel, revalidarEstruturas,
-  criarPoste, criarTrecho,
+  criarPoste, criarTrecho, clonarDados, snapshotsIguais,
 } from "./analise.js";
 import { descricaoFinal } from "./catalogo.js";
-import { anotacaoPoste, bboxAnotacao, ANOT, larguraTexto } from "./anotacao.js";
+import { anotacaoPoste, anotacaoCabo, bboxAnotacao, bboxAnotacaoCabo, contextoAnotacoesCabos, ANOT, larguraTexto } from "./anotacao.js";
 import { normalizarEstilo, normalizarHalign, normalizarValign } from "./texto.js";
 import { normalizarCor, parametrosCor } from "./cores.js";
+import { resolverBlocoPoste } from "./blocos-usuario.js";
 
 const CAMPOS_T = ["rede", "origem", "destino", "operacao", "condutor", "fases", "condutorRemover",
   "fasesRemover", "metragem", "metragemRemover", "textoOriginal", "distanciaGps", "distanciaTrena",
@@ -23,7 +24,7 @@ const CAMPOS_P = ["operacao", "tipo", "material", "altura", "esforco", "observac
   "situacaoEstrutura", "familiaEstrutura", "estruturaSugerida", "estruturaDeclarada", "anotacaoPos",
   "blocoRemovidoPos", "ramais", "guid", "anotacaoOriginal", "anotacaoOffset", "escalaAnotacao", "anotacaoBBox"];
 
-const copiar = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+const copiar = (v) => clonarDados(v);
 const horaAgora = () => new Date().toLocaleTimeString("pt-BR", { hour12: false });
 const chavePoste = (n) => "poste:" + n;
 const chaveTrecho = (i) => "trecho:" + i;
@@ -54,15 +55,21 @@ export function resetarEditor() {
   ed.mostrarDesenho = true;
   ed.mostrarAngulacao = false;
   ed.mostrarAncoras = true;
+  ed.danPick = [];
+  ed.danMedidas = [];
   ed.filtros = {
     anotacoes0: true, pontoFoto: true, redeUm: true,
     textosMapa: false, cercas: false, simbolos: false, trafos: false, arruamento: false,
   };
   ed.marquee = null;
   ed.arrastando = null;
+  ed.arrastandoMulti = null;
+  ed.arrastandoVp = null;
+  ed.viewportAtivo = null;
   ed.arrastandoAnot = null;
   ed.arrastandoAnotCabo = null;
   ed.arrastandoDxf = null;
+  ed.arrastandoCercaAnot = null;
   ed.dxfSel = null;
   ed.arrastandoRemovido = null;
   ed.textoSelecionado = null;
@@ -100,21 +107,17 @@ function pushHistorico(desc, snap) {
   ed.histIdx = ed.historico.length - 1;
 }
 
-function snapChave(snap) {
-  if (!snap) return "";
-  const { desenho, ...resto } = snap;
-  // Entidades desenhadas pelo usuario entram no undo/redo; o desenho base do
-  // DXF continua fora (volume alto e imutavel durante a edicao normal).
-  const usuario = (desenho || []).filter((e) => e && (e.usuario || e.layoutRef));
-  return JSON.stringify(resto) + "|u:" + JSON.stringify(usuario);
-}
 export function executar(desc, fn, ctx) {
   if (!S.projeto) return undefined;
   baseHistorico();
-  const antesJson = snapChave(snapshotEditavel(S.projeto));
+  // O snapshot atual (estado anterior) ja esta no topo do historico; nao
+  // precisamos clonar tudo de novo antes da edicao. Depois de fn(), basta um
+  // snapshot novo e comparar com o anterior.
+  const ed = S.editor;
+  const anterior = ed.historico[ed.histIdx] ? ed.historico[ed.histIdx].snap : null;
   const r = fn();
   const snap = snapshotEditavel(S.projeto);
-  if (snapChave(snap) === antesJson) return r;
+  if (anterior && snapshotsIguais(anterior, snap)) return r;
   pushHistorico(desc, snap);
   registrar(desc);
   if (ctx && ctx.after) ctx.after();
@@ -153,7 +156,11 @@ export function refazer(ctx) {
 export function iniciarTransacao() {
   const ed = S.editor;
   if (!S.projeto) return;
-  ed.transacao = { antes: snapshotEditavel(S.projeto), antesJson: snapChave(snapshotEditavel(S.projeto)) };
+  baseHistorico();
+  // Reaproveita o snapshot do topo do historico (estado atual) como "antes";
+  // a transacao so e descartada se o gesto for cancelado.
+  const atual = ed.historico[ed.histIdx] ? ed.historico[ed.histIdx].snap : null;
+  ed.transacao = { antes: atual || snapshotEditavel(S.projeto) };
 }
 export function finalizarTransacao(desc, ctx) {
   const ed = S.editor;
@@ -161,7 +168,7 @@ export function finalizarTransacao(desc, ctx) {
   const t = ed.transacao;
   const snap = snapshotEditavel(S.projeto);
   ed.transacao = null;
-  if (snapChave(snap) === t.antesJson) return false;
+  if (snapshotsIguais(t.antes, snap)) return false;
   pushHistorico(desc, snap);
   registrar(desc);
   if (ctx && ctx.after) ctx.after();
@@ -561,10 +568,14 @@ export function entidadeVisivel(ent) {
   if (f.cercas && up === "CERCA") return false;
   if (f.simbolos && up === "SIMBOLOS") return false;
   if (f.trafos && up === "TRAFO") return false;
+  if (f.arruamento && (ent.origemUsuario === "arruamento" || up === "ARRUAMENTO")) return false;
   return true;
 }
 
 function blocoOficial(p) {
+  if (!p) return null;
+  const resolvido = resolverBlocoPoste(p, p.operacao);
+  if (resolvido && resolvido.prims && resolvido.prims.length) return resolvido;
   const nome = p.blocoCadsuite || "";
   return (S.projeto && S.projeto.blocosCadsuite && S.projeto.blocosCadsuite[nome]) || null;
 }
@@ -588,6 +599,7 @@ function bboxPrimsEnt(ent) {
   for (const pr of ent.prims || []) {
     if (pr.t === "poly") for (const q of pr.pts || []) add(q[0], q[1]);
     else if (pr.t === "circle") { add(pr.c[0] - pr.r, pr.c[1] - pr.r); add(pr.c[0] + pr.r, pr.c[1] + pr.r); }
+    else if (pr.t === "viewport") { add(pr.x - pr.w / 2, pr.y - pr.h / 2); add(pr.x + pr.w / 2, pr.y + pr.h / 2); }
     else if (pr.t === "point") add(pr.p[0], pr.p[1]);
     else if (pr.t === "text") {
       const linhas = String(pr.txt || "").split(/\r?\n/);
@@ -611,16 +623,11 @@ function obstaculosAnotacao() {
     const r = bboxRotacionado(bb, p.x, p.y, p.rotacao || 0);
     lista.push({ x1: r.x1 - 0.3, y1: r.y1 - 0.3, x2: r.x2 + 0.3, y2: r.y2 + 0.3 });
   }
-  for (const t of S.projeto?.trechos || []) {
-    const pts = pontoTrecho(t);
-    if (!pts) continue;
-    lista.push({
-      x1: Math.min(pts[0][0], pts[1][0]) - 0.4, y1: Math.min(pts[0][1], pts[1][1]) - 0.4,
-      x2: Math.max(pts[0][0], pts[1][0]) + 0.4, y2: Math.max(pts[0][1], pts[1][1]) + 0.4,
-    });
-  }
   const addDesenho = (ents) => {
     for (const ent of ents || []) {
+      // Anotacoes vinculadas (que serao reposicionadas) e o arruamento nao
+      // sao obstaculos fixos.
+      if (!ent || ent.vinculoProjeto || ent.origemUsuario === "arruamento") continue;
       if (!entidadeVisivel(ent)) continue;
       const bb = bboxPrimsEnt(ent);
       if (bb) lista.push(bb);
@@ -638,6 +645,20 @@ export function organizarAnotacoes() {
   const obstaculos = obstaculosAnotacao();
   const colocadas = [];
   let total = 0;
+  const caixaComFolga = (b, f = 0.35) => ({ x1: b.x1 - f, y1: b.y1 - f, x2: b.x2 + f, y2: b.y2 + f });
+  const pontuar = (box, custoExtra) => {
+    let score = custoExtra;
+    const cx = caixaComFolga(box, 0.2);
+    for (const ob of obstaculos) {
+      const a = areaIntersec(cx, ob);
+      if (a > 0) score += a * 10 + 0.5;
+    }
+    for (const ob of colocadas) {
+      const a = areaIntersec(cx, ob);
+      if (a > 0) score += a * 60 + 8;
+    }
+    return score;
+  };
   const postes = S.projeto.postes.slice().sort((a, b) => (b.estruturasTodas?.().length || 0) - (a.estruturasTodas?.().length || 0));
   for (const p of postes) {
     const bl = blocoOficial(p);
@@ -661,23 +682,63 @@ export function organizarAnotacoes() {
       const an = anotacaoPoste(p, { ...ctxBase, pos: [cand.cx, cand.cy] });
       const box = bboxAnotacao(an);
       if (!box) continue;
-      let score = cand.custoExtra;
-      for (const ob of obstaculos) {
-        const a = areaIntersec(box, ob);
-        if (a > 0) score += a * 12;
-      }
-      for (const ob of colocadas) {
-        const a = areaIntersec(box, ob);
-        if (a > 0) score += a * 40 + 4;
-      }
-      // distancia do centro da anotacao ate o poste
-      score += Math.hypot(cand.cx - p.x, cand.cy - p.y) * 0.08;
+      const score = pontuar(box, cand.custoExtra) + Math.hypot(cand.cx - p.x, cand.cy - p.y) * 0.08;
       if (score < melhorScore) { melhorScore = score; melhor = { box, centro: [cand.cx, cand.cy], custoExtra: cand.custoExtra }; }
     }
     if (melhor) {
       p.anotacaoPos = [Math.round(melhor.centro[0] * 100) / 100, Math.round(melhor.centro[1] * 100) / 100];
       p.anotacaoOriginal = false;
-      colocadas.push({ x1: melhor.box.x1 - 0.35, y1: melhor.box.y1 - 0.35, x2: melhor.box.x2 + 0.35, y2: melhor.box.y2 + 0.35 });
+      colocadas.push(caixaComFolga(melhor.box));
+      total++;
+    }
+  }
+  // Cabos: evita sobreposicao entre anotacoes de cabo, de poste e demais
+  // elementos. Cabos com anotacao original passam a usar a anotacao gerada
+  // na posicao escolhida.
+  const infoCabos = contextoAnotacoesCabos(S.projeto.trechos);
+  for (let ti = 0; ti < S.projeto.trechos.length; ti++) {
+    const t = S.projeto.trechos[ti];
+    const pts = pontoTrecho(t);
+    if (!pts) continue;
+    const info = infoCabos.get(t) || { indice: 0, totalMt: 0, totalBt: 0, mostrarMetragem: true };
+    const esc = Math.max(0.25, Math.min(4, Number(t.escalaAnotacao) || 1));
+    const mk = (pos) => anotacaoCabo(t, {
+      ini: pts[0], fim: pts[1], indice: info.indice, totalMt: info.totalMt, totalBt: info.totalBt,
+      mostrarMetragem: info.mostrarMetragem, pos, escala: esc,
+    });
+    const padrao = mk(null);
+    if (!padrao || !Array.isArray(padrao.ancora)) continue;
+    const base = [padrao.ancora[0], padrao.ancora[1]];
+    const dx = pts[1][0] - pts[0][0], dy = pts[1][1] - pts[0][1];
+    const comp = Math.hypot(dx, dy) || 1;
+    const tx = dx / comp, ty = dy / comp;
+    const nx = t.rede === "MT" ? -ty : ty, ny = t.rede === "MT" ? tx : -tx;
+    const inv = 1 / Math.SQRT2;
+    const dirs = [
+      [nx, ny], [-nx, -ny], [tx, ty], [-tx, -ty],
+      [(nx + tx) * inv, (ny + ty) * inv], [(nx - tx) * inv, (ny - ty) * inv],
+      [(-nx + tx) * inv, (-ny + ty) * inv], [(-nx - tx) * inv, (-ny - ty) * inv],
+    ];
+    const candidatos = [{ x: base[0], y: base[1], custoExtra: 0 }];
+    for (const d of [3.5, 7, 11, 16, 23, 32]) {
+      const dist = d * esc;
+      for (const [ux, uy] of dirs) {
+        candidatos.push({ x: base[0] + ux * dist, y: base[1] + uy * dist, custoExtra: dist * 0.22 });
+      }
+    }
+    let melhor = null, melhorScore = Infinity;
+    for (const cand of candidatos) {
+      const an = mk([Math.round(cand.x * 100) / 100, Math.round(cand.y * 100) / 100]);
+      if (!an) continue;
+      const box = bboxAnotacaoCabo(an);
+      if (!box) continue;
+      const score = pontuar(box, cand.custoExtra) + Math.hypot(cand.x - base[0], cand.y - base[1]) * 0.05;
+      if (score < melhorScore) { melhorScore = score; melhor = { box, pos: [cand.x, cand.y] }; }
+    }
+    if (melhor) {
+      t.anotacaoPos = [Math.round(melhor.pos[0] * 100) / 100, Math.round(melhor.pos[1] * 100) / 100];
+      t.anotacaoOriginal = false;
+      colocadas.push(caixaComFolga(melhor.box));
       total++;
     }
   }
@@ -702,6 +763,21 @@ export { chavePoste, chaveTrecho };
 
 
 /* ------------------------------------------------------------ MTEXT livre -- */
+/* Runs ACI (cor parcial): [{t, aci|null}]; null quando nao ha cor parcial. */
+export function normalizarRunsTexto(runs) {
+  if (!Array.isArray(runs) || !runs.length) return null;
+  const out = [];
+  for (const r of runs) {
+    if (!r || r.t == null || String(r.t) === "") continue;
+    const n = r.aci != null ? Number(r.aci) : null;
+    const aci = Number.isFinite(n) && n >= 1 && n <= 255 ? Math.round(n) : null;
+    const last = out[out.length - 1];
+    if (last && last.aci === aci) last.t += String(r.t);
+    else out.push({ t: String(r.t), aci });
+  }
+  if (!out.length) return null;
+  return out.some((r) => r.aci != null) ? out : null;
+}
 export function adicionarTextoEditor(dados) {
   if (!S.projeto) return null;
   if (!Array.isArray(S.projeto.textos)) S.projeto.textos = [];
@@ -711,7 +787,7 @@ export function adicionarTextoEditor(dados) {
     x: Number(dados.x) || 0, y: Number(dados.y) || 0,
     rot: Number(dados.rot) || 0, h: Number(dados.h) > 0 ? Number(dados.h) : 2.5,
     cor: cCor.aci, rgb: cCor.rgb, trueColor: cCor.trueColor,
-    texto: String(dados.texto || ""), layer: "TEXTOS",
+    texto: String(dados.texto || ""), runs: normalizarRunsTexto(dados.runs), layer: "TEXTOS",
     estilo: normalizarEstilo(dados.estilo),
     halign: dados.halign != null ? normalizarHalign(dados.halign) : "center",
     valign: dados.valign != null ? normalizarValign(dados.valign) : "middle",
@@ -733,6 +809,7 @@ export function atualizarTextoEditor(idx, dados) {
     t.cor = c.aci; t.rgb = c.rgb; t.trueColor = c.trueColor;
   }
   if (dados.texto != null) t.texto = String(dados.texto);
+  if (dados.runs !== undefined) t.runs = normalizarRunsTexto(dados.runs);
   if (dados.estilo != null) t.estilo = normalizarEstilo(dados.estilo);
   if (dados.halign != null) t.halign = normalizarHalign(dados.halign);
   if (dados.valign != null) t.valign = normalizarValign(dados.valign);
@@ -816,4 +893,164 @@ export function adicionarEntidadeDesenho(ent) {
   S.projeto.desenho.push(ent);
   S.projeto._desenhoRev = (S.projeto._desenhoRev || 0) + 1;
   return ent;
+}
+
+/* ------------------------------------------------- arruamento editavel ---- */
+export function criarEntidadeArruamento(pts, cor = 7) {
+  const ent = entidadeUsuario("LWPOLYLINE", [primPolyUsuario(pts, true, cor)]);
+  ent.camada = "ARRUAMENTO";
+  ent.origemUsuario = "arruamento";
+  return ent;
+}
+export function criarTextoArruamento(nm) {
+  const pr = {
+    t: "text", txt: String(nm && nm.texto || ""),
+    p: [r4(nm && nm.x), r4(nm && nm.y)],
+    h: Number(nm && nm.h) > 0 ? Number(nm.h) : 2.5,
+    rot: Number(nm && nm.rot) || 0,
+    halign: "center", valign: "middle", style: "CADSUITE",
+    ...parametrosCor(8),
+  };
+  return {
+    tipo: "MTEXT", camada: "ARRUAMENTO", bloco: "", insercao: null,
+    usuario: true, origemUsuario: "arruamento", uid: idEntidadeUsuario(), prims: [pr],
+  };
+}
+/* Substitui as entidades do arruamento em projeto.desenho. Deve rodar dentro
+   de uma transacao do editor para desfazer/refazer funcionarem. */
+export function substituirEntidadesArruamento(arruamento) {
+  if (!S.projeto) return 0;
+  const atuais = S.projeto.desenho || [];
+  const restantes = atuais.filter((e) => !(e && e.origemUsuario === "arruamento"));
+  const novas = [];
+  for (const pts of (arruamento && arruamento.polylines) || []) {
+    if (!pts || pts.length < 3) continue;
+    novas.push(criarEntidadeArruamento(pts));
+  }
+  for (const nm of (arruamento && arruamento.nomes) || []) {
+    if (!nm || !String(nm.texto || "").trim()) continue;
+    novas.push(criarTextoArruamento(nm));
+  }
+  S.projeto.desenho = restantes.concat(novas);
+  S.projeto._desenhoRev = (S.projeto._desenhoRev || 0) + 1;
+  return novas.length;
+}
+
+/* ------------------------------------------------- TRIM (contorno) -------- */
+function pontoEmPoligonoXy(x, y, poly) {
+  let dentro = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0], yi = poly[i][1], xj = poly[j][0], yj = poly[j][1];
+    if (((yi > y) !== (yj > y)) && (x < ((xj - xi) * (y - yi)) / ((yj - yi) || 1e-12) + xi)) dentro = !dentro;
+  }
+  return dentro;
+}
+function interseccoesSegmentoBorda(p, q, poly) {
+  const out = [];
+  const rx = q[0] - p[0], ry = q[1] - p[1];
+  const rl2 = rx * rx + ry * ry;
+  if (rl2 < 1e-18) return out;
+  const add = (t) => { if (t > 1e-9 && t < 1 - 1e-9) out.push(t); };
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    const sx = b[0] - a[0], sy = b[1] - a[1];
+    const den = rx * sy - ry * sx;
+    const qpx = a[0] - p[0], qpy = a[1] - p[1];
+    if (Math.abs(den) > 1e-12) {
+      const t = (qpx * sy - qpy * sx) / den;
+      const u = (qpx * ry - qpy * rx) / den;
+      if (t > -1e-9 && t < 1 + 1e-9 && u > -1e-9 && u < 1 + 1e-9) add(t);
+    } else if (Math.abs(qpx * ry - qpy * rx) < 1e-9) {
+      // Colinear: as pontas da borda tambem quebram o segmento.
+      add(((a[0] - p[0]) * rx + (a[1] - p[1]) * ry) / rl2);
+      add(((b[0] - p[0]) * rx + (b[1] - p[1]) * ry) / rl2);
+    }
+  }
+  return out;
+}
+/* Extrai os poligonos fechados (polilinhas fechadas e circulos) usados como
+   contornos de corte do TRIM. */
+export function poligonosDeCorte(cortes) {
+  const out = [];
+  for (const ent of cortes || []) {
+    if (!ent || !Array.isArray(ent.prims)) continue;
+    for (const pr of ent.prims) {
+      if (!pr) continue;
+      if (pr.t === "poly" && pr.closed && Array.isArray(pr.pts) && pr.pts.length >= 3) {
+        out.push(pr.pts.map((q) => [q[0], q[1]]));
+      } else if (pr.t === "circle" && Number(pr.r) > 0) {
+        const pts = [];
+        const n = 48;
+        for (let i = 0; i < n; i++) {
+          const a = (i / n) * Math.PI * 2;
+          pts.push([pr.c[0] + Math.cos(a) * pr.r, pr.c[1] + Math.sin(a) * pr.r]);
+        }
+        out.push(pts);
+      }
+    }
+  }
+  return out;
+}
+/* Apara a entidade removendo os trechos das polilinhas que ficam dentro dos
+   poligonos de corte. Retorna { ent, alterada, removida }; nao muta a original
+   (o historico guarda referencias, entao a entidade nova substitui a antiga). */
+export function apararEntidadeComPoligonos(ent, poligonos) {
+  const polys = (poligonos || []).filter((p) => p && p.length >= 3);
+  if (!ent || !Array.isArray(ent.prims) || !polys.length) return { ent, alterada: false, removida: false };
+  const rr = (v) => Math.round(v * 10000) / 10000;
+  const novosPrims = [];
+  let alterada = false;
+  for (const pr of ent.prims) {
+    if (!pr || pr.t !== "poly" || !Array.isArray(pr.pts) || pr.pts.length < 2) {
+      novosPrims.push(clonarDados(pr));
+      continue;
+    }
+    const pts = pr.pts;
+    const totalSeg = pr.closed && pts.length > 2 ? pts.length : pts.length - 1;
+    const saidas = [];
+    let corrente = [];
+    let mudouPrim = false;
+    const fecharCorrente = () => { if (corrente.length >= 2) saidas.push(corrente); corrente = []; };
+    for (let i = 0; i < totalSeg; i++) {
+      const p = pts[i], q = pts[(i + 1) % pts.length];
+      const ts = [0, 1];
+      for (const poly of polys) {
+        for (const t of interseccoesSegmentoBorda(p, q, poly)) ts.push(t);
+      }
+      ts.sort((a, b) => a - b);
+      const uniq = [];
+      for (const t of ts) { if (!uniq.length || Math.abs(t - uniq[uniq.length - 1]) > 1e-9) uniq.push(t); }
+      for (let k = 0; k + 1 < uniq.length; k++) {
+        const t0 = uniq[k], t1 = uniq[k + 1];
+        if (t1 - t0 < 1e-9) continue;
+        const a = [p[0] + (q[0] - p[0]) * t0, p[1] + (q[1] - p[1]) * t0];
+        const b = [p[0] + (q[0] - p[0]) * t1, p[1] + (q[1] - p[1]) * t1];
+        const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+        if (polys.some((poly) => pontoEmPoligonoXy(m[0], m[1], poly))) {
+          mudouPrim = true;
+          fecharCorrente();
+          continue;
+        }
+        if (!corrente.length) corrente = [a, b];
+        else {
+          const ult = corrente[corrente.length - 1];
+          if (Math.hypot(ult[0] - a[0], ult[1] - a[1]) <= 1e-7) corrente.push(b);
+          else { fecharCorrente(); corrente = [a, b]; }
+        }
+      }
+    }
+    fecharCorrente();
+    if (!mudouPrim) { novosPrims.push(clonarDados(pr)); continue; }
+    alterada = true;
+    for (const seg of saidas) {
+      const np = clonarDados(pr);
+      np.pts = seg.map(([x, y]) => [rr(x), rr(y)]);
+      np.closed = false;
+      novosPrims.push(np);
+    }
+  }
+  if (!alterada) return { ent, alterada: false, removida: false };
+  const nova = clonarDados(ent);
+  nova.prims = novosPrims;
+  return { ent: nova, alterada: true, removida: novosPrims.length === 0 };
 }

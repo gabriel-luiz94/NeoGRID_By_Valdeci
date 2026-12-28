@@ -6,7 +6,7 @@ use super::*;
 // ---- Login (Supabase Auth) ----
 
 /// Só aceita URL de projeto Supabase: o command não pode virar proxy aberto.
-fn auth_url(base: &str, path: &str) -> Result<String, String> {
+pub(crate) fn auth_url(base: &str, path: &str) -> Result<String, String> {
     let host = base
         .trim()
         .trim_end_matches('/')
@@ -28,7 +28,7 @@ fn auth_url(base: &str, path: &str) -> Result<String, String> {
     Ok(format!("https://{host}/{path}"))
 }
 
-fn auth_request_sync(
+pub(crate) fn auth_request_sync(
     method: &str,
     base: &str,
     path: &str,

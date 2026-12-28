@@ -29,9 +29,13 @@ export function criarEditorEstado() {
       textosMapa: false, cercas: false, simbolos: false, trafos: false, arruamento: false,
     },
     marquee: null, arrastandoAnot: null, arrastandoAnotCabo: null, arrastandoRemovido: null, textoSelecionado: null, textoDrag: null,
-    arrastando: null, arrastandoDxf: null, dxfSel: null,
+    arrastando: null, arrastandoDxf: null, arrastandoCercaAnot: null, dxfSel: null,
     pendenteCabo: null,
     pendenteDesenho: null,
+    pendenteViewport: null,
+    cercaDesenho: null,
+    cercaSel: [],
+    cercaCfg: { tipo: "TR", fios: 10, fio: "FF", fios2: 10, fio2: "FF", espacamento: 300, noInicio: true },
     corDesenho: 7,
     espacoAtivo: "modelo",
     viewsPorEspaco: {},
@@ -59,8 +63,9 @@ export const S = {
   filtroCabo: "todos",
   opcoes: { reconciliar: true, sugerirEstruturas: true, usarAnotacaoOriginal: false, toleranciaPoste: 5 },
   sidebarOculta: false,
+  sidebarManual: false,
   sidebarLargura: 470,
-  calculo: { resultado: null, carregando: false, erro: null, mostrarVisual: true, mostrarAngulos: true, area: "urbana", filtro: "todos", selecionado: null, desatualizado: false },
+  calculo: { resultado: null, carregando: false, erro: null, mostrarVisual: true, mostrarAngulos: true, area: "urbana", filtro: "todos", selecionado: null, desatualizado: false, porPoste: null },
   mapa: { on: false, fonte: "esri", opacidade: 60, baseOn: false, baseOpacidade: 55, fundoClaro: false },
   base: null,
   baseRevisao: null,
@@ -74,8 +79,8 @@ export const S = {
   picks: { postes: [], cabos: [], anotacoes: [], anotCabo: [], anotDxf: [], entidades: [], grips: [] },
   rot: { ativo: false, numero: null, original: 0, offset: null },
   ia: {
-    msgs: [], enviando: false,
-    cfg: { apiKey: "", model: "deepseek-v4.1-flash", baseUrl: "https://opencode.ai/inference/openai/v1" },
+    msgs: [], enviando: false, ouvindo: false,
+    cfg: { apiKey: "", model: "deepseek-v4.1-flash", baseUrl: "https://opencode.ai/inference/openai/v1", mcp: [] },
   },
   tiles: null,
   raf: null,
@@ -117,7 +122,8 @@ export function carregarPreferencias() {
     const ia = JSON.parse(localStorage.getItem(LS.ia) || "null");
     if (ia) Object.assign(S.ia.cfg, ia);
   } catch (e) { /* */ }
-  try { S.sidebarOculta = localStorage.getItem(LS.sidebar) === "1"; } catch (e) { /* */ }
+  S.sidebarOculta = false;
+  S.sidebarManual = false;
   try {
     const w = Number(localStorage.getItem("neogrid_eproject_sidebar_w") || "0");
     if (Number.isFinite(w) && w >= 260 && w <= 1600) S.sidebarLargura = w;
@@ -176,6 +182,11 @@ export function sincronizarPreferenciasUI() {
     $("#epIaModel").value = S.ia.cfg.model || "";
     $("#epIaBase").value = S.ia.cfg.baseUrl || "";
     $("#epIaModelBadge").textContent = S.ia.cfg.model ? "· " + S.ia.cfg.model : "";
+    const mcpEl = $("#epIaMcp");
+    if (mcpEl && document.activeElement !== mcpEl) {
+      const lista = Array.isArray(S.ia.cfg.mcp) ? S.ia.cfg.mcp : [];
+      mcpEl.value = lista.length ? JSON.stringify(lista, null, 2) : "";
+    }
   }
 }
 

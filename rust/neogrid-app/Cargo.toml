@@ -23,4 +23,5 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 neogrid-query = { path = "../neogrid-query" }
 neogrid-build = { path = "../neogrid-build" }
 neogrid-calculo = { path = "../neogrid-calculo" }
+neogrid-cad = { path = "../neogrid-cad" }
 acadrust = { version = "0.6.9", default-features = false }

@@ -3,6 +3,7 @@
 
 import BLOCOS_CADSUITE from "./blocos-template.js";
 import { ehCamadaRede } from "./dxf.js";
+import { resolverBlocoPoste, mapaBlocosEfetivo } from "./blocos-usuario.js";
 import {
   descricaoFinal, sugerirEstruturas, apontarDivergencias,
 } from "./catalogo.js";
@@ -47,6 +48,8 @@ export function tipoBloco(tipo) {
 }
 export function blocoPoste(p, operacao) {
   const op = operacao || p.operacao;
+  const bl = resolverBlocoPoste(p, op);
+  if (bl && bl.nome) return bl.nome;
   const suf = op === "Manter" ? "E" : op === "Remover" ? "R" : "I";
   return `POSTE_${tipoBloco(p.tipo)}_${suf}`;
 }
@@ -59,6 +62,7 @@ export function normalizarOperacaoPoste(txt) {
 }
 export function normalizarOperacaoCabo(txt) {
   const t = String(txt || "").trim().toUpperCase();
+  if (t.includes("REALOC")) return "Realocando";
   if (t.includes("SUBSTITU")) return "Substituindo";
   if (t.includes("REMOV")) return "Removendo";
   if (t.includes("MANTER") || t.includes("EXIST")) return "Existente";
@@ -172,7 +176,8 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
     } : null,
     blocosOriginais: dxf ? { ...(dxf.blocosGeometria || {}) } : {},
     ltDefs: dxf ? { ...(dxf.ltDefs || {}) } : {},
-    blocosCadsuite: BLOCOS_CADSUITE,
+    camadasOrigem: dxf ? { ...(dxf.camadasOrigem || {}) } : {},
+    blocosCadsuite: mapaBlocosEfetivo(),
     textos: [],
     layouts: [],
     desenho: dxf ? (dxf.desenho || []).filter((e) => !camadaGerenciada(e)) : [],
@@ -516,21 +521,98 @@ const CAMPOS_TRECHO = ["rede", "origem", "destino", "operacao", "condutor", "fas
   "fonte", "inicio", "fim", "descricao", "descricaoRemover", "mapeamento", "mapeamentoRemover", "avisoCondutor",
   "guid", "anotacaoOriginal", "anotacaoPos", "anotacaoOffset", "escalaAnotacao", "anotacaoBBox"];
 
+/* Clonagem leve para snapshots: substitui JSON.parse(JSON.stringify(...)) por
+   copia recursiva de arrays/objetos simples, bem mais barata em edicoes frequentes.
+   Arrays/objetos sao independentes do historico; primitivas sao copiadas por valor. */
+export function clonarDados(v) {
+  if (v == null || typeof v !== "object") return v;
+  if (Array.isArray(v)) {
+    const out = new Array(v.length);
+    for (let i = 0; i < v.length; i++) out[i] = clonarDados(v[i]);
+    return out;
+  }
+  const out = {};
+  for (const k in v) {
+    if (Object.prototype.hasOwnProperty.call(v, k)) out[k] = clonarDados(v[k]);
+  }
+  return out;
+}
+
+function copiarValor(v) {
+  if (v === null || typeof v !== "object") return v;
+  if (Array.isArray(v)) {
+    let primitivo = true;
+    for (let i = 0; i < v.length; i++) {
+      const x = v[i];
+      if (x !== null && typeof x === "object") { primitivo = false; break; }
+    }
+    // Arrays de strings/numeros (estruturas, fases, coordenadas) sao copiados
+    // com slice(), sem a recursao de clonarDados.
+    if (primitivo) return v.slice();
+  }
+  return clonarDados(v);
+}
+function copiarCampos(d) {
+  const o = {};
+  for (const k in d) {
+    if (Object.prototype.hasOwnProperty.call(d, k)) o[k] = copiarValor(d[k]);
+  }
+  return o;
+}
+
+function igualValor(a, b) {
+  if (a === b) return true;
+  if (a == null || b == null) return false;
+  if (typeof a !== "object" || typeof b !== "object") return Number.isNaN(a) && Number.isNaN(b);
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!igualValor(a[i], b[i])) return false;
+    return true;
+  }
+  const ka = Object.keys(a), kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) {
+    if (!Object.prototype.hasOwnProperty.call(b, k) || !igualValor(a[k], b[k])) return false;
+  }
+  return true;
+}
+
+/* Compara dois snapshots sem serializar tudo em JSON. Mantem a semantica do
+   antigo snapChave: ignora o desenho base importado do DXF e compara apenas as
+   entidades criadas/editadas no editor. */
+export function snapshotsIguais(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.desenhoRev !== b.desenhoRev) return false;
+  if (!igualValor(a.textos, b.textos)) return false;
+  if (!igualValor(a.postes, b.postes)) return false;
+  if (!igualValor(a.trechos, b.trechos)) return false;
+  const da = a.desenho || [], db = b.desenho || [];
+  const ua = [], ub = [];
+  for (const e of da) if (e && (e.usuario || e.layoutRef)) ua.push(e);
+  for (const e of db) if (e && (e.usuario || e.layoutRef)) ub.push(e);
+  if (ua.length !== ub.length) return false;
+  for (let i = 0; i < ua.length; i++) if (!igualValor(ua[i], ub[i])) return false;
+  return true;
+}
+
 export function snapshotEditavel(projeto) {
-  const copiar = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
   return {
-    textos: copiar(projeto.textos || []),
+    textos: clonarDados(projeto.textos || []),
     desenho: (projeto.desenho || []).slice(),
     desenhoRev: projeto._desenhoRev || 0,
+    // Referencia (sem clonar): cada geracao cria um novo objeto de arruamento,
+    // entao desfazer/refazer restaura a versao anterior sem custo de copia.
+    arruamento: projeto.arruamento || null,
     postes: projeto.postes.map((p) => {
       const o = {};
-      for (const k of CAMPOS_POSTE) o[k] = copiar(p[k]);
-      o.baseVinculo = p.baseVinculo ? copiar(p.baseVinculo) : null;
+      for (const k of CAMPOS_POSTE) o[k] = copiarValor(p[k]);
+      o.baseVinculo = p.baseVinculo ? clonarDados(p.baseVinculo) : null;
       return o;
     }),
     trechos: projeto.trechos.map((t) => {
       const o = {};
-      for (const k of CAMPOS_TRECHO) o[k] = copiar(t[k]);
+      for (const k of CAMPOS_TRECHO) o[k] = copiarValor(t[k]);
       return o;
     }),
   };
@@ -538,11 +620,12 @@ export function snapshotEditavel(projeto) {
 
 export function restaurarEditavel(projeto, snap, semRevalidar) {
   if (!projeto || !snap) return;
-  projeto.postes = (snap.postes || []).map((d) => criarPoste(d));
-  projeto.trechos = (snap.trechos || []).map((d) => criarTrecho(d));
-  projeto.textos = JSON.parse(JSON.stringify(snap.textos || []));
+  projeto.postes = (snap.postes || []).map((d) => criarPoste(copiarCampos(d)));
+  projeto.trechos = (snap.trechos || []).map((d) => criarTrecho(copiarCampos(d)));
+  projeto.textos = clonarDados(snap.textos || []);
   if (Array.isArray(snap.desenho)) projeto.desenho = snap.desenho.slice();
   projeto._desenhoRev = snap.desenhoRev || 0;
+  projeto.arruamento = snap.arruamento || null;
   if (!semRevalidar) revalidarEstruturas(projeto);
 }
 
@@ -593,6 +676,7 @@ export function projetoParaJson(projeto) {
       escalaAnotacao: t.escalaAnotacao || 1,
     })),
     textos: projeto.textos || [],
+    camadasOrigem: projeto.camadasOrigem || {},
     layouts: (projeto.layouts || []).map((l) => ({
       nome: l.nome, arquivo: l.arquivo || "", bloco: l.bloco || "",
       entidades: (l.desenho || []).length,

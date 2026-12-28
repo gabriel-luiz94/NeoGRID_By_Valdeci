@@ -1,11 +1,13 @@
-/* Anotacao do poste no padrao CadSuite (mesma geometria para canvas e DXF):
-   - Instalar/Substituir: bolha de cantos arredondados (raio 0,5) + linha guia
-     do canto inferior da bolha ate o centro do poste;
-   - Manter/Remover: texto solto, sem bolha (com sublinhado no existente e X
-     vermelho no removido);
-   - Texto/bolha/guia na cor 7 (adaptativa: branco no escuro, preto no claro);
-   - Rotulo "Px" na cor 5 (azul), acima da bolha;
-   - Altura padrao de texto = 1,3 para tudo. */
+/* Anotacao do poste no padrao CadSuite (AnotacaoAtomica/Postes), mesma
+   geometria para canvas e DXF:
+   - Instalar: bolha apenas com estruturas (+ realocadas abaixo do divisor);
+     Px azul acima da bolha; barramento e ramais nao entram na bolha.
+   - Substituir: Px/barramento acima da bolha de instalar; removidas com X
+     unico fora da bolha; ramais verdes fora da bolha.
+   - Manter: texto solto (sem bolha principal); mini-bolha no instalar (+
+     realocacao) e X unico nas removidas; sublinhado + diagonal.
+   - Remover: texto solto com X unico nas estruturas/realocadas; ramais fora.
+   - Guia: reta unica da lateral/base da bolha (ou base do X) ate o centro. */
 
 export const ANOT = {
   alturaTexto: 1.3,
@@ -42,7 +44,7 @@ const LARGURAS_ARIAL = {
   "p": 556, "q": 556, "r": 333, "s": 500, "t": 278, "u": 556, "v": 500, "w": 722,
   "x": 500, "y": 500, "z": 500, "{": 334, "|": 260, "}": 334, "~": 584,
 };
-function larguraCaractereArial(ch) {
+export function larguraCaractereArial(ch) {
   const w = LARGURAS_ARIAL[ch];
   if (w != null) return w;
   // Acentos: usa a largura da letra base; demais simbolos caem na media.
@@ -161,154 +163,405 @@ export function escalaAnotacaoValida(v) {
   return Math.max(0.25, Math.min(4, n));
 }
 
-/* Monta a geometria completa da anotacao em coordenadas de mundo.
-   ctx: { x, y, rotacao, bloco? , semiLargura?, semiAltura? } */
+/* Linhas do campo principal "Estruturas" (codigo + estruturas, 3 por linha),
+   igual ao texto unico que o CadSuite guarda em PosteInput.Estruturas. */
+function linhasEstruturaBase(p) {
+  const codigo = String(p.codigoDescricao || "").trim();
+  const secao = estruturasDaAnotacao(p).filter((s) => String(s || "").trim().toUpperCase() !== codigo.toUpperCase());
+  const out = [];
+  const pareceCodigo = /^\d+(?:FV|D|R)$/i.test(codigo);
+  if (pareceCodigo) {
+    const itens = [codigo].concat(secao).filter(Boolean);
+    for (const l of dividir(itens, 3)) if (String(l || "").trim()) out.push(l);
+  } else {
+    if (codigo) out.push(codigo);
+    for (const l of dividir(secao, 3)) if (String(l || "").trim()) out.push(l);
+  }
+  return out;
+}
+
+function linhasDeLista(lista, porLinha = 3) {
+  const arr = (lista || []).map((x) => String(x == null ? "" : x).trim()).filter(Boolean);
+  return dividir(arr, porLinha).map((x) => String(x || "").trim()).filter(Boolean);
+}
+
+function caixaBolhaAnot(esqTexto, baseTexto, dirTexto, topoTexto, margemH, margemV) {
+  let esq = Math.min(esqTexto, dirTexto), dir = Math.max(esqTexto, dirTexto);
+  let base = Math.min(baseTexto, topoTexto), topo = Math.max(baseTexto, topoTexto);
+  esq -= margemH; dir += margemH; base -= margemV; topo += margemV;
+  const raio = Math.max(0, Math.min(ANOT.raioFilete, Math.min(dir - esq, topo - base) / 2 - 0.001));
+  return { esquerda: esq, direita: dir, base, topo, raio, largura: dir - esq, altura: topo - base };
+}
+
+/* Porte fiel do AnotacaoAtomica do CadSuite (Postes): bolha so com as
+   estruturas instaladas (+ realocadas com divisor), ramais/barramento fora
+   da bolha, mini-bolha no poste existente, X unico no removido e linha guia
+   saindo da lateral/base da bolha ate o centro do poste. */
 export function anotacaoPoste(p, ctx = {}) {
-  const x = Number(ctx.x ?? p.x) || 0;
-  const y = Number(ctx.y ?? p.y) || 0;
+  const posteX = Number(ctx.x ?? p.x) || 0;
+  const posteY = Number(ctx.y ?? p.y) || 0;
   const rotDeg = Number(ctx.rotacao ?? p.rotacao) || 0;
   const rot = (rotDeg * Math.PI) / 180;
+  const cosR = Math.cos(rot), sinR = Math.sin(rot);
   const esc = escalaAnotacaoValida(ctx.escala != null ? ctx.escala : p.escalaAnotacao);
   const h = ANOT.alturaTexto * esc;
-  const passo = h * ANOT.fatorEntrelinha;
   const hCaixa = h * ANOT.fatorCaixaTexto;
-  const comBolha = p.operacao === "Instalar" || p.operacao === "Substituir";
-
-  /* Secoes da anotacao:
-     - "bolha": texto principal (codigo/estruturas/barramento/ramais) e, apos o
-       divisor, as estruturas realocadas (REALOCAR/ESTRUTURAS_REALOCA);
-     - "removida": estruturas retiradas (Substituir) e realocadas retiradas
-       (REALOCAR_REMOVER), desenhadas riscadas com X abaixo da bolha;
-     - "texto": Manter/Remover (sem bolha), tudo empilhado. */
-  const linhas = [];
-  const add = (texto, cor, secao, opts = {}) => {
-    const t = String(texto == null ? "" : texto).trim();
-    if (!t) return;
-    linhas.push({ texto: t, cor, secao, riscado: !!opts.riscado, realoca: !!opts.realoca });
-  };
-  if (!comBolha) {
-    add(p.id, ANOT.corRotulo, "texto");
-    const codigoParece = /^\d+(?:FV|D|R)$/i.test(String(p.codigoDescricao || "").trim());
-    for (const item of linhasComCorPoste(p)) {
-      add(item.texto, item.cor, "texto", {
-        riscado: p.operacao === "Remover" &&
-          (item.grupo === "estrutura" || (codigoParece && item.grupo === "codigo")),
-      });
-    }
-  } else {
-    for (const item of linhasComCorPoste(p)) add(item.texto, item.cor, "bolha");
-  }
-  for (const t of linhasRealocaPoste(p)) {
-    add(t, ANOT.corTexto, comBolha ? "bolha" : "texto", { realoca: true });
-  }
-  if (comBolha && p.operacao === "Substituir") {
-    for (const t of linhasRemoverPoste(p)) add(t, ANOT.corTexto, "removida", { riscado: true });
-  }
-  for (const t of linhasRealocarRemoverPoste(p)) {
-    add(t, ANOT.corTexto, comBolha ? "removida" : "texto", { riscado: true });
-  }
-
-  const bolhaLinhas = linhas.filter((l) => l.secao === "bolha");
-  const removidas = linhas.filter((l) => l.secao === "removida");
-  const textW = Math.max(h * 0.5, ...linhas.map((l) => larguraTexto(l.texto, h)));
+  const passo = h * ANOT.fatorEntrelinha;
+  const margemX = ANOT.margemX * esc;
+  const margemY = ANOT.margemY * esc;
+  const gapSecoes = 0.6 * esc;
+  const gapRemovendo = 0.8 * esc;
+  const margemInstalar = 0.30 * esc;
+  const margemInstalarY = 0.15 * esc;
+  const afastamento = ANOT.afastamento;
+  const medir = (txt) => larguraTexto(txt, h);
+  const idPoste = String(p.id != null ? p.id : ("P" + (p.numero != null ? p.numero : ""))).trim() || "P?";
+  const barramento = String(p.baterramento || "").trim();
+  const ramais = linhasRamaisPoste(p);
+  const op = p.operacao === "Manter" ? "Manter" : p.operacao === "Remover" ? "Remover" : p.operacao === "Substituir" ? "Substituir" : "Instalar";
+  const camadaBase = op === "Instalar" ? "POSTE_INSTALANDO" : op === "Manter" ? "POSTE_EXISTENTE" : op === "Remover" ? "POSTE_REMOVENDO" : "POSTE_INSTALANDO";
   const semiLargura = Number(ctx.semiLargura) || 2.0;
   const semiAltura = Number(ctx.semiAltura) || 2.0;
-  const margemX = (comBolha ? ANOT.margemX : 0.15) * esc;
-  const margemY = (comBolha ? ANOT.margemY : 0.15) * esc;
-  const separacaoRemovidas = 0.44 * esc;
+  const projPoste = Math.abs(cosR) * semiLargura + Math.abs(sinR) * semiAltura;
+  const manual = Array.isArray(ctx.pos) && Number.isFinite(Number(ctx.pos[0])) && Number.isFinite(Number(ctx.pos[1]));
 
-  let boxW = textW + 2 * margemX;
-  let boxH, totalH;
-  if (comBolha) {
-    const nb = Math.max(1, bolhaLinhas.length);
-    const totalHb = (nb - 1) * passo + hCaixa;
-    boxH = totalHb + 2 * margemY;
-    // As linhas removidas ficam abaixo da bolha; a bolha permanece centrada
-    // na ancora (centro) da anotacao.
-    totalH = boxH;
-  } else {
-    const n = linhas.length;
-    boxH = Math.max(1, n - 1) * passo + hCaixa + 2 * margemY;
-    totalH = boxH;
-  }
+  const linhasL = [];
+  const riscosL = [];
+  const extrasL = [];
+  let bolhaL = null;
+  let divisorL = null;
+  let rotuloL = null;
+  let cx = 0, cy = 0;
+  let guiaDef = null;
+  let prepararGuia = null;
 
-  const projPoste = Math.abs(Math.cos(rot)) * semiLargura + Math.abs(Math.sin(rot)) * semiAltura;
-  const projBolha = Math.abs(Math.cos(rot)) * (boxW / 2) + Math.abs(Math.sin(rot)) * (totalH / 2);
-  const dist = projPoste + ANOT.afastamento + projBolha;
-  const posManual = Array.isArray(ctx.pos) && Number.isFinite(Number(ctx.pos[0])) && Number.isFinite(Number(ctx.pos[1]));
-  const cx = posManual ? Number(ctx.pos[0]) : x + Math.cos(rot) * dist;
-  const cy = posManual ? Number(ctx.pos[1]) : y + Math.sin(rot) * dist;
-  const left = cx - textW / 2;
-
-  const saida = {
-    tipo: comBolha ? "bolha" : "solta",
-    poste: { x, y },
-    centro: [cx, cy],
-    linhas: [],
-    bolha: null,
-    rotulo: null,
-    divisor: null,
-    guia: null,
-    sublinhado: null,
-    riscos: [],
-  };
-
-  const pushLinha = (l, ly) => {
+  const addLinha = (texto, xL, yL, opts = {}) => {
+    const t = String(texto == null ? "" : texto).trim();
+    if (!t) return null;
     const item = {
-      texto: l.texto, cor: l.cor, riscado: l.riscado, x: left, y: ly, h,
-      largura: larguraTexto(l.texto, h), realoca: !!l.realoca,
+      texto: t, cor: opts.cor != null ? opts.cor : 7,
+      riscado: !!opts.riscado, realoca: !!opts.realoca,
+      x: xL, y: yL, h, largura: medir(t),
+      camada: opts.camada || camadaBase,
     };
-    saida.linhas.push(item);
-    if (item.riscado) {
-      saida.riscos.push({
-        x1: item.x - 0.15, y1: item.y - h / 2 + 0.05,
-        x2: item.x + item.largura + 0.15, y2: item.y + h / 2 + 0.25,
-      });
-      saida.riscos.push({
-        x1: item.x - 0.15, y1: item.y + h / 2 + 0.25,
-        x2: item.x + item.largura + 0.15, y2: item.y - h / 2 + 0.05,
-      });
-    }
+    if (opts.grupo != null) item.grupo = opts.grupo;
+    linhasL.push(item);
+    return item;
   };
 
-  if (comBolha) {
-    const bTop = cy + totalH / 2;
-    const bBase = bTop - boxH;
-    const bLeft = cx - boxW / 2, bRight = cx + boxW / 2;
-    const raio = Math.max(0, Math.min(ANOT.raioFilete, Math.min(boxW, boxH) / 2 - 0.001));
-    saida.bolha = { esquerda: bLeft, direita: bRight, base: bBase, topo: bTop, raio, largura: boxW, altura: boxH };
-    saida.rotulo = { texto: p.id, cor: ANOT.corRotulo, x: bLeft, y: bTop + ANOT.folgaRotulo * esc, h, alinhamento: "bl" };
-
-    const primeiroRealoca = bolhaLinhas.findIndex((l) => l.realoca);
-    let ly = bTop - margemY - hCaixa / 2;
-    for (const l of bolhaLinhas) { pushLinha(l, ly); ly -= passo; }
-    if (primeiroRealoca > 0) {
-      const yAntes = bTop - margemY - hCaixa / 2 - (primeiroRealoca - 1) * passo;
-      const yDepois = bTop - margemY - hCaixa / 2 - primeiroRealoca * passo;
-      const yDiv = (yAntes + yDepois) / 2;
-      saida.divisor = { x1: bLeft, y1: yDiv, x2: bRight, y2: yDiv };
+  if (op === "Instalar") {
+    const estruturas = linhasEstruturaBase(p);
+    const instalar = estruturas.length ? estruturas : [String(p.codigoDescricao || "").trim() || idPoste];
+    const realocar = linhasRealocaPoste(p);
+    const nI = instalar.length, nR = realocar.length;
+    const bloco = (nI - 1) * passo + h + (nR ? gapSecoes + (nR - 1) * passo + h : 0);
+    const topoBloco = bloco / 2;
+    const baseInstala = topoBloco - ((nI - 1) * passo + h);
+    const divisorY = nR ? baseInstala - gapSecoes / 2 : null;
+    const centersI = [], centersR = [];
+    for (let i = 0; i < nI; i++) centersI.push(topoBloco - h / 2 - i * passo);
+    for (let j = 0; j < nR; j++) centersR.push(baseInstala - gapSecoes - h / 2 - j * passo);
+    const todos = centersI.concat(centersR);
+    const maxW = Math.max(h, ...instalar.map(medir), ...realocar.map(medir));
+    const left = -maxW / 2;
+    const topTexto = Math.max(...todos) + hCaixa / 2;
+    const baseTexto = Math.min(...todos) - hCaixa / 2;
+    bolhaL = caixaBolhaAnot(left, baseTexto, left + maxW, topTexto, margemX, margemY);
+    bolhaL.camada = camadaBase;
+    if (nR) divisorL = { x1: bolhaL.esquerda, y1: divisorY, x2: bolhaL.direita, y2: divisorY, camada: camadaBase };
+    centersI.forEach((yL, i) => addLinha(instalar[i], left, yL, { cor: 7, camada: camadaBase, grupo: 0 }));
+    centersR.forEach((yL, j) => addLinha(realocar[j], left, yL, { cor: 7, realoca: true, camada: "POSTE_REALOCANDO", grupo: 1 }));
+    rotuloL = {
+      texto: idPoste, cor: ANOT.corRotulo, x: bolhaL.esquerda,
+      y: bolhaL.topo + ANOT.folgaRotulo * esc, h, largura: medir(idPoste),
+      alinhamento: "bl", camada: camadaBase,
+    };
+    if (manual) { cx = Number(ctx.pos[0]); cy = Number(ctx.pos[1]); }
+    else {
+      const projBolha = Math.abs(cosR) * (bolhaL.largura / 2) + Math.abs(sinR) * (bolhaL.altura / 2);
+      const dist = projPoste + afastamento + projBolha;
+      cx = posteX + cosR * dist;
+      cy = posteY + sinR * dist;
     }
-    let yRem = bBase - separacaoRemovidas - h / 2;
-    for (const l of removidas) { pushLinha(l, yRem); yRem -= passo; }
+    guiaDef = { esqL: bolhaL.esquerda, dirL: bolhaL.direita, baseYL: bolhaL.base, raio: bolhaL.raio, camada: camadaBase };
+  } else if (op === "Substituir") {
+    const campos = [];
+    campos.push({ linhas: [idPoste], cor: 5, tipo: 0, grupo: 0, camada: "POSTE_EXISTENTE" });
+    if (barramento) campos.push({ linhas: [barramento], cor: 7, tipo: 0, grupo: 0, camada: "POSTE_EXISTENTE" });
+    let instalar = linhasEstruturaBase(p);
+    if (!instalar.length) instalar = [String(p.codigoDescricao || "").trim() || idPoste];
+    campos.push({ linhas: instalar, cor: 7, tipo: 1, grupo: 1, camada: camadaBase });
+    const realocar = linhasRealocaPoste(p);
+    if (realocar.length) campos.push({ linhas: realocar, cor: 7, tipo: 4, grupo: 2, camada: "POSTE_REALOCANDO" });
+    const remover = linhasRemoverPoste(p);
+    if (remover.length) campos.push({ linhas: remover, cor: 7, tipo: 2, grupo: 3, riscado: true, camada: "POSTE_REMOVENDO" });
+    const realRem = linhasRealocarRemoverPoste(p);
+    if (realRem.length) campos.push({ linhas: realRem, cor: 7, tipo: 5, grupo: 4, riscado: true, camada: "POSTE_REALOCANDO" });
+    if (ramais.length) campos.push({ linhas: ramais, cor: 3, tipo: 3, grupo: 5, camada: camadaBase });
 
-    const esquerdo = Math.hypot(x - bLeft, y - bBase) <= Math.hypot(x - bRight, y - bBase);
-    const recuo = raio * (1 - Math.SQRT1_2);
-    saida.guia = {
-      x1: (esquerdo ? bLeft : bRight) + (esquerdo ? recuo : -recuo),
-      y1: bBase + recuo,
-      x2: x, y2: y,
+    let y = 0;
+    for (let i = 0; i < campos.length; i++) {
+      const f = campos[i];
+      if (i > 0 && f.grupo !== campos[i - 1].grupo && (f.grupo === 1 || f.grupo === 3 || f.grupo === 5)) y -= gapSecoes;
+      f._ys = [];
+      for (let j = 0; j < f.linhas.length; j++) { f._ys.push(y); y -= passo; }
+    }
+    const todasLinhas = [];
+    for (const f of campos) for (let j = 0; j < f.linhas.length; j++) todasLinhas.push({ f, txt: f.linhas[j], y: f._ys[j] });
+    const maxW = Math.max(h, ...todasLinhas.map((e) => medir(e.txt)));
+    const left = -maxW / 2;
+    const bubble = todasLinhas.filter((e) => e.f.grupo === 1 || e.f.grupo === 2);
+    const topoBub = bubble[0].y + hCaixa / 2;
+    const baseBub = bubble[bubble.length - 1].y - hCaixa / 2;
+    const centroBub = (topoBub + baseBub) / 2;
+    for (const e of todasLinhas) e.y -= centroBub;
+    const meiaAltBolha = (topoBub - baseBub) / 2;
+    const largBolha = Math.max(h, ...bubble.map((e) => medir(e.txt)));
+    bolhaL = caixaBolhaAnot(left, -meiaAltBolha, left + largBolha, meiaAltBolha, margemX, margemY);
+    bolhaL.camada = camadaBase;
+    const instE = todasLinhas.filter((e) => e.f.grupo === 1);
+    const realE = todasLinhas.filter((e) => e.f.grupo === 2);
+    let yDiv = null;
+    if (instE.length && realE.length) {
+      const ultInst = instE[instE.length - 1], primReal = realE[0];
+      yDiv = ((ultInst.y - hCaixa / 2) + (primReal.y + hCaixa / 2)) / 2;
+      divisorL = { x1: bolhaL.esquerda, y1: yDiv, x2: bolhaL.direita, y2: yDiv, camada: camadaBase };
+    }
+    for (const e of todasLinhas) {
+      addLinha(e.txt, left, e.y, {
+        cor: e.f.cor, riscado: !!e.f.riscado, camada: e.f.camada,
+        realoca: e.f.grupo === 2, grupo: e.f.grupo,
+      });
+    }
+    const riscados = todasLinhas.filter((e) => e.f.riscado);
+    if (riscados.length) {
+      const yTopo = riscados[0].y + hCaixa / 2;
+      const yBase = riscados[riscados.length - 1].y - hCaixa / 2;
+      riscosL.push({ x1: left, y1: yBase, x2: left + maxW, y2: yTopo, camada: "POSTE_REMOVENDO" });
+      riscosL.push({ x1: left, y1: yTopo, x2: left + maxW, y2: yBase, camada: "POSTE_REMOVENDO" });
+    }
+    if (manual) { cx = Number(ctx.pos[0]); cy = Number(ctx.pos[1]); }
+    else {
+      const dist = projPoste + afastamento - bolhaL.esquerda;
+      cx = posteX + dist;
+      cy = posteY;
+    }
+    guiaDef = {
+      esqL: bolhaL.esquerda, dirL: bolhaL.direita,
+      baseYL: yDiv !== null ? yDiv : bolhaL.base,
+      raio: yDiv !== null ? 0 : bolhaL.raio, camada: camadaBase,
+    };
+  } else if (op === "Manter") {
+    const campos = [];
+    campos.push({ linhas: [idPoste], cor: 5, tipo: 0, grupo: 0, camada: "POSTE_EXISTENTE" });
+    if (barramento) campos.push({ linhas: [barramento], cor: 7, tipo: 0, grupo: 1, camada: "POSTE_EXISTENTE" });
+    const baseEst = linhasEstruturaBase(p);
+    if (baseEst.length) campos.push({ linhas: baseEst, cor: 7, tipo: 0, grupo: 2, camada: "POSTE_EXISTENTE" });
+    const instAdd = linhasDeLista(p.estruturasInstalar, 3);
+    if (instAdd.length) campos.push({ linhas: instAdd, cor: 7, tipo: 1, grupo: 3, camada: "POSTE_EXISTENTE" });
+    const realAdd = linhasRealocaPoste(p);
+    if (realAdd.length) campos.push({ linhas: realAdd, cor: 7, tipo: 4, grupo: 3, camada: "POSTE_REALOCANDO" });
+    const remAdd = linhasDeLista(p.estruturasRemover, 3);
+    if (remAdd.length) campos.push({ linhas: remAdd, cor: 7, tipo: 2, grupo: 4, riscado: true, camada: "POSTE_REMOVENDO" });
+    const realRemAdd = linhasRealocarRemoverPoste(p);
+    if (realRemAdd.length) campos.push({ linhas: realRemAdd, cor: 7, tipo: 5, grupo: 4, riscado: true, camada: "POSTE_REALOCANDO" });
+    if (ramais.length) campos.push({ linhas: ramais, cor: 3, tipo: 3, grupo: 5, camada: "POSTE_EXISTENTE" });
+
+    let y = 0;
+    for (let i = 0; i < campos.length; i++) {
+      const f = campos[i], prev = i > 0 ? campos[i - 1] : null;
+      if (prev && f.tipo === 4 && prev.tipo === 1) y -= gapSecoes;
+      if (prev && f.tipo === 2 && (prev.tipo === 1 || prev.tipo === 4)) y -= gapRemovendo;
+      f._ys = [];
+      for (let j = 0; j < f.linhas.length; j++) { f._ys.push(y); y -= passo; }
+    }
+    let yMin = Infinity, yMax = -Infinity;
+    for (const f of campos) for (const yy of f._ys) { if (yy < yMin) yMin = yy; if (yy > yMax) yMax = yy; }
+    const centroY = (yMin + yMax) / 2;
+    for (const f of campos) for (let j = 0; j < f._ys.length; j++) f._ys[j] -= centroY;
+    const todosTextos = [];
+    for (const f of campos) for (const txt of f.linhas) todosTextos.push(txt);
+    const maxW = Math.max(h, ...todosTextos.map(medir));
+    const left = -maxW / 2;
+    for (const f of campos) {
+      f.linhas.forEach((txt, j) => addLinha(txt, left, f._ys[j], {
+        cor: f.cor, riscado: !!f.riscado, camada: f.camada, grupo: f.grupo,
+        realoca: f.tipo === 4 || f.tipo === 5,
+      }));
+    }
+    // mini-bolha do "instalar" (e realoca logo abaixo, separados por divisor)
+    for (let i = 0; i < campos.length; i++) {
+      const f = campos[i];
+      if (f.tipo !== 1) continue;
+      const next = campos[i + 1];
+      const temReal = !!(next && next.tipo === 4);
+      const linhasMini = f.linhas.concat(temReal ? next.linhas : []);
+      const ysMini = f._ys.concat(temReal ? next._ys : []);
+      const largBolha = Math.max(h, ...linhasMini.map(medir));
+      const topoTexto = ysMini[0] + hCaixa / 2;
+      const baseTexto = ysMini[ysMini.length - 1] - hCaixa / 2;
+      const mini = caixaBolhaAnot(left, baseTexto, left + largBolha, topoTexto, margemInstalar, margemInstalarY);
+      mini.camada = "POSTE_EXISTENTE";
+      if (temReal) {
+        const yDiv = (f._ys[f._ys.length - 1] - hCaixa / 2 + next._ys[0] + hCaixa / 2) / 2;
+        mini.divisor = { x1: mini.esquerda, y1: yDiv, x2: mini.direita, y2: yDiv, camada: "POSTE_EXISTENTE" };
+      }
+      extrasL.push(mini);
+    }
+    // X unico sobre remover + realoca removido
+    const boundsRisco = { tem: false, esq: left, dir: left };
+    const linhasRisc = [];
+    for (const f of campos) if (f.riscado) f.linhas.forEach((txt, j) => linhasRisc.push({ txt, y: f._ys[j] }));
+    if (linhasRisc.length) {
+      const maxRiscW = Math.max(...linhasRisc.map((e) => medir(e.txt)));
+      boundsRisco.tem = true;
+      boundsRisco.esq = left; boundsRisco.dir = left + maxRiscW;
+      const yTopo = linhasRisc[0].y + hCaixa / 2;
+      const yBase = linhasRisc[linhasRisc.length - 1].y - hCaixa / 2;
+      riscosL.push({ x1: boundsRisco.esq, y1: yBase, x2: boundsRisco.dir, y2: yTopo, camada: "POSTE_REMOVENDO" });
+      riscosL.push({ x1: boundsRisco.esq, y1: yTopo, x2: boundsRisco.dir, y2: yBase, camada: "POSTE_REMOVENDO" });
+    }
+    if (manual) { cx = Number(ctx.pos[0]); cy = Number(ctx.pos[1]); }
+    else {
+      cx = posteX - (projPoste + afastamento + maxW / 2);
+      cy = posteY;
+    }
+    prepararGuia = () => {
+      const campoEst = campos.find((f) => f.grupo === 2 && f.linhas.length);
+      if (!campoEst) return null;
+      let esqGuia = cx + left;
+      let dirGuia = cx + left + medir(campoEst.linhas[0]);
+      let yGuia = cy + campoEst._ys[0] - hCaixa / 2;
+      if (extrasL.length) {
+        const topoMax = Math.max(...extrasL.map((b) => cy + b.topo));
+        if (yGuia < topoMax + 0.05 * esc) yGuia = topoMax + 0.05 * esc;
+      }
+      for (const f of campos) {
+        if (f.tipo === 2 || f.tipo === 3) continue;
+        const wF = Math.max(0, ...f.linhas.map(medir));
+        dirGuia = Math.max(dirGuia, cx + left + wF);
+      }
+      let temBolha = extrasL.length > 0;
+      let bolhaEsqW = Infinity, bolhaDirW = -Infinity;
+      if (temBolha) {
+        bolhaEsqW = Math.min(...extrasL.map((b) => cx + b.esquerda));
+        bolhaDirW = Math.max(...extrasL.map((b) => cx + b.direita));
+      }
+      const ladoEsq = Math.abs(posteX - esqGuia) <= Math.abs(posteX - dirGuia);
+      if (ladoEsq) {
+        if (temBolha) esqGuia = Math.min(esqGuia, bolhaEsqW - 0.10 * esc);
+        if (boundsRisco.tem) esqGuia = Math.min(esqGuia, cx + boundsRisco.esq - 0.10 * esc);
+      } else {
+        if (temBolha) dirGuia = Math.max(dirGuia, bolhaDirW + 0.10 * esc);
+        if (boundsRisco.tem) dirGuia = Math.max(dirGuia, cx + boundsRisco.dir + 0.10 * esc);
+      }
+      const sub = { x1: esqGuia, y1: yGuia, x2: dirGuia, y2: yGuia, camada: "POSTE_EXISTENTE" };
+      const xPonta = ladoEsq ? esqGuia : dirGuia;
+      const guia = Math.hypot(xPonta - posteX, yGuia - posteY) > 1e-6
+        ? { x1: xPonta, y1: yGuia, x2: posteX, y2: posteY, camada: "POSTE_EXISTENTE" } : null;
+      return { sublinhado: sub, guia };
     };
   } else {
-    let ly = cy + totalH / 2 - margemY - hCaixa / 2;
-    for (const l of linhas) { pushLinha(l, ly); ly -= passo; }
-    if (p.operacao === "Manter") {
-      const first = saida.linhas[0];
-      saida.sublinhado = { x1: first.x, y1: first.y - h / 2 - 0.1, x2: first.x + first.largura, y2: first.y - h / 2 - 0.1 };
+    // Remover: texto solto (sem bolha) com X unico sobre estruturas/realocadas
+    const campos = [];
+    campos.push({ linhas: [idPoste], cor: 5, tipo: 0, grupo: 0, camada: "POSTE_REMOVENDO" });
+    if (barramento) campos.push({ linhas: [barramento], cor: 7, tipo: 0, grupo: 1, camada: "POSTE_REMOVENDO" });
+    const est = linhasEstruturaBase(p);
+    if (est.length) campos.push({ linhas: est, cor: 7, tipo: 0, grupo: 2, riscado: true, camada: "POSTE_REMOVENDO" });
+    const real = linhasRealocaPoste(p);
+    if (real.length) campos.push({ linhas: real, cor: 7, tipo: 0, grupo: 3, riscado: true, camada: "POSTE_REALOCANDO" });
+    const realRem = linhasRealocarRemoverPoste(p);
+    if (realRem.length) campos.push({ linhas: realRem, cor: 7, tipo: 0, grupo: 4, riscado: true, camada: "POSTE_REALOCANDO" });
+    if (ramais.length) campos.push({ linhas: ramais, cor: 3, tipo: 3, grupo: 5, camada: "POSTE_REMOVENDO" });
+
+    const todas = [];
+    for (const f of campos) for (const txt of f.linhas) todas.push({ f, txt });
+    const total = todas.length;
+    const yTop = (total - 1) * passo / 2;
+    todas.forEach((e, i) => { e.y = yTop - i * passo; });
+    const maxW = Math.max(h, ...todas.map((e) => medir(e.txt)));
+    const left = -maxW / 2;
+    for (const e of todas) addLinha(e.txt, left, e.y, { cor: e.f.cor, riscado: !!e.f.riscado, camada: e.f.camada, grupo: e.f.grupo });
+
+    const riscadas = todas.filter((e) => e.f.riscado);
+    if (riscadas.length) {
+      const yTopo = riscadas[0].y + hCaixa / 2;
+      const yBase = riscadas[riscadas.length - 1].y - hCaixa / 2;
+      riscosL.push({ x1: left, y1: yBase, x2: left + maxW, y2: yTopo, camada: "POSTE_REMOVENDO" });
+      riscosL.push({ x1: left, y1: yTopo, x2: left + maxW, y2: yBase, camada: "POSTE_REMOVENDO" });
     }
-    // Sem bolha, o primeiro texto ja e o rotulo P (cor 5): nao duplicar.
-    saida.rotulo = null;
+    if (manual) { cx = Number(ctx.pos[0]); cy = Number(ctx.pos[1]); }
+    else {
+      cx = posteX - (projPoste + afastamento + maxW / 2);
+      cy = posteY;
+    }
+    if (riscadas.length) {
+      guiaDef = {
+        esqL: left, dirL: left + maxW,
+        baseYL: riscadas[riscadas.length - 1].y - hCaixa / 2, raio: 0, camada: "POSTE_REMOVENDO",
+      };
+    } else {
+      const naoRamais = campos.filter((f) => f.tipo !== 3 && f.linhas.length);
+      if (naoRamais.length) {
+        const ultCampo = naoRamais[naoRamais.length - 1];
+        const linhasDoCampo = todas.filter((e) => e.f === ultCampo);
+        const larguraCampo = Math.max(0, ...linhasDoCampo.map((e) => medir(e.txt)));
+        guiaDef = {
+          esqL: left, dirL: left + larguraCampo,
+          baseYL: linhasDoCampo[linhasDoCampo.length - 1].y - hCaixa / 2, raio: 0, camada: "POSTE_REMOVENDO",
+        };
+      }
+    }
   }
-  return saida;
+
+  function moverBolha(b, temDivisor) {
+    if (!b) return null;
+    const out = Object.assign({}, b);
+    out.esquerda = b.esquerda + cx; out.direita = b.direita + cx;
+    out.base = b.base + cy; out.topo = b.topo + cy;
+    out.largura = out.direita - out.esquerda; out.altura = out.topo - out.base;
+    if (b.divisor) out.divisor = moverSeg(b.divisor);
+    else if (temDivisor) out.divisor = null;
+    return out;
+  }
+  function moverSeg(s) {
+    if (!s) return null;
+    return { x1: s.x1 + cx, y1: s.y1 + cy, x2: s.x2 + cx, y2: s.y2 + cy, camada: s.camada };
+  }
+
+  const linhas = linhasL.map((l) => Object.assign({}, l, { x: l.x + cx, y: l.y + cy }));
+  const bolha = moverBolha(bolhaL);
+  const bolhasExtras = extrasL.map((b) => moverBolha(b));
+  const divisor = moverSeg(divisorL);
+  const rotulo = rotuloL ? Object.assign({}, rotuloL, { x: rotuloL.x + cx, y: rotuloL.y + cy }) : null;
+  const riscos = riscosL.map((r) => ({ x1: r.x1 + cx, y1: r.y1 + cy, x2: r.x2 + cx, y2: r.y2 + cy, cor: 1, camada: r.camada }));
+  let guia = null, sublinhado = null;
+  if (guiaDef) {
+    const esquerda = cx + guiaDef.esqL, direita = cx + guiaDef.dirL;
+    const baseY = cy + guiaDef.baseYL;
+    if (direita - esquerda >= 1e-6) {
+      const esquerdo = Math.abs(posteX - esquerda) <= Math.abs(posteX - direita);
+      let xp = esquerdo ? esquerda : direita;
+      let yp = baseY;
+      if (guiaDef.raio > 1e-9) {
+        const recuo = guiaDef.raio * (1 - Math.SQRT1_2);
+        xp += esquerdo ? recuo : -recuo;
+        yp += recuo;
+      }
+      if (Math.hypot(xp - posteX, yp - posteY) > 1e-6) guia = { x1: xp, y1: yp, x2: posteX, y2: posteY, camada: guiaDef.camada };
+    }
+  }
+  if (prepararGuia) {
+    const gd = prepararGuia();
+    if (gd) { sublinhado = gd.sublinhado || null; guia = gd.guia || null; }
+  }
+
+  return {
+    tipo: op === "Instalar" || op === "Substituir" ? "bolha" : "solta",
+    poste: { x: posteX, y: posteY },
+    centro: [cx, cy],
+    linhas, bolha, bolhasExtras, rotulo, divisor, guia, sublinhado, riscos,
+  };
 }
 
 export function bolhaPontos(bolha) {
@@ -350,6 +603,8 @@ export function bboxAnotacao(an) {
     add(ln.x, ln.y - ln.h / 2, ln.x + ln.largura, ln.y + ln.h / 2);
   }
   if (an.bolha) add(an.bolha.esquerda, an.bolha.base, an.bolha.direita, an.bolha.topo);
+  for (const bl of an.bolhasExtras || []) add(bl.esquerda, bl.base, bl.direita, bl.topo);
+  for (const rk of an.riscos || []) add(Math.min(rk.x1, rk.x2), Math.min(rk.y1, rk.y2), Math.max(rk.x1, rk.x2), Math.max(rk.y1, rk.y2));
   if (an.rotulo) {
     const w = larguraTexto(an.rotulo.texto, an.rotulo.h || ANOT.alturaTexto);
     add(an.rotulo.x, an.rotulo.y, an.rotulo.x + w, an.rotulo.y + (an.rotulo.h || ANOT.alturaTexto));
@@ -454,6 +709,7 @@ export function anotacaoCabo(t, opts = {}) {
   const op = t.operacao;
   const instalando = op === "Instalando";
   const substituindo = op === "Substituindo";
+  const realocando = op === "Realocando";
   const removendo = op === "Removendo";
   const existente = op === "Existente";
   const cor = 7;
@@ -462,12 +718,12 @@ export function anotacaoCabo(t, opts = {}) {
   const medir = (txt) => larguraTexto(txt, H);
   const saida = {
     tipo: "cabo", descricao: desc, metragem: metros,
-    elementos: [], bolha: null, riscos: [], guia: null,
+    elementos: [], bolha: null, divisor: null, riscos: [], guia: null, guiaH: null,
     angulo: (ang * 180) / Math.PI, alturaTexto: H, alturaLinha, escala: esc,
   };
-  const addTexto = (texto, ponto, elemento) => {
+  const addTexto = (texto, ponto, elemento, extra) => {
     if (!texto) return;
-    saida.elementos.push({ texto, x: ponto[0], y: ponto[1], h: H, largura: medir(texto), cor, rot: 0, elemento: elemento || "" });
+    saida.elementos.push({ texto, x: ponto[0], y: ponto[1], h: H, largura: medir(texto), cor, rot: 0, elemento: elemento || "", ...(extra || {}) });
   };
   const criarX = (texto, centro) => {
     const meiaW = medir(texto) / 2 + ANOT_CABO.folgaRisco * esc;
@@ -485,22 +741,41 @@ export function anotacaoCabo(t, opts = {}) {
     return box;
   };
 
-  if (substituindo) {
+  if (substituindo || realocando) {
     const pontoRem = [meio[0] + baseDist * nx, meio[1] + baseDist * ny + extraYSubst];
     const pontoInst = [pontoRem[0], pontoRem[1] + alturaLinha + 0.5 * esc];
-    const descRem = String(t.descricaoRemover || t.condutorRemover || "").trim();
+    const descRem = String(t.descricaoRemover || t.condutorRemover || "").trim() || (realocando ? desc : "");
     let boxBolha = null;
     if (descRem) {
       addTexto(descRem, pontoRem, "");
       criarX(descRem, pontoRem);
       if (mostrarMetragem) addTexto(metros, [pontoRem[0], pontoRem[1] - passo], "METRAGEM");
     }
-    addTexto(desc, pontoInst, "");
-    boxBolha = criarBolha(desc, pontoInst);
-    saida.bolha = boxBolha;
-    if (!descRem && mostrarMetragem) addTexto(metros, [pontoInst[0], pontoInst[1] - passo], "METRAGEM");
-    const pg = pontoMaisProximoNaCaixa(boxBolha, meio, boxBolha.raio);
-    saida.guia = { x1: pg[0], y1: pg[1], x2: meio[0], y2: meio[1] };
+    if (realocando) {
+      // Realocando: bolha dividida ao meio; descricao realocada na metade de
+      // baixo com a metade de cima vazia (mesmo desenho do CaboCadService).
+      addTexto(desc, pontoInst, "", { realocando: true });
+      const meiaW = medir(desc) / 2 + ANOT_CABO.folgaBolha * esc;
+      const meiaH = alturaLinha / 2 + ANOT_CABO.folgaBolhaVertical * esc;
+      const y1 = pontoInst[1] - meiaH;
+      const y2 = pontoInst[1] + 3 * meiaH;
+      boxBolha = {
+        x1: pontoInst[0] - meiaW, y1, x2: pontoInst[0] + meiaW, y2,
+        raio: Math.max(0, Math.min(0.5 * esc, Math.min(meiaW * 2, y2 - y1) / 2 - 0.001)),
+      };
+      saida.bolha = boxBolha;
+      const yDiv = pontoInst[1] + meiaH;
+      saida.divisor = { x1: boxBolha.x1, y1: yDiv, x2: boxBolha.x2, y2: yDiv };
+      const xLado = Math.abs(meio[0] - boxBolha.x1) <= Math.abs(meio[0] - boxBolha.x2) ? boxBolha.x1 : boxBolha.x2;
+      saida.guia = { x1: xLado, y1: yDiv, x2: meio[0], y2: meio[1] };
+    } else {
+      addTexto(desc, pontoInst, "");
+      boxBolha = criarBolha(desc, pontoInst);
+      saida.bolha = boxBolha;
+      if (!descRem && mostrarMetragem) addTexto(metros, [pontoInst[0], pontoInst[1] - passo], "METRAGEM");
+      const pg = pontoMaisProximoNaCaixa(boxBolha, meio, boxBolha.raio);
+      saida.guia = { x1: pg[0], y1: pg[1], x2: meio[0], y2: meio[1] };
+    }
     saida.ancora = [pontoInst[0], pontoInst[1]];
     return aplicarPosCabo(saida, opts.pos);
   }
@@ -520,13 +795,55 @@ export function anotacaoCabo(t, opts = {}) {
   }
   if (mostrarMetragem) addTexto(metros, [ponto[0], ponto[1] - passo], "METRAGEM");
   const raio = saida.bolha ? saida.bolha.raio : 0;
-  const pg = pontoMaisProximoNaCaixa(box, meio, raio);
-  saida.guia = { x1: pg[0], y1: pg[1], x2: meio[0], y2: meio[1] };
+  if (!saida.bolha) saida.caixa = box;
+  if (existente) {
+    // Cabo existente usa a guia antiga do CadSuite (DesenharGuiaAntiga):
+    // sublinhado horizontal sob a descricao (acima da metragem) + diagonal
+    // saindo da ponta mais proxima ate o meio do vao.
+    const larguraBloco = Math.max(medir(desc), mostrarMetragem ? medir(metros) : 0);
+    const meiaLargura = Math.max(0.01, larguraBloco / 2);
+    let yBase = ponto[1] - alturaLinha / 2;
+    if (mostrarMetragem) {
+      const topoMetragem = (ponto[1] - passo) + alturaLinha / 2;
+      const minimo = topoMetragem + 0.02 * esc;
+      if (yBase < minimo) yBase = minimo;
+    }
+    const esquerda = ponto[0] - meiaLargura;
+    const direita = ponto[0] + meiaLargura;
+    saida.guiaH = { x1: esquerda, y1: yBase, x2: direita, y2: yBase };
+    const xPonta = Math.abs(meio[0] - esquerda) <= Math.abs(meio[0] - direita) ? esquerda : direita;
+    saida.guia = Math.hypot(xPonta - meio[0], yBase - meio[1]) > 1e-6
+      ? { x1: xPonta, y1: yBase, x2: meio[0], y2: meio[1] }
+      : null;
+  } else {
+    const pg = pontoMaisProximoNaCaixa(box, meio, raio);
+    saida.guia = { x1: pg[0], y1: pg[1], x2: meio[0], y2: meio[1] };
+  }
+  saida.guiaAlvo = [meio[0], meio[1]];
   saida.ancora = [ponto[0], ponto[1]];
   return aplicarPosCabo(saida, opts.pos);
 }
 
-/* Translada toda a anotacao do cabo para que a descricao fique em opts.pos. */
+/* Caixa (AABB) em mundo da anotacao de cabo, para organizar/selecionar. */
+export function bboxAnotacaoCabo(an) {
+  if (!an) return null;
+  let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+  const add = (a, b, c, d) => { if (a < x1) x1 = a; if (b < y1) y1 = b; if (c > x2) x2 = c; if (d > y2) y2 = d; };
+  for (const el of an.elementos || []) {
+    if (!el) continue;
+    const h = Number(el.h) || ANOT_CABO.alturaTexto;
+    const w = Number(el.largura) || larguraTexto(el.texto, h);
+    add(el.x - w / 2, el.y - h * 0.6, el.x + w / 2, el.y + h * 0.6);
+  }
+  if (an.bolha) add(an.bolha.x1, an.bolha.y1, an.bolha.x2, an.bolha.y2);
+  for (const rk of an.riscos || []) add(Math.min(rk.x1, rk.x2), Math.min(rk.y1, rk.y2), Math.max(rk.x1, rk.x2), Math.max(rk.y1, rk.y2));
+  if (!Number.isFinite(x1)) return null;
+  return { x1, y1, x2, y2 };
+}
+
+/* Translada toda a anotacao do cabo para que a descricao fique em opts.pos.
+   O extremo do meio do vao (x2,y2 da guia) fica fixo; a ponta da guia e
+   recalculada sobre a bolha/divisor/caixa ja transladados. */
 function aplicarPosCabo(saida, pos) {
   if (!saida) return saida;
   if (!Array.isArray(pos) || !Number.isFinite(Number(pos[0])) || !Number.isFinite(Number(pos[1]))) return saida;
@@ -535,8 +852,71 @@ function aplicarPosCabo(saida, pos) {
   if (Math.abs(dx) < 1e-12 && Math.abs(dy) < 1e-12) return saida;
   for (const el of saida.elementos || []) { el.x += dx; el.y += dy; }
   if (saida.bolha) { saida.bolha.x1 += dx; saida.bolha.x2 += dx; saida.bolha.y1 += dy; saida.bolha.y2 += dy; }
+  if (saida.caixa && saida.caixa !== saida.bolha) { saida.caixa.x1 += dx; saida.caixa.x2 += dx; saida.caixa.y1 += dy; saida.caixa.y2 += dy; }
+  if (saida.divisor) { saida.divisor.x1 += dx; saida.divisor.x2 += dx; saida.divisor.y1 += dy; saida.divisor.y2 += dy; }
   for (const rk of saida.riscos || []) { rk.x1 += dx; rk.x2 += dx; rk.y1 += dy; rk.y2 += dy; }
-  if (saida.guia) { saida.guia.x1 += dx; saida.guia.x2 += dx; saida.guia.y1 += dy; saida.guia.y2 += dy; }
+  if (saida.guiaH) { saida.guiaH.x1 += dx; saida.guiaH.x2 += dx; saida.guiaH.y1 += dy; saida.guiaH.y2 += dy; }
+  if (saida.guiaAlvo) {
+    saida.guiaAlvo = [saida.guiaAlvo[0], saida.guiaAlvo[1]];
+  }
+  const alvo = saida.guiaAlvo || (saida.guia ? [saida.guia.x2, saida.guia.y2] : null);
+  if (saida.guiaH && alvo) {
+    const h = saida.guiaH;
+    const xPonta = Math.abs(alvo[0] - h.x1) <= Math.abs(alvo[0] - h.x2) ? h.x1 : h.x2;
+    saida.guia = Math.hypot(xPonta - alvo[0], h.y1 - alvo[1]) > 1e-6
+      ? { x1: xPonta, y1: h.y1, x2: alvo[0], y2: alvo[1] }
+      : null;
+  } else if (saida.guia) {
+    if (saida.divisor && saida.bolha) {
+      const xLado = Math.abs(alvo[0] - saida.bolha.x1) <= Math.abs(alvo[0] - saida.bolha.x2) ? saida.bolha.x1 : saida.bolha.x2;
+      saida.guia.x1 = xLado; saida.guia.y1 = saida.divisor.y1;
+    } else {
+      const box = saida.bolha || saida.caixa;
+      if (box) {
+        const raio = saida.bolha ? (saida.bolha.raio || 0) : 0;
+        const pg = pontoMaisProximoNaCaixa(box, alvo, raio);
+        saida.guia.x1 = pg[0]; saida.guia.y1 = pg[1];
+      } else { saida.guia.x1 += dx; saida.guia.y1 += dy; }
+    }
+  }
   saida.ancora = [Number(pos[0]), Number(pos[1])];
   return saida;
+}
+
+/* Angulo entre dois segmentos (linhas/cabos) para o DAN interativo:
+   interseccao das retas, angulo interno entre as direcoes que apontam para
+   os segmentos (0..180) e deflexao (180 - interno). */
+export function medirAnguloEntreSegmentos(s1, s2) {
+  if (!s1 || !s2 || !Array.isArray(s1.a) || !Array.isArray(s1.b) || !Array.isArray(s2.a) || !Array.isArray(s2.b)) {
+    return { ok: false, erro: "segmento invalido" };
+  }
+  const d1 = [s1.b[0] - s1.a[0], s1.b[1] - s1.a[1]];
+  const d2 = [s2.b[0] - s2.a[0], s2.b[1] - s2.a[1]];
+  const l1 = Math.hypot(d1[0], d1[1]), l2 = Math.hypot(d2[0], d2[1]);
+  if (l1 < 1e-9 || l2 < 1e-9) return { ok: false, erro: "segmento degenerado" };
+  const den = d1[0] * d2[1] - d1[1] * d2[0];
+  if (Math.abs(den) < 1e-9 * l1 * l2) return { ok: false, paralelas: true, erro: "retas paralelas" };
+  const rx = s2.a[0] - s1.a[0], ry = s2.a[1] - s1.a[1];
+  const t = (rx * d2[1] - ry * d2[0]) / den;
+  const p = [s1.a[0] + t * d1[0], s1.a[1] + t * d1[1]];
+  const m1 = [(s1.a[0] + s1.b[0]) / 2, (s1.a[1] + s1.b[1]) / 2];
+  const m2 = [(s2.a[0] + s2.b[0]) / 2, (s2.a[1] + s2.b[1]) / 2];
+  let u1 = [m1[0] - p[0], m1[1] - p[1]];
+  let u2 = [m2[0] - p[0], m2[1] - p[1]];
+  if (Math.hypot(u1[0], u1[1]) < 1e-9) u1 = [d1[0], d1[1]];
+  if (Math.hypot(u2[0], u2[1]) < 1e-9) u2 = [d2[0], d2[1]];
+  const n1 = Math.hypot(u1[0], u1[1]) || 1, n2 = Math.hypot(u2[0], u2[1]) || 1;
+  u1 = [u1[0] / n1, u1[1] / n1]; u2 = [u2[0] / n2, u2[1] / n2];
+  const dot = Math.max(-1, Math.min(1, u1[0] * u2[0] + u1[1] * u2[1]));
+  const interno = (Math.acos(dot) * 180) / Math.PI;
+  const ang1 = Math.atan2(u1[1], u1[0]);
+  let ang2 = Math.atan2(u2[1], u2[0]);
+  let delta = ang2 - ang1;
+  while (delta > Math.PI) delta -= 2 * Math.PI;
+  while (delta < -Math.PI) delta += 2 * Math.PI;
+  return {
+    ok: true, x: p[0], y: p[1],
+    interno, deflexao: 180 - interno,
+    ang1, delta, raio: Math.min(l1, l2),
+  };
 }

@@ -3,7 +3,7 @@
 use super::*;
 
 
-fn host_allowed(host: &str) -> bool {
+pub(crate) fn host_allowed(host: &str) -> bool {
     const SUFFIXES: &[&str] = &[
         "arcgisonline.com",
         "openstreetmap.org",

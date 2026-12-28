@@ -65,6 +65,7 @@
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></symbol>
     <symbol id="i-pin" viewBox="0 0 24 24"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></symbol>
     <symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></symbol>
     <symbol id="i-panel-right" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></symbol>
     <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
@@ -746,8 +747,20 @@
             <div class="ep-proj-bar">
               <div class="ep-proj-tabs" id="epProjTabs" role="tablist" aria-label="Projetos abertos"></div>
               <button class="ep-proj-add" id="epBtnNovoProj" type="button" title="Novo projeto (abrir DXF/DWG e XLSX)" aria-label="Novo projeto">+</button>
+              <div class="ep-proj-busca" id="epBuscaGlobalWrap">
+                <svg class="icon icon-sm"><use href="#i-search"/></svg>
+                <input id="epBuscaGlobal" type="search" autocomplete="off" spellcheck="false" placeholder="Buscar poste (P12), barramento, cabo, estrutura..." aria-label="Buscar poste, barramento ou cabo no desenho">
+                <div class="ep-proj-busca-list" id="epBuscaGlobalList" role="listbox" aria-label="Sugestões de busca"></div>
+              </div>
               <div class="ep-proj-actions">
-                <button class="ep-btn ep-icon-square" id="epBtnGerar" type="button" title="Gerar DXF final do projeto ativo" aria-label="Gerar DXF final"><svg class="icon"><use href="#i-download"/></svg></button>
+                <div class="ep-btn-split">
+                  <button class="ep-btn ep-icon-square" id="epBtnGerar" type="button" title="Gerar DXF final do projeto ativo" aria-label="Gerar DXF final"><svg class="icon"><use href="#i-download"/></svg></button>
+                  <button class="ep-btn ep-icon-square ep-btn-split-arrow" id="epBtnGerarMenu" type="button" title="Formato de exportação (DXF/DWG)" aria-label="Formato de exportação" aria-haspopup="menu" aria-expanded="false">▾</button>
+                  <div class="ep-btn-menu hidden" id="epGerarMenu" role="menu" aria-label="Formato de exportação">
+                    <button type="button" role="menuitem" id="epGerarDxf">DXF final (CadSuite)</button>
+                    <button type="button" role="menuitem" id="epGerarDwg">DWG (R2000)</button>
+                  </div>
+                </div>
                 <button class="ep-btn ep-icon-square" id="epBtnJson" type="button" title="Salvar JSON normalizado do projeto ativo" aria-label="Salvar JSON"><svg class="icon"><use href="#i-file-text"/></svg></button>
               </div>
             </div>
@@ -756,6 +769,7 @@
               <div class="ep-ribbon-tabs" id="epRibbonTabs" role="tablist" aria-label="Abas da barra de ferramentas">
                 <button class="ep-ribbon-tab" data-ribbon="projeto" type="button" role="tab" aria-selected="false">Projeto</button>
                 <button class="ep-ribbon-tab active" data-ribbon="desenho" type="button" role="tab" aria-selected="true">Desenho</button>
+                <button class="ep-ribbon-tab" data-ribbon="cerca" type="button" role="tab" aria-selected="false">Cerca</button>
                 <button class="ep-ribbon-tab" data-ribbon="editar" type="button" role="tab" aria-selected="false">Editar</button>
                 <button class="ep-ribbon-tab" data-ribbon="visualizar" type="button" role="tab" aria-selected="false">Visualizar</button>
                 <button class="ep-ribbon-tab" data-ribbon="ferramentas" type="button" role="tab" aria-selected="false">Ferramentas</button>
@@ -767,6 +781,8 @@
                       <button class="ep-edit-btn" id="epBtnAbrirProj" type="button" title="Abrir projeto (DXF/DWG + XLSX)" aria-label="Abrir projeto"><svg class="icon"><use href="#i-folder"/></svg><span>Abrir projeto</span></button>
                       <button class="ep-edit-btn" id="epBtnLayout" type="button" title="Abrir layout de DWG/DXF em aba própria" aria-label="Abrir layout DWG/DXF"><svg class="icon"><use href="#i-layers"/></svg><span>Layout</span></button>
                       <button class="ep-edit-btn" id="epBtnGeo" type="button" title="Georreferenciar desenho (UTM) para mapa, arruamento e base" aria-label="Georreferenciar"><svg class="icon"><use href="#i-pin"/></svg><span>Georreferenciar</span></button>
+                      <button class="ep-edit-btn" id="epBtnBlocos" type="button" title="Biblioteca de blocos: importar DXF com preview, escala 1:1, códigos por operação, onde usar e exportação JSON/DXF" aria-label="Biblioteca de blocos"><svg class="icon"><use href="#i-grid"/></svg><span>Blocos</span></button>
+                      <button class="ep-edit-btn" id="epBtnPadronizar" type="button" title="Padronizar anotações, cabos e estruturas vindas do eProject pelo padrão CadSuite" aria-label="Padronizar projeto"><svg class="icon"><use href="#i-shield"/></svg><span>Padronizar...</span></button>
                     </div>
                     <div class="ep-ribbon-cap">Projeto e layout</div>
                   </div>
@@ -797,6 +813,22 @@
                   </div>
                 </div>
 
+                <div class="ep-ribbon-panel" data-ribbon-panel="cerca" role="tabpanel">
+                  <div class="ep-ribbon-group">
+                    <div class="ep-ribbon-btns">
+                      <button class="ep-edit-btn" data-ep-tool="cerca" type="button" title="Desenhar cerca: clique os pontos; Enter finaliza aberta, F fecha, U desfaz o último ponto" aria-label="Desenhar cerca"><svg class="icon"><use href="#i-polyline"/></svg><span>Desenhar cerca</span></button>
+                      <button class="ep-edit-btn" data-ep-tool="cerca-converter" type="button" title="Converter linhas/polilinhas/arcos selecionados para a camada 06- CERCADO com linetype CERCA" aria-label="Converter linhas para cerca"><svg class="icon"><use href="#i-auto"/></svg><span>Converter linhas</span></button>
+                    </div>
+                    <div class="ep-ribbon-cap">Cerca simples (06- CERCADO / CERCA)</div>
+                  </div>
+                  <div class="ep-ribbon-group">
+                    <div class="ep-ribbon-btns">
+                      <button class="ep-edit-btn" id="epBtnCercaPadrao" type="button" title="Padrão de cerca: transversal (TR), paralela (PL) ou porteira (POR), com seccionamentos, aterramentos e anotações" aria-label="Padrão de cerca"><svg class="icon"><use href="#i-shield"/></svg><span>Padrão...</span></button>
+                    </div>
+                    <div class="ep-ribbon-cap">Seccionamentos e aterramentos</div>
+                  </div>
+                </div>
+
                 <div class="ep-ribbon-panel" data-ribbon-panel="editar" role="tabpanel">
                   <div class="ep-ribbon-group">
                     <div class="ep-ribbon-btns">
@@ -805,6 +837,7 @@
                       <button class="ep-edit-btn" id="epBtnCopiar" type="button" title="Copiar seleção (Ctrl+C)" aria-label="Copiar"><svg class="icon"><use href="#i-copy"/></svg><span>Copiar</span></button>
                       <button class="ep-edit-btn" id="epBtnColar" type="button" title="Colar (Ctrl+V)" aria-label="Colar"><svg class="icon"><use href="#i-paste"/></svg><span>Colar</span></button>
                       <button class="ep-edit-btn" id="epBtnExcluir" type="button" title="Excluir seleção (Del)" aria-label="Excluir"><svg class="icon"><use href="#i-trash"/></svg><span>Excluir</span></button>
+                      <button class="ep-edit-btn" id="epBtnExplodir" type="button" title="Explodir bloco selecionado em elementos independentes (EXPLODIR)" aria-label="Explodir bloco"><svg class="icon"><use href="#i-layers"/></svg><span>Explodir</span></button>
                       <button class="ep-edit-btn" id="epBtnFind" type="button" title="Localizar e substituir (Ctrl+F)" aria-label="Localizar e substituir"><svg class="icon"><use href="#i-search"/></svg><span>Localizar</span></button>
                     </div>
                     <div class="ep-ribbon-cap">Geral</div>
@@ -814,9 +847,9 @@
                       <button class="ep-edit-btn" data-ep-tool="dividir" type="button" title="Dividir cabo (D) — clique no cabo" aria-label="Dividir cabo"><svg class="icon"><use href="#i-scissors"/></svg><span>Dividir</span></button>
                       <button class="ep-edit-btn" data-ep-tool="aparar" type="button" title="Aparar cabo (A) — clique perto da ponta" aria-label="Aparar cabo"><svg class="icon"><use href="#i-crop"/></svg><span>Aparar</span></button>
                       <button class="ep-edit-btn" data-ep-tool="estender" type="button" title="Estender cabo (E) — clique perto da ponta" aria-label="Estender cabo"><svg class="icon"><use href="#i-extend"/></svg><span>Estender</span></button>
+                      <button class="ep-edit-btn" data-ep-tool="trim" type="button" title="TRIM — cortar linhas dentro de um contorno (selecione o retângulo/contorno e depois as linhas)" aria-label="TRIM"><svg class="icon"><use href="#i-crop"/></svg><span>TRIM</span></button>
                       <button class="ep-edit-btn" id="epBtnOffset" type="button" title="Deslocar paralelo os cabos selecionados (offset)" aria-label="Offset"><svg class="icon"><use href="#i-offset"/></svg><span>Offset</span></button>
                       <button class="ep-edit-btn" id="epBtnOrganizar" type="button" title="Organizar anotações automaticamente (evitar sobreposição)" aria-label="Organizar anotações"><svg class="icon"><use href="#i-auto"/></svg><span>Organizar</span></button>
-                      <button class="ep-edit-btn" data-ep-tool="anotacao" type="button" title="Mover anotação (R) — arraste a bolha/texto do poste no desenho" aria-label="Mover anotação"><svg class="icon"><use href="#i-tag"/></svg><span>Anotação</span></button>
                       <button class="ep-edit-btn" id="epBtnAnotMenos" type="button" title="Diminuir escala da anotação selecionada (Ctrl+[)" aria-label="Diminuir anotação"><svg class="icon"><use href="#i-minus"/></svg><span>− Anot</span></button>
                       <button class="ep-edit-btn" id="epBtnAnotMais" type="button" title="Aumentar escala da anotação selecionada (Ctrl+])" aria-label="Aumentar anotação"><svg class="icon"><use href="#i-plus"/></svg><span>+ Anot</span></button>
                     </div>
@@ -828,6 +861,7 @@
                   <div class="ep-ribbon-group">
                     <div class="ep-ribbon-btns">
                       <button class="ep-edit-btn" id="epBtnEnquadrar" type="button" title="Enquadrar o desenho (F)" aria-label="Enquadrar"><svg class="icon"><use href="#i-maximize"/></svg><span>Enquadrar</span></button>
+                      <button class="ep-edit-btn" data-ep-tool="viewport" type="button" title="Criar viewport no layout (janela do Model) — dois cantos no layout" aria-label="Criar viewport"><svg class="icon"><use href="#i-rect"/></svg><span>Viewport</span></button>
                       <button class="ep-edit-btn" id="epBtnCamadas" type="button" title="Camadas e filtros do desenho de fundo" aria-label="Camadas e filtros"><svg class="icon"><use href="#i-layers"/></svg><span>Camadas</span></button>
                       <button class="ep-edit-btn" id="epBtnFundoDxf" type="button" title="Importar DXF de fundo" aria-label="Importar DXF de fundo"><svg class="icon"><use href="#i-image"/></svg><span>Fundo DXF</span></button>
                     </div>
@@ -837,7 +871,7 @@
                     <div class="ep-ribbon-btns">
                       <button class="ep-edit-btn" id="epBtnArruamento" type="button" title="Gerar arruamento OSM (polyline no DXF)" aria-label="Gerar arruamento"><svg class="icon"><use href="#i-road"/></svg><span>Arruamento</span></button>
                       <button class="ep-edit-btn" id="epBtnPonte" type="button" title="Ponte nanoCAD (monitorar DXF salvo)" aria-label="Ponte nanoCAD"><svg class="icon"><use href="#i-plug"/></svg><span>Ponte</span></button>
-                      <button class="ep-edit-btn" id="epBtnDan" type="button" title="DAN — exibir angulação dos postes" aria-label="Exibir angulação"><svg class="icon"><use href="#i-crosshair"/></svg><span>DAN ∠</span></button>
+                      <button class="ep-edit-btn" id="epBtnDan" type="button" title="DAN — selecione duas linhas/cabos para ver o arco com o ângulo (e exibir angulação dos postes)" aria-label="DAN — medir ângulo entre linhas"><svg class="icon"><use href="#i-crosshair"/></svg><span>DAN ∠</span></button>
                     </div>
                     <div class="ep-ribbon-cap">Mapa e medição</div>
                   </div>
@@ -889,6 +923,23 @@
                     <label class="ep-tp-field"><span>Estilo</span><select id="epTxtPropEstilo"></select></label>
                     <label class="ep-tp-field"><span>Rotação (°)</span><input type="number" id="epTxtPropRot" step="1"></label>
                     <label class="ep-tp-field ep-tp-wide"><span>Largura da caixa (m)</span><input type="number" id="epTxtPropLarg" min="0" step="0.1" placeholder="0 = auto"></label>
+                    <div class="ep-tp-field ep-tp-wide"><span>Cor parcial (seleção no editor inline)</span>
+                      <div class="ep-inline-action">
+                        <select id="epTxtPropCorParcial" aria-label="Cor ACI parcial">
+                          <option value="256">Herdar (base)</option>
+                          <option value="1">1 - Vermelho</option>
+                          <option value="2">2 - Amarelo</option>
+                          <option value="3">3 - Verde</option>
+                          <option value="4">4 - Ciano</option>
+                          <option value="5">5 - Azul</option>
+                          <option value="6">6 - Magenta</option>
+                          <option value="7">7 - Branco/Preto</option>
+                          <option value="8">8 - Cinza</option>
+                          <option value="30">30 - Laranja</option>
+                        </select>
+                        <button type="button" class="ep-btn small" id="epTxtPropCorSel" title="Aplica a cor ACI ao trecho selecionado no editor inline">Aplicar à seleção</button>
+                      </div>
+                    </div>
                     <div class="ep-tp-field ep-tp-wide"><span>Alinhamento</span>
                       <div class="ep-align-grid" id="epTxtPropAlign" role="group" aria-label="Alinhamento do texto">
                         <button type="button" data-h="left" data-v="top" title="Superior esquerdo">↖</button>
@@ -966,7 +1017,6 @@
                   <button class="ep-tab" data-ep-tab="detalhes" type="button" title="Propriedades do elemento" aria-label="Propriedades"><svg class="icon icon-sm"><use href="#i-palette"/></svg><span class="ep-badge">P</span></button>
                   <button class="ep-tab" data-ep-tab="postes" type="button" title="Postes" aria-label="Postes"><svg class="icon icon-sm"><use href="#i-pole"/></svg><span class="ep-badge" id="epBadgePos">0</span></button>
                   <button class="ep-tab" data-ep-tab="cabos" type="button" title="Cabos" aria-label="Cabos"><svg class="icon icon-sm"><use href="#i-line"/></svg><span class="ep-badge" id="epBadgeCab">0</span></button>
-                  <button class="ep-tab" data-ep-tab="calculo" type="button" title="Cálculo de esforço" aria-label="Cálculo de esforço"><svg class="icon icon-sm"><use href="#i-bolt"/></svg><span class="ep-badge" id="epBadgeCalc">0</span></button>
                   <button class="ep-tab" data-ep-tab="ia" type="button" title="Assistente IA" aria-label="Assistente IA"><svg class="icon icon-sm"><use href="#i-zap"/></svg><span class="ep-badge">IA</span></button>
                 
                   <button class="ep-tab-collapse" id="epBtnSideFechar" type="button" title="Recolher painel lateral (Ctrl+B)" aria-label="Recolher painel lateral"><svg class="icon icon-sm"><use href="#i-chevron-right"/></svg></button>
@@ -1024,31 +1074,6 @@
                   <div class="ep-list" id="epListCabos"></div>
                 </section>
 
-                <section class="ep-panel" id="epPanelCalculo">
-                  <div class="ep-panel-toolbar">
-                    <div class="hint" id="epCalcHint">Cálculo de esforço em Rust (paridade CadSuite)</div>
-                    <div class="ep-toolbar-buttons">
-                      <button class="ep-btn small primary" id="epBtnCalcRodar" type="button" title="Calcular esforço da rede (Rust)" aria-label="Calcular esforço"><svg class="icon icon-sm"><use href="#i-bolt"/></svg>Calcular</button>
-                      <button class="ep-btn small ep-icon-square" id="epBtnCalcExportar" type="button" title="Exportar JSON do cálculo" aria-label="Exportar JSON do cálculo"><svg class="icon icon-sm"><use href="#i-download"/></svg></button>
-                      <button class="ep-btn small ep-icon-square" id="epBtnCalcLimpar" type="button" title="Limpar visualização e resultado" aria-label="Limpar cálculo"><svg class="icon icon-sm"><use href="#i-x"/></svg></button>
-                    </div>
-                  </div>
-                  <div class="ep-calc-opcoes">
-                    <label title="Área usada nas tabelas de tração"><select id="epCalcArea"><option value="urbana">Urbana</option><option value="rural">Rural</option></select></label>
-                    <label title="Camada temporária CS_CALCULO_VISUAL (não plotável)"><input type="checkbox" id="epCalcVisual" checked> Visualização</label>
-                    <label title="Camada temporária CS_POSTE_EDITANDO (não plotável)"><input type="checkbox" id="epCalcAngulos" checked> Ângulos</label>
-                  </div>
-                  <div class="ep-summary" id="epCalcResumo"><div class="ep-summary-empty">Clique em Calcular para rodar o cálculo de esforço da rede.</div></div>
-                  <div class="ep-chips" id="epChipsCalc">
-                    <button class="ep-chip active" data-fcalc="todos" type="button">Todos</button>
-                    <button class="ep-chip" data-fcalc="divergencias" type="button">Divergências</button>
-                    <button class="ep-chip" data-fcalc="amarracao" type="button">Amarrações</button>
-                    <button class="ep-chip" data-fcalc="passagem" type="button">Passagem</button>
-                    <button class="ep-chip" data-fcalc="pendente" type="button">Pendentes</button>
-                  </div>
-                  <div class="ep-list" id="epListCalc"></div>
-                </section>
-
                 <section class="ep-panel" id="epPanelIa">
                   <details class="ep-ia-config" id="epIaConfig">
                     <summary>Configurar OpenCode <span id="epIaModelBadge"></span></summary>
@@ -1058,16 +1083,27 @@
                         <label class="ep-field"><span>Modelo</span><input type="text" id="epIaModel" value="deepseek-v4.1-flash"></label>
                         <label class="ep-field"><span>Base URL</span><input type="text" id="epIaBase" value="https://opencode.ai/inference/openai/v1"></label>
                       </div>
+                      <div class="ep-ia-mcp">
+                        <div class="ep-ia-mcp-head">
+                          <span>Servidores MCP (opcional)</span>
+                          <button class="ep-btn small" id="epIaMcpAtualizar" type="button" title="Conectar e descobrir ferramentas dos servidores MCP">Atualizar MCP</button>
+                        </div>
+                        <label class="ep-field"><span>JSON no formato OpenCode (mcp) ou lista de servidores</span>
+                          <textarea id="epIaMcp" rows="5" spellcheck="false" placeholder='[{"nome":"meu-mcp","url":"http://localhost:3000/mcp"}]&#10;ou {"mcp":{"servers":{"meu":{"type":"remote","url":"...","headers":{}}}}}&#10;local: {"nome":"fs","command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","C:/"]}'></textarea>
+                        </label>
+                        <div class="ep-ia-mcp-status" id="epIaMcpStatus">Nenhum servidor MCP conectado.</div>
+                      </div>
                       <div style="display:flex;justify-content:flex-end"><button class="ep-btn small" id="epIaSave" type="button">Salvar configuração</button></div>
                     </div>
                   </details>
                   <div class="ep-ia-chat" id="epIaChat"></div>
                   <div class="ep-ia-input">
                     <textarea id="epIaInput" rows="2" placeholder="Ex.: Liste as pendências, mude a descrição do cabo MT:P2-P1, aplique as estruturas sugeridas…"></textarea>
+                    <button class="ep-btn ep-ia-mic" id="epIaMic" type="button" title="Falar com o assistente (microfone)" aria-label="Falar com o assistente"><svg class="icon icon-sm"><use href="#i-mic"/></svg></button>
                     <button class="ep-btn primary" id="epIaSend" type="button">Enviar</button>
                   </div>
                   <div class="ep-ia-foot">
-                    <span>A IA usa ferramentas controladas (mesmas ações do programa).</span>
+                    <span>Ferramentas locais + MCP configurados · voz pt-BR</span>
                     <button class="ep-btn small" id="epIaLimpar" type="button">Limpar conversa</button>
                   </div>
                 </section>

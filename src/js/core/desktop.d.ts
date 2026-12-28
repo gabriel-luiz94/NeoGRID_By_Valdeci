@@ -55,13 +55,23 @@ export interface DesktopApi {
   onRuasPackProgress(listener: (event: unknown) => void): () => void;
   eprojectOpenFile(kind: "dxf" | "xlsx"): Promise<unknown>;
   eprojectReadPath?: (path: string) => Promise<any>;
+  eprojectExportDwg?: (dxf: string) => Promise<any>;
   eprojectSaveText(path: string, content: string): Promise<unknown>;
+  eprojectBlocksLoad?(): Promise<any>;
+  eprojectBlocksSave?(json: string): Promise<any>;
   eprojectHttpPost(
     url: string,
     headers: Record<string, string> | null,
     body: string,
     timeoutMs?: number,
-  ): Promise<{ ok: boolean; status: number; text?: string; error?: string }>;
+  ): Promise<{ ok: boolean; status: number; text?: string; headers?: Record<string, string>; error?: string }>;
+  eprojectMcpStdio?(
+    command: string,
+    args: string[] | null,
+    env: Record<string, string> | null,
+    messages: string,
+    timeoutMs?: number,
+  ): Promise<{ ok: boolean; lines?: string[]; stderr?: string; timedOut?: boolean; error?: string }>;
   getPathForFile(file: File): string;
 }
 

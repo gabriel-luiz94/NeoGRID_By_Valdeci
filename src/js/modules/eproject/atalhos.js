@@ -4,14 +4,13 @@ import { S } from "./estado.js";
 
 export const ACOES_ATALHO = [
   { id: "selecionar", label: "Ferramenta Selecionar", padrao: "V" },
-  { id: "mover", label: "Ferramenta Mover postes", padrao: "M" },
+  { id: "mover", label: "Ferramenta Mover (arrastar elementos/anotacoes)", padrao: "Ctrl+D" },
   { id: "poste", label: "Criar poste", padrao: "P" },
   { id: "cabo-mt", label: "Criar cabo MT", padrao: "C" },
   { id: "cabo-bt", label: "Criar cabo BT", padrao: "B" },
   { id: "dividir", label: "Dividir cabo", padrao: "D" },
   { id: "aparar", label: "Aparar cabo", padrao: "A" },
   { id: "estender", label: "Estender cabo", padrao: "E" },
-  { id: "anotacao", label: "Mover anotacao do poste (arrastar bolha/texto)", padrao: "R" },
   { id: "texto", label: "Inserir/editar texto (MTEXT)", padrao: "T" },
   { id: "linha", label: "Desenhar linha", padrao: "L" },
   { id: "polilinha", label: "Desenhar polilinha", padrao: "Shift+L" },
@@ -52,6 +51,8 @@ export function carregarAtalhos() {
       for (const a of ACOES_ATALHO) {
         if (typeof salvo[a.id] === "string" && salvo[a.id].trim()) base[a.id] = normalizarCombo(salvo[a.id]);
       }
+      // Migracao: o padrao antigo do Mover era "M"; agora vale Ctrl+D.
+      if (base.mover === "M") base.mover = "Ctrl+D";
     }
   } catch (e) { /* */ }
   S.editor.atalhos = base;
