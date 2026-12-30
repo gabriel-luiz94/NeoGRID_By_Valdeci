@@ -2,6 +2,8 @@
    sugestao de estruturas pela angulacao (porte de core/catalog.py e
    core/structures.py). */
 
+import { padronizacaoCaboUsuario } from "./perfil.js";
+
 export const CABOS_MT = [
   "1xS1/0-7,9kV", "1xS04-7,9kV", "1xC16-7,9kV", "1xC95-13,8kV", "(S04)",
   "3xS04-13,8kV", "3xS1/0-13,8kV", "3xS2/0-13,8kV", "3xA4/0-13,8kV", "3xS4/0-13,8kV",
@@ -25,16 +27,18 @@ export const CABOS_BT = [
   "16", "(C16)", "(C25)", "(C35)", "(C70)", "(C120)", "C 3x1x95(95)",
 ];
 
+/* Equivalencia com a tabela do sistema (system_tables.xlsx: abas
+   "Bitola de Rede MT", "Bitola de Rede BT" e "Bitola de Ramal de Servico"):
+   - ACRONIMO_MT/BT: codigos com equivalencia direta;
+   - COM_FASES_MT/BT: equivalentes que dependem do numero de fases (o N e
+     neutro e nao conta como fase);
+   - SEM_EQUIV_*: codigos sem equivalente no catalogo CadSuite;
+   - DESCRICAO_PARA_CODIGO: descricao da tabela -> codigo canonico. */
 const ACRONIMO_MT = {
   "CAA2/0": "3xS2/0-13,8kV", "CAA4/0": "3xS4/0-13,8kV", "CAA 336,4": "3xS336,4-13,8kV",
   "CAA336,4": "3xS336,4-13,8kV", "CA4/0": "3xA4/0-13,8kV",
-  "P35": "3xA35P(7,94)-13,8kV", "P70": "3xA70P(7,94)-13,8kV", "185": "3xA185P(7,94)-13,8kV",
-  "CABO DE ALUMINIO COM ALMA DE ACO 4/0 AWG": "3xS4/0-13,8kV",
-  "CABO DE ALUMINIO COM ALMA DE ACO 336,4 MCM": "3xS336,4-13,8kV",
-  "CABO DE ALUMINIO SEM ALMA DE ACO 4/0 AWG": "3xA4/0-13,8kV",
-  "CABO PROTEGIDO 35 MILIMETROS": "3xA35P(7,94)-13,8kV",
-  "CABO PROTEGIDO 70 MILIMETROS": "3xA70P(7,94)-13,8kV",
-  "CABO COMPACTO 185 MILIMETROS": "3xA185P(7,94)-13,8kV",
+  "P35": "3xA35P(7,94)-13,8kV", "P70": "3xA70P(7,94)-13,8kV",
+  "185": "3xA185P(7,94)-13,8kV", "SP185": "3xA185P(7,94)-13,8kV",
 };
 const COM_FASES_MT = {
   "CAA4": ["1xS04-7,9kV", "3xS04-13,8kV"],
@@ -53,23 +57,51 @@ const SEM_EQUIV_MT = {
   "M120": "CABO ISOLADO MULTIPLEX 120 MILIMETROS", "M150": "CABO ISOLADO MULTIPLEX 150 MILIMETROS",
   "FAZ3.09": "FAZ3.09", "AZ007": "AZ007", "AN004": "AN004", "AN010": "AN010", "AN266": "AN266",
   "CAC25": "CAC25", "CAC36": "CAC36", "CAC73": "CAC73", "CAC93": "CAC93",
-  "SP050": "SP050", "SP185": "SP185",
+  "SP050": "SP050",
 };
 const ACRONIMO_BT = {
-  "M25": "RAMA25", "M35": "PB35", "M70": "PB70", "M120(70)": "PB120",
+  "M16": "RAMA25", "M25": "RAMA25", "M35": "PB35", "M70": "PB70", "M120(70)": "PB120",
   "AM025M": "RAMA25", "AM035T": "PB35",
-  "CABO ISOLADO MULTIPLEX 25 MILIMETROS": "RAMA25",
-  "CABO ISOLADO MULTIPLEX 35 MILIMETROS": "PB35",
-  "CABO ISOLADO MULTIPLEX 70 MILIMETROS": "PB70",
-  "CABO ISOLADO MULTIPLEX 120(70) MILIMETROS": "PB120",
 };
 const COM_FASES_BT = new Set(["CA4", "CA2", "CA1/0", "CA4/0", "AN004"]);
 const SEM_EQUIV_BT = {
   "M10": "CABO ISOLADO MULTIPLEX 10 MILIMETROS",
-  "M16": "CABO ISOLADO MULTIPLEX 16 MILIMETROS",
   "M50": "CABO ISOLADO MULTIPLEX 50 MILIMETROS",
   "CU6": "CABO DE COBRE NU 6 MILIMETROS",
+  "CA1/0": "CABO DE ALUMINIO SEM ALMA DE ACO 1/0 AWG",
+  "CA4/0": "CABO DE ALUMINIO SEM ALMA DE ACO 4/0 AWG",
   "AM050T": "AM050T", "AM095T": "AM095T", "AM030T": "AM030T", "AM016M": "AM016M",
+  "AM025T": "AM025T",
+};
+const DESCRICAO_PARA_CODIGO = {
+  "CABO DE ALUMINIO COM ALMA DE ACO 4 AWG": "CAA4",
+  "CABO DE ALUMINIO COM ALMA DE ACO 2 AWG": "CAA2",
+  "CABO DE ALUMINIO COM ALMA DE ACO 1/0 AWG": "CAA1/0",
+  "CABO DE ALUMINIO COM ALMA DE ACO 2/0 AWG": "CAA2/0",
+  "CABO DE ALUMINIO COM ALMA DE ACO 4/0 AWG": "CAA4/0",
+  "CABO DE ALUMINIO COM ALMA DE ACO 336,4 MCM": "CAA 336,4",
+  "CABO DE ALUMINIO SEM ALMA DE ACO 4 AWG": "CA4",
+  "CABO DE ALUMINIO SEM ALMA DE ACO 2 AWG": "CA2",
+  "CABO DE ALUMINIO SEM ALMA DE ACO 1/0 AWG": "CA1/0",
+  "CABO DE ALUMINIO SEM ALMA DE ACO 4/0 AWG": "CA4/0",
+  "CABO PROTEGIDO 35 MILIMETROS": "P35",
+  "CABO PROTEGIDO 50 MILIMETROS": "P50",
+  "CABO PROTEGIDO 150 MILIMETROS": "P150",
+  "CABO DE COBRE NU 6 MILIMETROS": "CU6",
+  "CABO DE COBRE NU 8 MILIMETROS": "CU8",
+  "CABO COMPACTO 185 MILIMETROS": "185",
+  "CABO PROTEGIDO 70 MILIMETROS": "P70",
+  "CABO PROTEGIDO 120 MILIMETROS": "P120",
+  "CABO DE COBRE NU 4 MILIMETROS": "CU4",
+  "CABO ISOLADO MULTIPLEX 10 MILIMETROS": "M10",
+  "CABO ISOLADO MULTIPLEX 16 MILIMETROS": "M16",
+  "CABO ISOLADO MULTIPLEX 25 MILIMETROS": "M25",
+  "CABO ISOLADO MULTIPLEX 35 MILIMETROS": "M35",
+  "CABO ISOLADO MULTIPLEX 50 MILIMETROS": "M50",
+  "CABO ISOLADO MULTIPLEX 70 MILIMETROS": "M70",
+  "CABO ISOLADO MULTIPLEX 120(70) MILIMETROS": "M120(70)",
+  "CABO ISOLADO MULTIPLEX 120 MILIMETROS": "M120",
+  "CABO ISOLADO MULTIPLEX 150 MILIMETROS": "M150",
 };
 const MODELO_PARA_LABEL = {
   "CABO 1F MT NU CAA 1/0 NAVY": "1xS1/0-7,9kV",
@@ -140,12 +172,20 @@ export function chave(texto) {
   return s.replace(/\s+/g, " ").trim();
 }
 
+// Mapas normalizados: modelos/labels Valem para qualquer rede; os acronimos
+// sao resolvidos por rede para nao confundir, por exemplo, CA4/0 MT com BT.
 const POR_CHAVE = new Map();
+const ACRONIMO_MT_CHAVE = new Map();
+const ACRONIMO_BT_CHAVE = new Map();
+const DESCRICAO_CHAVE = new Map();
+let iniciado = false;
 function inicializar() {
-  if (POR_CHAVE.size) return;
+  if (iniciado) return;
+  iniciado = true;
   for (const [k, v] of Object.entries(MODELO_PARA_LABEL)) POR_CHAVE.set(chave(k), v);
-  for (const [k, v] of Object.entries(ACRONIMO_MT)) POR_CHAVE.set(chave(k), v);
-  for (const [k, v] of Object.entries(ACRONIMO_BT)) POR_CHAVE.set(chave(k), v);
+  for (const [k, v] of Object.entries(ACRONIMO_MT)) ACRONIMO_MT_CHAVE.set(chave(k), v);
+  for (const [k, v] of Object.entries(ACRONIMO_BT)) ACRONIMO_BT_CHAVE.set(chave(k), v);
+  for (const [k, v] of Object.entries(DESCRICAO_PARA_CODIGO)) DESCRICAO_CHAVE.set(chave(k), chave(v));
   for (const lb of CABOS_MT.concat(CABOS_BT)) POR_CHAVE.set(chave(lb), lb);
   POR_CHAVE.set(chave("CABO 3F MT NU CAA 4/0"), "3xS4/0-13,8kV");
   POR_CHAVE.set(chave("CABO 3F MT NU CAA 1/0"), "3xS1/0-13,8kV");
@@ -163,6 +203,7 @@ export function numeroFases(fases) {
   if (f.includes("MONO")) return 1;
   if (f.includes("BIF")) return 2;
   if (f.includes("TRI")) return 3;
+  // O N e neutro: conta somente A/B/C (ABCN=3, ABN=2, AN=1).
   let letras = 0;
   for (const c of ["A", "B", "C"]) if (f.includes(c)) letras++;
   if (letras) return letras;
@@ -176,14 +217,16 @@ function mapearComFases(k, ehBt, fases) {
   const n = numeroFases(fases);
   if (!ehBt) {
     const par = COM_FASES_MT[k];
+    // MT nao tem cabos 2x no catalogo: 1 fase -> 1x; 2/3 fases -> 3x.
     if (par) return n === 1 ? par[0] : par[1];
     return null;
   }
   const prefixo = n === 1 ? "1x" : (n === 2 ? "2x" : "3x");
   if (k === "CA4" || k === "AN004") return prefixo + "A04(04)";
   if (k === "CA2") return prefixo + "A02(02)";
-  if (k === "CA1/0") return "3xA1/0(1/0)";
-  if (k === "CA4/0") return "3xA4/0(4/0)";
+  // CA1/0 e CA4/0 BT so existem em 3 fases no catalogo; 1F/2F sem equivalente.
+  if (k === "CA1/0") return (n === 1 || n === 2) ? null : "3xA1/0(1/0)";
+  if (k === "CA4/0") return (n === 1 || n === 2) ? null : "3xA4/0(4/0)";
   return null;
 }
 
@@ -191,8 +234,14 @@ export function mapear(condutor, rede, fases = "") {
   inicializar();
   const texto = String(condutor ?? "").trim();
   if (!texto) return { label: null, aviso: "Condutor vazio." };
-  const k = chave(texto);
+  const original = chave(texto);
   const ehBt = String(rede ?? "").toUpperCase().includes("BT");
+  // Descricoes da tabela do sistema (Bitola de Rede MT/BT) viram o codigo
+  // canonico antes de resolver a equivalencia por rede/fases.
+  const k = !POR_CHAVE.has(original) && DESCRICAO_CHAVE.has(original)
+    ? DESCRICAO_CHAVE.get(original) : original;
+  const acr = ehBt ? ACRONIMO_BT_CHAVE : ACRONIMO_MT_CHAVE;
+  if (acr.has(k)) return { label: acr.get(k), aviso: "Equivalência exata no catálogo CadSuite." };
   if (POR_CHAVE.has(k)) return { label: POR_CHAVE.get(k), aviso: "Equivalência exata no catálogo CadSuite." };
   if (COM_FASES_MT[k] || COM_FASES_BT.has(k)) {
     const lb = mapearComFases(k, ehBt, fases);
@@ -206,6 +255,8 @@ export function mapear(condutor, rede, fases = "") {
 }
 
 export function descricaoFinal(condutor, rede, fases = "") {
+  const custom = padronizacaoCaboUsuario(condutor, rede, fases);
+  if (custom) return { descricao: custom.descricao, mapeamento: custom.mapeamento, aviso: "Padronização do perfil/usuário." };
   const r = mapear(condutor, rede, fases);
   const texto = String(condutor ?? "").trim();
   if (r.label) return { descricao: r.label, mapeamento: "exato", aviso: r.aviso };

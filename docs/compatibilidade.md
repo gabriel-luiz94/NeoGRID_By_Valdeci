@@ -1,4 +1,4 @@
-# Compatibilidade DWG / DXF / XLSX e saídas do NeoCAD
+﻿# Compatibilidade DWG / DXF / XLSX e saídas do NeoCAD
 
 Levantamento feito com arquivos reais do projeto **Brejão** (`9101568564` e `9101568572`)
 e com os testes automatizados (`npm run test:js`).
@@ -259,3 +259,276 @@ e com os testes automatizados (`npm run test:js`).
   flags de realocação coerentes; (3) anotações — volta ao padrão CadSuite
   (`anotacaoOriginal=false`, escala 1, posição automática) e reorganiza com
   `organizarAnotacoes`. Tudo é aplicado em uma única transação (Ctrl+Z).
+
+## 8. Perfil global, georreferenciamento por poste, calculo vetorial e novos recursos
+
+- **Abas Pendências/Postes/Cabos removidas da sidebar**: a lista de postes/cabos
+  continua no card de detalhes e na busca global; o painel lateral ficou com
+  **Detalhes** e **IA**.
+- **Barra lateral de acoes rapidas**: barra vertical somente com icones no
+  canto esquerdo do canvas. O usuario escolhe as acoes e a ordem em
+  **Personalizar barra de acoes** (botao de engrenagem no fim da barra ou
+  modal aberto pelo proprio botao). O tooltip mostra o titulo e o atalho.
+  Configuracao em `localStorage` (`neogrid_eproject_barra_acoes_v1`).
+- **Atalhos**: `Ctrl+D` = Mover e `Ctrl+E` = Rotacionar sao os padroes; a
+  barra de acoes usa o mesmo roteamento de acoes dos atalhos.
+- **Biblioteca de blocos**: botao **Restaurar padrao** com confirmacao inline
+  remove os blocos adicionados pelo usuario e mantem os blocos padrao do
+  perfil/CadSuite.
+- **Chamada de blocos por estrutura**: o perfil global traz regras de chamada
+  (`padrao`, `modo`, `familia`, `operacoes`). Ex.: `ATRINT-EQ` contem
+  `ATRINT` -> familia `ATR`; `ATR_I/ATR_E/ATR_R/ATR_S` sao escolhidos pela
+  operacao (`Realocando` usa `_I`). Os blocos `ATR_*` ja acompanham o padrao
+  CadSuite.
+- **Perfil global do NeoCAD (botoes na aba Projeto)**: configuracao global do app, nao
+  por projeto, com perfis oficiais embutidos no codigo (`PERFIS_EMBUTIDOS`,
+  atualmente **Neoenergia**). O editor visual cobre Geral, Blocos e regras,
+  Anotacoes (com preview em canvas), Cabos (padronizacao do usuario), Cards e
+  acoes/funcoes personalizadas e Exportar (JSON e codigo JS para embutir em
+  outro build/projeto). Alteracoes ficam em rascunho local ate exportar; ha
+  botao para restaurar o padrao embutido.
+- **Anotacoes configuraveis pelo perfil**: guia, bolha, rotulo, codigo,
+  estruturas, barramento, ramais, realocacao, riscos, escala e altura do texto
+  para poste e cabo. O padrao Neoenergia mantem o comportamento atual.
+- **Cards do poste/cabo**: modo minimalista (menos ruido visual, secao de
+  anotacao recolhida), campos adicionais (texto/numero/select/checkbox) e
+  botoes/funcoes extras definidos no perfil; valores ficam em `extras` do
+  poste/trecho e entram no undo/redo.
+- **Georreferenciamento por poste**: **Georreferenciar** pede para clicar em
+  um poste do desenho, usa o ponto dele como ancora geodesica e abre o modal
+  com o poste; o modal aceita UTM (E/N) ou **graus decimais** (latitude/
+  longitude, convertidas via SIRGAS2000/WGS84 para UTM).
+- **Padronizacao**: inclui a opcao **Blocos**; somente aliases/mapeamentos
+  explicitos do perfil alteram INSERTs (desconhecidos ficam intactos).
+  **Minha padronizacao** cria regras a partir dos cabos do DXF/XLSX
+  importado (rede + condutor + fases) e salva no perfil global para reuso.
+- **Textos**: `TEXT` do DXF e convertido para `MTEXT` (caixa automatica,
+  `boxW=0`, alinhamento convertido). A barra flutuante de propriedades do
+  MTEXT ganhou largura ajustavel (alca lateral, largura salva localmente) e a
+  regua de largura continua disponivel para todo MTEXT selecionado.
+- **Layouts**: o leitor combina entidades do espaco de papel que ficam em
+  `BLOCKS` e em `ENTITIES` (`67=1` + owner `*Paper_Space*`), preserva layouts
+  vazios e ordena pelo grupo 71 (validado no `MODELO.dxf`: `A0`..`A4`,
+  `BLOCOS`, `FOLHAS DE IMPRESSÃO` e vazios).
+- **Desempenho de viewports**: o conteudo de cada viewport e renderizado em
+  canvas offscreen e reaproveitado por cache LRU enquanto viewport/modelo/
+  historico/escala nao mudam; o redraw do layout apenas compoe os bitmaps.
+- **Calculo vetorial e automatico**: o motor Rust passou a serializar
+  `forcas` (nome, angulo, forca, descricao), rotacao sugerida,
+  `deltaRotacao`, `rotacaoAproveita`, `precisaRotacionar`, `esforcoAtual` e
+  `recDt/recCirc/recFibra`. O card do poste desenha o diagrama vetorial SVG
+  (forcas, resultante R, rumo, phi, Deq, zona) e o canvas mostra as setas no
+  poste selecionado. **Calcular automaticamente** usa o poste selecionado e
+  os postes vizinhos ligados por cabos como vao regulador, mantendo **Escolher
+  vao manualmente** e **Rede toda** como opcoes avancadas.
+
+## 9. Ajustes visuais do canvas, barra de acoes e perfil na aba Projeto
+
+- **Perfil na aba Projeto**: removida a aba separada `Perfil` do ribbon; os
+  botoes **Editar perfil** e **Exportar codigo** agora ficam no grupo de
+  perfil da aba **Projeto** (com a legenda `Perfil: Neoenergia`).
+- **Canvas limpo**: removidos o chip de selecao/instrucoes (`epSelectionBar`)
+  e a bolha da **Legenda** no canto superior esquerdo do desenho.
+- **Barra de acoes reposicionavel**: no modal de personalizacao da barra
+  (engrenagem) agora e possivel fixa-la em **Esquerda**, **Direita**, **Topo**
+  ou **Base**; a posicao fica salva em `localStorage`
+  (`neogrid_eproject_barra_posicao_v1`). Quando fica na base, a linha de
+  comando e os controles sobem automaticamente.
+- **Sem sobreposicao na linha de comando**: o historico e a lista de
+  sugestoes reservam espaco real (`--ep-cmd-reserve`) e os controles de mapa,
+  a barra de zoom (botoes +/-, enquadrar) e a barra de acoes ficam sempre
+  acima deles. O empilhamento inferior ficou: status bar, abas de layout,
+  linha de comando, controles de mapa e zoom.
+
+## 10. Calculo de esforco mais limpo e camada temporaria movel
+
+- **Editando Px no topo**: o texto `EDITANDO Px` e o anel magenta sobre o
+  poste sairam do desenho; agora aparece um badge/bullet compacto no topo do
+  canvas (`Editando P2`), mantendo a area do poste livre.
+- **Camada temporaria menos poluida**: com um poste selecionado, somente ele
+  mostra texto/detalhe do calculo no desenho; os demais postes ficam com um
+  anel colorido compacto. Os rotulos do calculo ficam menores e abaixo das
+  anotacoes/postes na ordem de desenho, evitando cobrir textos do projeto.
+- **Rotulos do calculo arrastaveis**: textos da camada temporaria (vao, poste,
+  direcao e angulo) podem ser arrastados com o mouse no Model; o deslocamento
+  fica em `S.calculo.offsets` (somente em memoria, nao vai para DXF/XDATA).
+  Cliques sobre anotacoes/textos do projeto continuam pertencendo a anotacao.
+- **Fluxo do calculo**: o card do poste mostra primeiro as acoes principais
+  (**Calcular automaticamente** e **Escolher vao manualmente**) e o resultado
+  vetorial; opcoes de area/visualizacao/angulos/vetor, **Rede toda**, JSON e
+  Limpar ficam em **Opcoes e acoes avancadas**. Uma dica no card orienta a
+  arrastar os rotulos da camada temporaria.
+
+## 11. Assistente IA como agente autonomo (criar/alterar/remover)
+
+O assistente do NeoCAD agora executa acoes de edicao no projeto via
+ferramentas (cada edicao entra no historico Ctrl+Z):
+
+- **Contexto/posicionamento**: `obter_contexto_tela` devolve centro da tela em
+  coordenadas do mundo, zoom, espaco ativo, selecao e contagens; ferramentas
+  de criacao aceitam `posicao="centro_tela"`, `[x,y]` ou `relativo_a` + `dx/dy`.
+- **Postes**: `criar_poste`, `remover_postes`, `mover_postes`, alem do ja
+  existente `atualizar_poste`/`atualizar_postes` (propriedades e estruturas).
+- **Cabos**: `criar_cabo`, `remover_cabos`, alem de `atualizar_cabo`.
+- **Textos**: `criar_texto`, `listar_textos`, `atualizar_texto`, `remover_textos`.
+- **Geometria livre**: `criar_entidade` (linha, polilinha, retangulo, circulo,
+  arco), `listar_desenho`, `remover_entidades_desenho`.
+- **Selecao e acoes**: `selecionar_postes`, `selecionar_cabos`, `limpar_selecao`,
+  `remover_selecao`, `calcular_esforco` (auto por poste ou rede toda),
+  `limpar_calculo`, `padronizar_projeto`, `organizar_anotacoes`,
+  `enquadrar_desenho`, `definir_ferramenta`, `desfazer`, `refazer`,
+  `listar_estruturas` e `listar_camadas`.
+- O loop de ferramentas foi ampliado para ate 24 passos e o prompt do sistema
+  orienta o modelo a executar sem pedir permissao e encadear varias chamadas.
+  Exemplo: "crie um poste no centro da tela" cria o poste via `criar_poste`.
+
+## 12. Entrada de voz do assistente (melhorias de reconhecimento)
+
+- A escuta agora continua ativa mesmo com pausas: quando o reconhecedor do
+  WebView encerra sozinho (`onend`) ou devolve `no-speech`/`aborted`, o app
+  reinicia automaticamente enquanto o microfone estiver ligado.
+- `maxAlternatives = 5` com escolha da alternativa de maior confiança e
+  concatenacao sem duplicar frases finalizadas/interinas.
+- Erros fatais (`not-allowed`, `service-not-allowed`, `audio-capture`) param a
+  escuta com mensagem clara; erro de rede e avisado uma vez e tenta novamente.
+- O botao do microfone continua indicando gravacao; parar manualmente limpa o
+  timer de reinicio e interrompe o reconhecedor.
+
+## 13. Arruamento OSM sem linhas internas nos cruzamentos
+
+- O buffer de cada via OSM (`bufferLinha`) continua gerando o corredor
+  individual; antes da materializacao/exportacao os corredores passam por
+  `unirPoligonos` em `arruamento.js`.
+- A uniao quebra as arestas nos cruzamentos, descarta trechos internos a
+  outros corredores e arestas coincidentes, e costura o contorno externo em
+  aneis fechados simplificados (pontos colineares removidos).
+- Resultado: continuacoes colineares viram um unico retangulo, cruzamentos e
+  juncoes em T/4 vias viram um contorno unico sem as linhas diagonais/divisorias
+  no meio; vias desconectadas continuam como contornos separados.
+- `arruamento.vias` mantem a contagem de ways OSM e `arruamento.contornos`
+  informa quantos contornos dissolvidos foram gerados. Para aplicar em um
+  arruamento ja existente, gere novamente pelo botao Arruamento.
+
+## 14. Card do poste: editar numero, modo minimalista e estruturas
+
+- O cabecalho do poste ganhou o botao **Editar** ao lado de `Px`, abrindo o modal
+  **Editar numero do ponto**; ao salvar, o numero e validado como unico, os
+  cabos ligados (`origem`/`destino`) e a selecao/calculo sao atualizados e a
+  alteracao entra no historico (Ctrl+Z).
+- Removidas as pilulas de metadados do poste (codigo/tipo/altura/esforco/X/Y)
+  e os textos auxiliares da secao **Operacao** (acao prevista e descricao
+  longa), deixando a secao minimalista com os botoes Instalar/Manter/Remover/
+  Substituir. A descricao do tipo de poste tambem saiu do card.
+- A secao **Dimensionamento** ganhou mais padding interno (12-14px); o campo de
+  rotacao ficou compacto (apenas -15 / input / +15, largura reduzida).
+- **Estruturas** redesenhadas: titulos claros por grupo (`Estrutura instalando`,
+  `Estrutura mantendo`, `Estrutura removendo`, `Realocar estrutura`,
+  `Realocar a retirar`), placeholders indicando o grupo (ex.: `Adicionar
+  estrutura instalando (ex.: N3, N4)…`), chips e input mais espacados.
+- **Realocar** virou subbloco (`ep-struct-sub`) dentro da estrutura principal
+  (instalando, ou removendo/manter quando e a principal disponivel), e
+  **Realocar a retirar** fica como subbloco de Realocar.
+
+## 15. Paleta do NeoCAD alinhada ao NeoGrid
+
+- `eproject.css` deixou de usar a paleta azul/ciano fixa e passou a consumir os
+  tokens do tema global do NeoGrid (`--bg`, `--surface`, `--surface-2`,
+  `--surface-3`, `--surface-hover`, `--text`, `--text-2`, `--muted`, `--border`,
+  `--accent`, `--accent-2`, `--accent-ink`, `--accent-text`, `--success`,
+  `--warning`, `--danger`, `--layer-inst`).
+- Fundos translúcidos e bordas usam `color-mix(in srgb, var(...) N%, transparent)`,
+  acompanhando automaticamente os temas escuro/claro e o destaque neutro.
+- Botoes primarios e abas ativas usam o gradiente neutro `--accent-2 -> --accent`,
+  assim como o NeoGrid.
+- O canvas usa `#0b0b0d` no fundo escuro e `#f3f3f4` no fundo claro, e os
+  destaques de UI no canvas (reguas, grips, selecao, marquee) seguem o destaque
+  neutro `#d9d9de` no escuro e `#1f1f23` no claro.
+
+## 16. Catálogo de cabos na padronização e substituição em lote
+
+- "Minha padronização de cabos" agora lista o catálogo da rede (MT/BT) em um
+  seletor por linha, agrupado em **Compatíveis com NF** (conforme o faseamento
+  do DXF) e **Outros cabos da rede**. Alterar as fases reorganiza o seletor e
+  recalcula a sugestão automática; só cabos do catálogo são aceitos ao salvar.
+- Novo botão **Substituir cabos em lote** na aba Desenho abre um modal que lista
+  todos os cabos do projeto com ID, rede, operação, condutor, faseamento (DXF),
+  descrição atual e novo cabo do catálogo.
+- Filtros por rede, operação, faseamento e busca textual; marcar filtrados,
+  desmarcar, sugerir equivalentes e aplicar um cabo do catálogo a todos os
+  marcados da mesma rede.
+- a substituição atualiza `descricao`, `fases` (quando ajustado), marca
+  `mapeamento = "manual"`, limpa avisos de condutor e entra no histórico de
+  edição (desfazer/refazer).
+
+## 17. Ancoragem da rede BT nos blocos dos postes (padrão CadSuite)
+
+- Novo módulo `ancoragem.js` replica o `PosteCadService.PontosDeAncoragem` /
+  `AncoragemMaisProxima`: a MT continua ligando no centro do poste e a BT liga
+  nos pontos de ancoragem do bloco.
+- Pontos candidatos: se o bloco tem `POINT`s (caso do `POSTE_R_I`, com dois
+  anéis e o externo usado), usa só os do anel externo; senão usa o meio das
+  pontas do lado mais longo da caixa do bloco, ignorando linhas diagonais
+  (como o X de remoção) quando há geometria alinhada aos eixos. Os pontos são
+  transformados por posição, rotação e escala do poste.
+- Escolha da âncora: criação interativa usa a âncora mais próxima do clique em
+  cada poste; criação por IA/lote e importação XLSX-only usam a âncora mais
+  próxima do centro do outro poste; ao mover/rotacionar/editar o poste, as
+  pontas BT são reancoradas para a âncora mais próxima da ponta antiga
+  (mantendo o lado).
+- Pontas ajustadas manualmente (aparar, estender, offset) são preservadas.
+- As pontas ancoradas são gravadas em `inicio`/`fim` e exportadas na linha e na
+  XDATA `P1X/P1Y/P2X/P2Y`, mantendo compatibilidade com o CadSuite. A metragem
+  BT do vão continua entre os centros dos postes.
+- O template `POSTE_R_I` voltou a carregar os 16 `POINT`s (8 externos usados
+  para ancoragem) e o desenho do bloco ignora primitivas `point`.
+
+## 18. Equivalencia de cabos com a tabela do sistema (Bitola de Rede MT/BT)
+
+- `catalogo.js` passou a cobrir os codigos das abas `Bitola de Rede MT` (35) e
+  `Bitola de Rede BT` (19) da planilha `system_tables.xlsx`, alem da
+  `Bitola de Ramal de Servico` (mesmos codigos multiplex).
+- A equivalencia agora e resolvida por rede e por fases, usando a aba `Fases`
+  (o `N` e neutro e nao conta como fase: `AN`=1, `ABN`=2, `ABCN`=3).
+- Equivalencias diretas MT: `CAA2/0`, `CAA4/0`, `CAA 336,4`, `CA4/0`, `P35`,
+  `P70`, `185` e `SP185` (ambos protegido 185 -> `3xA185P(7,94)-13,8kV`).
+- Equivalencias MT por fase: `CAA4`, `CAA1/0`, `CCN16` (1 fase -> `1x...`;
+  2/3 fases -> `3x...`).
+- Equivalencias BT diretas: `M16` -> `RAMA25`, `M25` -> `RAMA25`, `M35` ->
+  `PB35`, `M70` -> `PB70`, `M120(70)` -> `PB120`, `AM025M` -> `RAMA25`,
+  `AM035T` -> `PB35`.
+- Equivalencias BT por fase: `CA4`, `CA2`, `AN004` (1F/2F/3F -> `1x/2x/3x`);
+  `CA1/0` e `CA4/0` somente 3F (`3xA1/0(1/0)` / `3xA4/0(4/0)`), ficando 1F/2F
+  sem equivalente.
+- Codigos sem equivalente no catalogo continuam com a anotacao original e
+  aviso informativo; descricoes da planilha tambem sao reconhecidas como
+  aliases dos codigos.
+
+## 19. Exportacao DXF/DWG: HATCH dos blocos POSTE_DT_I
+
+- O HATCH de padrao `JIS_WOOD` dentro da definicao do bloco `POSTE_DT_I`
+  agora e escrito com o mesmo formato do CadSuite: flag de contorno
+  `92=7` (externo + polilinha + derivado), contorno fechado (`73=1`) e
+  coordenadas com 6 casas decimais (sem arredondar o contorno a 3 casas).
+- HATCH de bloco sai sem `62=0` (ByBlock), como no DXF original do CadSuite.
+- O hatch SOLID do ponto do poste tambem usa `92=7` e coordenadas com
+  precisao de 6 casas.
+- Corrigido tambem o contorno de ilhas: o primeiro laco e externo (`92=7`)
+  e os demais nao levam o bit externo (`92=6`).
+
+## 20. Reconstrucao do desenho a partir do JSON normalizado
+
+- `projetoParaJson` exporta o schema `neogrid-projeto-v1` com todos os campos
+  necessarios para reconstruir o desenho: postes (inclui escala, guid,
+  anotacoes, equipamentos e extras), trechos completos, textos, camadas/ltDefs
+  de origem, problemas, avisos e as entidades do usuario (`desenhoUsuario`)
+  com suas primitivas completas.
+- `projetoDeJson(entrada)` aceita o objeto ou o texto JSON e reconstroi o
+  projeto/desenho: postes, cabos MT/BT (reancorados), textos e desenho do
+  usuario. Retorna um projeto com os mesmos metodos do `analisar`.
+- Nesta etapa a reconstrucao e somente de desenho (Model): layouts, viewports
+  e objetos de papel do JSON sao ignorados (o JSON guarda apenas o resumo dos
+  layouts). A exportacao DXF/DWG a partir do projeto reconstruido nao gera
+  LAYOUT nem VIEWPORT.
+- No modal **Novo projeto** foi adicionado o cartao **JSON** para escolher um
+  JSON normalizado e reconstruir o desenho em uma nova aba. O seletor de
+  arquivo do app desktop aceita `kind = "json"`.

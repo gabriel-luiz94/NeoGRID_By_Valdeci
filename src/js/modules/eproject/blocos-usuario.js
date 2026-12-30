@@ -11,6 +11,7 @@
 
 import BLOCOS_CADSUITE from "./blocos-template.js";
 import { bboxTextoPrim } from "./texto.js";
+import { resolverRegraChamada, perfilAtivo } from "./perfil.js";
 
 export const VERSAO_BLOCOS = 1;
 export const CHAVE_STORAGE_BLOCOS = "neogrid_eproject_blocos_usuario";
@@ -344,7 +345,46 @@ function clonarBloco(b) {
 }
 
 /* ------------------------------------------------------- padrao CadSuite --- */
-const CADSUITE_BLOCOS = Object.entries(BLOCOS_CADSUITE).map(([nome, def]) => {
+/* Blocos de estrutura ATR_* (familia ATR) disponiveis por padrao no perfil.
+   A chamada por nome da estrutura (ex.: ATRINT-EQ -> ATR) escolhe a variante
+   pela operacao: _I (Instalando/Realocando), _E (Manter/Existente),
+   _R (Remover), _S (Substituindo, com fallback _I). */
+function primsAtrBase() {
+  return [
+    { t: "poly", pts: [[7, 0], [0, 0]], closed: false },
+    { t: "poly", pts: [[8.5435, 0.300125], [8.5435, -0.300125]], closed: false },
+    { t: "poly", pts: [[8.029, 0.60025], [8.029, -0.60025]], closed: false },
+    { t: "poly", pts: [[7.5145, 0.900375], [7.5145, -0.900375]], closed: false },
+    { t: "poly", pts: [[7, 1.2005], [7, -1.2005]], closed: false },
+    { t: "circle", c: [7.494339, -0.018134], r: 1.604229163518223 },
+  ];
+}
+function primsAtrVariante(variante) {
+  const base = primsAtrBase();
+  if (variante === "R") {
+    base.push(
+      { t: "poly", pts: [[6.1, 1.5], [8.9, -1.5]], closed: false, color: "#ff6b6b", aci: 1 },
+      { t: "poly", pts: [[8.9, 1.5], [6.1, -1.5]], closed: false, color: "#ff6b6b", aci: 1 }
+    );
+  } else if (variante === "S") {
+    base.push(
+      { t: "poly", pts: [[7.2, 1.35], [8.2, -1.35]], closed: false, color: "#f59e0b", aci: 30 },
+      { t: "poly", pts: [[8.35, 0.3], [8.35, -0.9]], closed: false, color: "#f59e0b", aci: 30 }
+    );
+  }
+  return base;
+}
+const BLOCOS_ESTRUTURA_CADSUITE = {
+  ATR_I: { prims: primsAtrVariante("I") },
+  ATR_E: { prims: primsAtrVariante("E") },
+  ATR_R: { prims: primsAtrVariante("R") },
+  ATR_S: { prims: primsAtrVariante("S") },
+};
+for (const [nome, def] of Object.entries(BLOCOS_ESTRUTURA_CADSUITE)) {
+  if (!def.bbox) def.bbox = bboxPrimsBloco(normalizarPrimsBloco(def.prims));
+}
+const TODOS_BLOCOS_CADSUITE = Object.assign({}, BLOCOS_CADSUITE, BLOCOS_ESTRUTURA_CADSUITE);
+const CADSUITE_BLOCOS = Object.entries(TODOS_BLOCOS_CADSUITE).map(([nome, def]) => {
   const dv = derivarCodigoVariante(nome);
   const prims = normalizarPrimsBloco((def && def.prims) || []);
   return {
@@ -354,7 +394,12 @@ const CADSUITE_BLOCOS = Object.entries(BLOCOS_CADSUITE).map(([nome, def]) => {
     familia: dv.codigo,
     variante: dv.variante,
     generico: dv.generico,
-    operacoes: operacoesPadraoDaVariante(dv.variante, dv.generico),
+    operacoes: (() => {
+      const ops = operacoesPadraoDaVariante(dv.variante, dv.generico);
+      // Realocando usa a mesma variante _I (Instalando): realocar = instalar em outro ponto.
+      if (dv.variante === "I" && !ops.includes("Realocando")) return ops.concat(["Realocando"]);
+      return ops;
+    })(),
     contextos: contextosPadraoDoNome(nome),
     escalaPadrao: 1,
     camada: "0",
@@ -380,7 +425,7 @@ export function blocoCadSuitePorNome(nome) {
    por cima (usado em S.projeto.blocosCadsuite para compatibilidade). */
 export function mapaBlocosEfetivo() {
   const out = {};
-  for (const [nome, def] of Object.entries(BLOCOS_CADSUITE)) out[nome] = def;
+  for (const [nome, def] of Object.entries(TODOS_BLOCOS_CADSUITE)) out[nome] = def;
   for (const b of estado.blocos) {
     out[b.nome] = {
       prims: b.prims, bbox: b.bbox, escalaPadrao: b.escalaPadrao,
@@ -486,6 +531,32 @@ export function resolverBlocoPorNome(nome) {
   return b;
 }
 
+/* Resolve bloco de ESTRUTURA pelo nome/codigo da estrutura, usando as regras
+   de chamada do perfil global (ex.: ATRINT-EQ contem ATRINT -> familia ATR;
+   a variante I/E/R/S sai da operacao). Sem regra, cai na resolucao legada. */
+export function resolverBlocoEstrutura(codigoEstrutura, operacao) {
+  const regra = resolverRegraChamada(codigoEstrutura, operacao);
+  if (regra && regra.familia) {
+    const suf = sufixoOperacao(operacao) || "I";
+    const labels = suf === "S" ? ["Substituindo", "Instalando"]
+      : suf === "E" ? ["Existente"]
+      : suf === "R" ? ["Removendo"]
+      : ["Instalando"];
+    for (const label of labels) {
+      const bl = resolverBloco(regra.familia, label);
+      if (bl) return bl;
+    }
+  }
+  return resolverBloco(codigoEstrutura, operacao);
+}
+
+/* Teste usado no editor de perfil e nos testes unitarios. */
+export function testarRegraEstrutura(codigoEstrutura, operacao) {
+  const regra = resolverRegraChamada(codigoEstrutura, operacao);
+  const bl = resolverBlocoEstrutura(codigoEstrutura, operacao);
+  return { regra, bloco: bl ? bl.nome : null, familia: regra ? regra.familia : null };
+}
+
 export function blocoPostePadraoNome(p, operacao) {
   const op = operacao || (p && p.operacao) || "Instalar";
   const tipo = p && p.tipo === "Circular" ? "R" : p && p.tipo === "Fibra" ? "FV" : "DT";
@@ -517,7 +588,7 @@ export function blocosEstruturaPoste(p) {
     for (const item of Array.isArray(lista) ? lista : []) {
       const codigo = String(item || "").trim();
       if (!codigo) continue;
-      const bl = resolverBloco(codigo, op);
+      const bl = resolverBlocoEstrutura(codigo, op);
       if (!bl) continue;
       const chave = upper(bl.nome);
       if (vistos.has(chave)) continue;

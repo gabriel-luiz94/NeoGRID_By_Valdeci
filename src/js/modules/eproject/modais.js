@@ -4,15 +4,20 @@ import { $ } from "../../core/dom.js";
 import { S, escapeHtml, acharPoste, acharTrecho } from "./estado.js";
 import { toast } from "../../ui/toast.js";
 import { revalidarEstruturas } from "./analise.js";
-import { descricaoFinal, CABOS_MT, CABOS_BT } from "./catalogo.js";
+import { descricaoFinal, CABOS_MT, CABOS_BT, numeroFases } from "./catalogo.js";
 import { candidatosBarramento, aplicarBarramento, obterPostesBase } from "./base.js";
 import { listaLayers, deslocarParalelo, adicionarTextoEditor, atualizarTextoEditor, removerTextoEditor } from "./editor.js";
 import { buscarEstruturas, ESTRUTURAS } from "./estruturas-catalogo.js";
 import { ACOES_ATALHO, atalhoDe, definirAtalho, restaurarAtalhosPadrao, comboDoEvento } from "./atalhos.js";
+import {
+  ACOES_BARRA, barraAcoesIds, salvarBarraAcoes, restaurarBarraAcoesPadrao,
+  BARRA_POSICOES, posicaoBarraAtual, salvarPosicaoBarra,
+} from "./barra-acoes.js";
 import { diagnosticarCompatibilidade } from "./diagnostico.js";
 import { ESTILOS_TEXTO, normalizarEstilo, normalizarHalign, normalizarValign } from "./texto.js";
 import { abrirColorPicker, atualizarBotaoCor, htmlBotaoCor, normalizarCor } from "./cores.js";
 import { definirGeo, detectarGeo, geoConfig, bboxDesenho } from "./geo.js";
+import { latLonParaUtm, utmParaLatLon } from "./mapa.js";
 import { CERCA, CERCA_CFG_PADRAO, normalizarOpcoesCerca } from "./cerca.js";
 import { lerBlocosDxf, escreverDxfBlocos } from "./dxf.js";
 import {
@@ -20,8 +25,14 @@ import {
   criarBlocoUsuario, adicionarBlocosUsuario, atualizarBlocoUsuario, removerBlocoUsuario, listarBibliotecaBlocos,
   exportarJsonBlocos, estadoBibliotecaBlocos, carregarBlocosUsuario, codigosEstruturasUsuario,
   registrarOuvinteBlocos, bboxPrimsBloco, descreverUsoBloco, OPERACOES_BLOCO, CONTEXTOS_BLOCO,
+  limparBlocosUsuario, testarRegraEstrutura,
 } from "./blocos-usuario.js";
 import { preverPadronizacao, OPCOES_PADRONIZACAO_PADRAO } from "./padronizacao.js";
+import {
+  perfilAtivo, perfilEmbutido, perfisEmbutidos, atualizarPerfil, restaurarPerfilEmbutido,
+  exportarPerfilJson, exportarCodigoPerfil, perfilTemRascunho,
+} from "./perfil.js";
+import { anotacaoPoste, anotacaoCabo } from "./anotacao.js";
 
 export function criarModais(ctx) {
 /* ------------------------------------------------------------- modais ----- */
@@ -118,6 +129,82 @@ function ligarAutocompleteEstruturas(bg, inputId, listId) {
     else if (ev.key === "ArrowUp") { ev.preventDefault(); ativo = Math.max(0, ativo - 1); marcarAtivo(); }
     else if (ev.key === "Enter" && ativo >= 0) { ev.preventDefault(); aplicar(itens[ativo][0]); }
     else if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); fechar(); }
+  });
+}
+
+function abrirModalRenumerarPoste(numero) {
+  const p = acharPoste(numero);
+  if (!p) return;
+  const html = `
+    <h2>Editar número do ponto</h2>
+    <div class="ep-modal-sub">Altera o número do poste <b>${escapeHtml(p.id)}</b> e atualiza os cabos ligados a ele.</div>
+    <div class="ep-form-grid">
+      <label class="ep-field full"><span>Novo número do poste</span>
+        <input type="number" id="epRenNumPoste" min="1" step="1" value="${p.numero}" autofocus></label>
+    </div>
+    <div class="ep-info-box" id="epRenPosteAviso">O número deve ser único no projeto. Ex.: 12 para P12.</div>
+    <div class="ep-modal-actions">
+      <button class="ep-btn" data-fechar type="button">Cancelar</button>
+      <button class="ep-btn primary" id="epRenPosteSalvar" type="button">Salvar número</button>
+    </div>`;
+  abrirModal(html, (bg) => {
+    const inp = bg.querySelector("#epRenNumPoste");
+    const aviso = bg.querySelector("#epRenPosteAviso");
+    const salvar = () => {
+      const novo = parseInt(String((inp && inp.value) || "").trim(), 10);
+      if (!Number.isInteger(novo) || novo <= 0) {
+        if (aviso) aviso.textContent = "Informe um número inteiro maior que zero.";
+        if (inp) inp.focus();
+        return;
+      }
+      if (novo === p.numero) { fecharModal(); return; }
+      if (S.projeto && S.projeto.postes.some((q) => q !== p && q.numero === novo)) {
+        if (aviso) aviso.textContent = `Já existe o poste P${novo}. Escolha outro número.`;
+        if (inp) inp.focus();
+        return;
+      }
+      const antigo = p.numero;
+      fecharModal();
+      const ok = ctx.executarEdicao(`Renumerar poste P${antigo} → P${novo}`, () => {
+        p.numero = novo;
+        if (S.projeto) {
+          for (const t of S.projeto.trechos || []) {
+            if (t.origem === antigo) t.origem = novo;
+            if (t.destino === antigo) t.destino = novo;
+          }
+          S.projeto.postes.sort((a, b) => a.numero - b.numero);
+          if (Array.isArray(S.projeto.desenho)) S.projeto._desenhoRev = (S.projeto._desenhoRev || 0) + 1;
+        }
+        if (S.selecionado && S.selecionado.tipo === "poste" && S.selecionado.numero === antigo) S.selecionado.numero = novo;
+        if (S.editor && S.editor.selecionados && typeof S.editor.selecionados.delete === "function") {
+          if (S.editor.selecionados.has("poste:" + antigo)) {
+            S.editor.selecionados.delete("poste:" + antigo);
+            S.editor.selecionados.add("poste:" + novo);
+          }
+        }
+        if (S.calculo) {
+          if (S.calculo.selecionado && String(S.calculo.selecionado).toUpperCase() === "P" + antigo) S.calculo.selecionado = "P" + novo;
+          if (S.calculo.offsets && typeof S.calculo.offsets === "object") {
+            const novos = {};
+            for (const [k, v] of Object.entries(S.calculo.offsets)) {
+              const nk = k.replace(new RegExp("^poste:P" + antigo + ":"), "poste:P" + novo + ":")
+                .replace(new RegExp("^dir:P" + antigo + ":"), "dir:P" + novo + ":")
+                .replace(new RegExp("^ang:P" + antigo + "$"), "ang:P" + novo);
+              novos[nk] = v;
+            }
+            S.calculo.offsets = novos;
+          }
+          if (S.calculo.resultado) S.calculo.desatualizado = true;
+        }
+        revalidarEstruturas(S.projeto);
+        return true;
+      });
+      if (ok && ctx.renderTudo) ctx.renderTudo();
+      if (ctx.draw) ctx.draw();
+      if (ok) toast.success("Ponto renumerado", `P${antigo} agora é P${novo}.`);
+    };
+    bg.querySelector("#epRenPosteSalvar")?.addEventListener("click", salvar);
+    inp?.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); salvar(); } });
   });
 }
 
@@ -351,7 +438,9 @@ function abrirModalCabo(idx) {
   const posA = acharPoste(t.origem), posB = acharPoste(t.destino);
   const ini = t.inicio || (posA ? [posA.x, posA.y] : null);
   const fim = t.fim || (posB ? [posB.x, posB.y] : null);
-  const dist = ini && fim ? Math.hypot(fim[0] - ini[0], fim[1] - ini[1]) : 0;
+  const dist = posA && posB
+    ? Math.hypot(posB.x - posA.x, posB.y - posA.y)
+    : (ini && fim ? Math.hypot(fim[0] - ini[0], fim[1] - ini[1]) : 0);
   const distArred = dist > 0 ? Math.max(1, Math.round(dist)) : null;
   const opIni = opsCabo.includes(t.operacao) ? t.operacao : "Instalando";
   const retiraIni = opIni === "Realocando" || opIni === "Substituindo";
@@ -1032,6 +1121,97 @@ function abrirModalTexto(idx, pos) {
   });
 }
 
+function abrirModalBarraAcoes() {
+  const html = `
+    <h2>Barra lateral de ações</h2>
+    <div class="ep-modal-sub">Escolha quais ações aparecem na barra lateral do desenho (somente ícones), a ordem e em qual lado ela fica.
+      O tooltip de cada botão mostra o título e o atalho configurado.</div>
+    <div class="ep-perfil-section-title">Posição da barra no desenho</div>
+    <div class="ep-barra-pos-group" id="epBarraPos">
+      ${BARRA_POSICOES.map((p) => `<button type="button" class="ep-btn small" data-barra-pos="${p.id}">${escapeHtml(p.titulo)}</button>`).join("")}
+    </div>
+    <div class="ep-barra-config-grid">
+      <div>
+        <div class="ep-perfil-section-title">Ações na barra (ordem)</div>
+        <div class="ep-barra-config-list" id="epBarraAtivas"></div>
+      </div>
+      <div>
+        <div class="ep-perfil-section-title">Ações disponíveis</div>
+        <div class="ep-barra-config-list" id="epBarraDisponiveis"></div>
+      </div>
+    </div>
+    <div class="ep-modal-actions">
+      <div class="left"><button class="ep-btn small" id="epBarraReset" type="button">Restaurar padrão</button></div>
+      <button class="ep-btn" data-fechar type="button">Fechar</button>
+    </div>`;
+  abrirModal(html, (bg) => {
+    let ids = barraAcoesIds();
+    let pos = posicaoBarraAtual();
+    const ativasEl = bg.querySelector("#epBarraAtivas");
+    const dispEl = bg.querySelector("#epBarraDisponiveis");
+    const posBtns = Array.from(bg.querySelectorAll("[data-barra-pos]"));
+    const renderPos = () => posBtns.forEach((b) => {
+      const on = b.dataset.barraPos === pos;
+      b.classList.toggle("primary", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    posBtns.forEach((b) => b.addEventListener("click", () => {
+      pos = salvarPosicaoBarra(b.dataset.barraPos);
+      renderPos();
+      if (typeof ctx.renderBarraAcoes === "function") ctx.renderBarraAcoes();
+    }));
+    renderPos();
+    const aplicar = () => {
+      ids = salvarBarraAcoes(ids);
+      if (typeof ctx.renderBarraAcoes === "function") ctx.renderBarraAcoes();
+    };
+    const tituloDe = (a) => {
+      const at = a.atalhoId ? atalhoDe(a.atalhoId) : "";
+      return a.titulo + (at ? ` (${at})` : "");
+    };
+    const render = () => {
+      ativasEl.innerHTML = ids.map((id, i) => {
+        const a = ACOES_BARRA.find((x) => x.id === id);
+        if (!a) return "";
+        return `<div class="ep-barra-config-row" data-barra-row="${i}">
+          <svg class="icon icon-sm"><use href="#${a.icone}"/></svg>
+          <span class="ep-barra-config-nome">${escapeHtml(tituloDe(a))}</span>
+          <button type="button" class="ep-btn small" data-barra-subir="${i}" title="Mover para cima" ${i === 0 ? "disabled" : ""}>↑</button>
+          <button type="button" class="ep-btn small" data-barra-descer="${i}" title="Mover para baixo" ${i === ids.length - 1 ? "disabled" : ""}>↓</button>
+          <button type="button" class="ep-btn small" data-barra-remover="${i}" title="Remover da barra">×</button>
+        </div>`;
+      }).join("") || '<div class="ep-empty-list">Nenhuma ação na barra.</div>';
+      dispEl.innerHTML = ACOES_BARRA.filter((a) => !ids.includes(a.id)).map((a) =>
+        `<div class="ep-barra-config-row">
+          <svg class="icon icon-sm"><use href="#${a.icone}"/></svg>
+          <span class="ep-barra-config-nome">${escapeHtml(tituloDe(a))}</span>
+          <button type="button" class="ep-btn small" data-barra-add="${escapeHtml(a.id)}" title="Adicionar à barra">+</button>
+        </div>`).join("") || '<div class="ep-empty-list">Todas as ações já estão na barra.</div>';
+      ativasEl.querySelectorAll("[data-barra-subir]").forEach((b) => b.addEventListener("click", () => {
+        const i = Number(b.dataset.barraSubir);
+        if (i > 0) { const [x] = ids.splice(i, 1); ids.splice(i - 1, 0, x); aplicar(); render(); }
+      }));
+      ativasEl.querySelectorAll("[data-barra-descer]").forEach((b) => b.addEventListener("click", () => {
+        const i = Number(b.dataset.barraDescer);
+        if (i < ids.length - 1) { const [x] = ids.splice(i, 1); ids.splice(i + 1, 0, x); aplicar(); render(); }
+      }));
+      ativasEl.querySelectorAll("[data-barra-remover]").forEach((b) => b.addEventListener("click", () => {
+        ids.splice(Number(b.dataset.barraRemover), 1); aplicar(); render();
+      }));
+      dispEl.querySelectorAll("[data-barra-add]").forEach((b) => b.addEventListener("click", () => {
+        const id = b.dataset.barraAdd;
+        if (id && !ids.includes(id)) { ids.push(id); aplicar(); render(); }
+      }));
+    };
+    bg.querySelector("#epBarraReset")?.addEventListener("click", () => {
+      ids = restaurarBarraAcoesPadrao();
+      if (typeof ctx.renderBarraAcoes === "function") ctx.renderBarraAcoes();
+      render();
+    });
+    render();
+  });
+}
+
 function abrirModalAtalhos() {
   const html = `
     <h2>Atalhos de teclado</h2>
@@ -1237,11 +1417,11 @@ const ENTIDADES_OK = new Set([
 ]);
 
 function abrirModalNovoProjeto() {
-  if (!S.importPendente) S.importPendente = { dxf: null, xlsx: null };
+  if (!S.importPendente) S.importPendente = { dxf: null, xlsx: null, json: null };
   const pend = S.importPendente;
   const html = `
     <h2>Novo projeto</h2>
-    <div class="ep-modal-sub">Escolha o <b>DXF/DWG</b> e/ou o <b>XLSX</b> e clique em <b>Finalizar</b> para analisar e abrir o projeto em uma nova aba.</div>
+    <div class="ep-modal-sub">Escolha o <b>DXF/DWG</b> e/ou o <b>XLSX</b> para analisar, ou um <b>JSON</b> normalizado para reconstruir somente o desenho do projeto (Model, sem layouts/viewports) em uma nova aba.</div>
     <div class="ep-import-grid">
       <button class="ep-import-card" id="epImpDxf" type="button">
         <span class="ep-import-tag dxf">DXF / DWG</span>
@@ -1252,6 +1432,11 @@ function abrirModalNovoProjeto() {
         <span class="ep-import-tag xlsx">XLSX</span>
         <span class="ep-import-name" id="epImpXlsxNome">${pend.xlsx ? escapeHtml(pend.xlsx.name) : "Escolher XLSX do eProject..."}</span>
         <span class="ep-import-hint">Opcional quando o DXF/DWG já tem os dados</span>
+      </button>
+      <button class="ep-import-card wide" id="epImpJson" type="button">
+        <span class="ep-import-tag json">JSON</span>
+        <span class="ep-import-name" id="epImpJsonNome">${pend.json ? escapeHtml(pend.json.name) : "Escolher JSON normalizado do projeto..."}</span>
+        <span class="ep-import-hint">Reconstrói postes, cabos, estruturas, anotações e desenho do usuário a partir do JSON</span>
       </button>
     </div>
     <details class="ep-import-opts">
@@ -1266,18 +1451,20 @@ function abrirModalNovoProjeto() {
     <div class="ep-modal-actions">
       <div class="left"><button class="ep-btn small" id="epImpVazio" type="button">Criar projeto vazio</button></div>
       <button class="ep-btn" data-fechar type="button">Cancelar</button>
-      <button class="ep-btn primary" id="epImpFinalizar" type="button" ${pend.dxf || pend.xlsx ? "" : "disabled"}>Finalizar</button>
+      <button class="ep-btn primary" id="epImpFinalizar" type="button" ${pend.dxf || pend.xlsx || pend.json ? "" : "disabled"}>Finalizar</button>
     </div>`;
   abrirModal(html, (bg) => {
     const atualizar = () => {
-      const p = S.importPendente || { dxf: null, xlsx: null };
-      const nd = bg.querySelector("#epImpDxfNome"), nx = bg.querySelector("#epImpXlsxNome");
+      const p = S.importPendente || { dxf: null, xlsx: null, json: null };
+      const nd = bg.querySelector("#epImpDxfNome"), nx = bg.querySelector("#epImpXlsxNome"), nj = bg.querySelector("#epImpJsonNome");
       if (nd) nd.textContent = p.dxf ? p.dxf.name : "Escolher DXF ou DWG...";
       if (nx) nx.textContent = p.xlsx ? p.xlsx.name : "Escolher XLSX do eProject...";
+      if (nj) nj.textContent = p.json ? p.json.name : "Escolher JSON normalizado do projeto...";
       bg.querySelector("#epImpDxf")?.classList.toggle("ok", !!p.dxf);
       bg.querySelector("#epImpXlsx")?.classList.toggle("ok", !!p.xlsx);
+      bg.querySelector("#epImpJson")?.classList.toggle("ok", !!p.json);
       const bf = bg.querySelector("#epImpFinalizar");
-      if (bf) bf.disabled = !(p.dxf || p.xlsx);
+      if (bf) bf.disabled = !(p.dxf || p.xlsx || p.json);
     };
     const lerOpcoes = () => {
       const el = (id) => bg.querySelector(id);
@@ -1297,6 +1484,12 @@ function abrirModalNovoProjeto() {
     bg.querySelector("#epImpXlsx")?.addEventListener("click", async () => {
       lerOpcoes();
       const r = await ctx.escolherArquivoProjeto("xlsx");
+      if (r && r.error) toast.warning("Arquivo", r.error);
+      atualizar();
+    });
+    bg.querySelector("#epImpJson")?.addEventListener("click", async () => {
+      lerOpcoes();
+      const r = await ctx.escolherArquivoProjeto("json");
       if (r && r.error) toast.warning("Arquivo", r.error);
       atualizar();
     });
@@ -1354,49 +1547,110 @@ function abrirModalLayouts(layouts, arquivo, aoEscolher, aoEscolherOutro) {
   });
 }
 
-function abrirModalGeo() {
+function abrirModalGeo(opcoes = {}) {
   if (!S.projeto) { toast.warning("Georreferenciamento", "Abra ou crie um projeto primeiro."); return; }
   const cfg = geoConfig(S.projeto);
   const det = detectarGeo(S.projeto);
   const b = det.bbox;
+  const posteSel = opcoes && opcoes.poste != null ? acharPoste(Number(opcoes.poste)) : null;
   const zonaAtual = cfg ? cfg.zona : (det.sugestao ? det.sugestao.zona : 24);
   const hemAtual = cfg ? cfg.hemisferio : (det.sugestao ? det.sugestao.hemisferio : "S");
-  const cx = b ? (b.minx + b.maxx) / 2 : 0, cy = b ? (b.miny + b.maxy) / 2 : 0;
+  const cx = posteSel ? posteSel.x : (b ? (b.minx + b.maxx) / 2 : 0);
+  const cy = posteSel ? posteSel.y : (b ? (b.miny + b.maxy) / 2 : 0);
   const bboxTxt = b ? `X ${b.minx.toFixed(2)} a ${b.maxx.toFixed(2)} · Y ${b.miny.toFixed(2)} a ${b.maxy.toFixed(2)}` : "Sem geometria";
-  const ref = (cfg && cfg.baseLocalX) || det.sugestao.baseLocalX || 0;
-  const refY = (cfg && cfg.baseLocalY) || det.sugestao.baseLocalY || 0;
-  const utmX = (cfg && cfg.baseUtmX) || det.sugestao.baseUtmX || 0;
-  const utmY = (cfg && cfg.baseUtmY) || det.sugestao.baseUtmY || 0;
+  const ref = posteSel ? posteSel.x : ((cfg && cfg.baseLocalX) || det.sugestao.baseLocalX || 0);
+  const refY = posteSel ? posteSel.y : ((cfg && cfg.baseLocalY) || det.sugestao.baseLocalY || 0);
+  const utmX0 = (cfg && cfg.baseUtmX) || det.sugestao.baseUtmX || 0;
+  const utmY0 = (cfg && cfg.baseUtmY) || det.sugestao.baseUtmY || 0;
+  let lat0 = "", lon0 = "";
+  if (utmX0 || utmY0) {
+    try {
+      const ll = utmParaLatLon(utmX0, utmY0, zonaAtual, hemAtual === "S");
+      lat0 = Number(ll[0]).toFixed(6); lon0 = Number(ll[1]).toFixed(6);
+    } catch (e) { /* */ }
+  }
+  const ancoraTxt = posteSel ? `Poste P${posteSel.numero} selecionado como âncora geodésica` : "Nenhum poste escolhido como âncora (use o botão abaixo ou clique em um poste no desenho)";
   const html = `
     <h2>Georreferenciar desenho</h2>
     <div class="ep-modal-sub">Define como as coordenadas do DXF/DWG correspondem ao UTM, para ativar mapa, arruamento e base de fundo.
       Coordenadas atuais do desenho: <span class="ep-mono">${escapeHtml(bboxTxt)}</span></div>
-    <div class="ep-info-box" style="margin-top:0;margin-bottom:10px">
-      <b>Dica:</b> se o desenho já está em UTM (X ~100.000–900.000 e Y em milhões), informe a zona e deixe referência local/UTM em 0.
-      Se estiver em coordenadas locais, informe um ponto de referência e as coordenadas UTM dele.
-    </div>
+    <div class="ep-geo-posto ${posteSel ? "ok" : ""}" id="epGeoPosteInfo"><b>${escapeHtml(ancoraTxt)}</b>${posteSel ? ` — X local ${Number(posteSel.x || 0).toFixed(2).replace(".", ",")}, Y local ${Number(posteSel.y || 0).toFixed(2).replace(".", ",")}` : ""}</div>
     <div class="ep-form-grid">
+      <div class="ep-field full"><span>Modo de coordenada de referência</span>
+        <div class="ep-seg" id="epGeoModo" role="group">
+          <button type="button" class="ep-seg-btn active" data-geo-modo="utm">UTM (E/N)</button>
+          <button type="button" class="ep-seg-btn" data-geo-modo="decimal">Graus decimais (latitude/longitude)</button>
+        </div>
+      </div>
       <label class="ep-field"><span>Zona UTM</span><input type="number" id="epGeoZona" min="1" max="60" step="1" value="${zonaAtual}"></label>
       <label class="ep-field"><span>Hemisfério</span><select id="epGeoHem">
         <option value="S"${hemAtual === "S" ? " selected" : ""}>Sul</option>
         <option value="N"${hemAtual === "N" ? " selected" : ""}>Norte</option></select></label>
       <label class="ep-field"><span>Ponto local X (no desenho)</span><input type="number" id="epGeoLocalX" step="0.01" value="${ref}"></label>
       <label class="ep-field"><span>Ponto local Y (no desenho)</span><input type="number" id="epGeoLocalY" step="0.01" value="${refY}"></label>
-      <label class="ep-field"><span>UTM Leste (E) desse ponto</span><input type="number" id="epGeoUtmX" step="0.01" value="${utmX}"></label>
-      <label class="ep-field"><span>UTM Norte (N) desse ponto</span><input type="number" id="epGeoUtmY" step="0.01" value="${utmY}"></label>
+      <label class="ep-field" id="epGeoWrapUtmX"><span>UTM Leste (E) desse ponto</span><input type="number" id="epGeoUtmX" step="0.01" value="${utmX0}"></label>
+      <label class="ep-field" id="epGeoWrapUtmY"><span>UTM Norte (N) desse ponto</span><input type="number" id="epGeoUtmY" step="0.01" value="${utmY0}"></label>
+      <label class="ep-field" id="epGeoWrapLat" style="display:none"><span>Latitude (graus decimais)</span><input type="number" id="epGeoLat" step="0.000001" value="${lat0}" placeholder="Ex.: -8,123456"></label>
+      <label class="ep-field" id="epGeoLonWrap" style="display:none"><span>Longitude (graus decimais)</span><input type="number" id="epGeoLon" step="0.000001" value="${lon0}" placeholder="Ex.: -34,567890"></label>
       <label class="ep-field"><span>Escala (metros por unidade do desenho)</span><input type="number" id="epGeoEscala" step="0.0001" min="0.000001" value="${cfg ? cfg.escala : 1}"></label>
       <label class="ep-field"><span>Rotação (graus, anti-horário)</span><input type="number" id="epGeoRot" step="0.1" value="${cfg ? cfg.rotacao : 0}"></label>
     </div>
     <div class="ep-info-box" id="epGeoPreview"></div>
     <div class="ep-modal-actions">
       <div class="left">
-        <button class="ep-btn small" id="epGeoCentro" type="button" title="Preencher ponto local com o centro do desenho">Usar centro do desenho</button>
+        <button class="ep-btn small" id="epGeoEscolherPoste" type="button">Escolher poste no desenho</button>
+        <button class="ep-btn small" id="epGeoCentro" type="button" title="Preencher ponto local com o centro do desenho">Usar centro</button>
       </div>
       <button class="ep-btn" data-fechar type="button">Cancelar</button>
       <button class="ep-btn primary" id="epGeoSalvar" type="button">Aplicar</button>
     </div>`;
   abrirModal(html, (bg) => {
     const v = (id) => Number(bg.querySelector(id)?.value || 0);
+    let modo = "utm";
+    let sincronizando = false;
+    const setModo = (m) => {
+      modo = m === "decimal" ? "decimal" : "utm";
+      bg.querySelectorAll("[data-geo-modo]").forEach((b) => b.classList.toggle("active", b.dataset.geoModo === modo));
+      const utmShow = modo === "utm" ? "" : "none";
+      const decShow = modo === "decimal" ? "" : "none";
+      ["#epGeoWrapUtmX", "#epGeoWrapUtmY"].forEach((id) => { const el = bg.querySelector(id); if (el) el.style.display = utmShow; });
+      ["#epGeoWrapLat", "#epGeoLonWrap"].forEach((id) => { const el = bg.querySelector(id); if (el) el.style.display = decShow; });
+      if (modo === "decimal") {
+        const ux = v("#epGeoUtmX"), uy = v("#epGeoUtmY");
+        if ((ux || uy) && !v("#epGeoLat") && !v("#epGeoLon")) {
+          try { const ll = utmParaLatLon(ux, uy, Math.round(v("#epGeoZona")) || 24, bg.querySelector("#epGeoHem").value === "S"); bg.querySelector("#epGeoLat").value = Number(ll[0]).toFixed(6); bg.querySelector("#epGeoLon").value = Number(ll[1]).toFixed(6); } catch (e) { /* */ }
+        }
+      }
+      preview();
+    };
+    const decimalParaUtm = () => {
+      const lat = v("#epGeoLat"), lon = v("#epGeoLon");
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+      if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return;
+      const zonaAuto = Math.max(1, Math.min(60, Math.floor((lon + 180) / 6) + 1));
+      sincronizando = true;
+      const zi = bg.querySelector("#epGeoZona"); if (zi) zi.value = String(zonaAuto);
+      const hi = bg.querySelector("#epGeoHem"); if (hi) hi.value = lat >= 0 ? "N" : "S";
+      try {
+        const en = latLonParaUtm(lat, lon, zonaAuto, lat < 0);
+        const ux = bg.querySelector("#epGeoUtmX"), uy = bg.querySelector("#epGeoUtmY");
+        if (ux) ux.value = Number(en[0]).toFixed(2);
+        if (uy) uy.value = Number(en[1]).toFixed(2);
+      } catch (e) { /* */ }
+      sincronizando = false;
+      preview();
+    };
+    const utmParaDecimal = () => {
+      if (sincronizando) return;
+      const ux = v("#epGeoUtmX"), uy = v("#epGeoUtmY");
+      if (!ux && !uy) return;
+      try {
+        const ll = utmParaLatLon(ux, uy, Math.round(v("#epGeoZona")) || 24, bg.querySelector("#epGeoHem").value === "S");
+        const la = bg.querySelector("#epGeoLat"), lo = bg.querySelector("#epGeoLon");
+        if (la) la.value = Number(ll[0]).toFixed(6);
+        if (lo) lo.value = Number(ll[1]).toFixed(6);
+      } catch (e) { /* */ }
+    };
     const preview = () => {
       const p = bg.querySelector("#epGeoPreview");
       if (!p) return;
@@ -1404,26 +1658,47 @@ function abrirModalGeo() {
       const hem = bg.querySelector("#epGeoHem").value;
       const lx = v("#epGeoLocalX"), ly = v("#epGeoLocalY"), ux = v("#epGeoUtmX"), uy = v("#epGeoUtmY");
       const esc = v("#epGeoEscala") || 1;
-      p.innerHTML = `Centro do desenho (${cx.toFixed(2)}, ${cy.toFixed(2)}) → UTM ` +
-        `<b>${(ux + (cx - lx) * esc).toFixed(2)} E, ${(uy + (cy - ly) * esc).toFixed(2)} N</b> · zona ${zona}${hem}`;
+      const lat = v("#epGeoLat"), lon = v("#epGeoLon");
+      const decTxt = Number.isFinite(lat) && Number.isFinite(lon) && (lat || lon) ? ` · ${lat.toFixed(6)}°, ${lon.toFixed(6)}°` : "";
+      p.innerHTML = `Ponto de referência (${lx.toFixed(2)}, ${ly.toFixed(2)}) → UTM ` +
+        `<b>${(ux + (cx - lx) * esc).toFixed(2)} E, ${(uy + (cy - ly) * esc).toFixed(2)} N</b> · zona ${zona}${hem}${decTxt}`;
     };
+    bg.querySelectorAll("[data-geo-modo]").forEach((b) => b.addEventListener("click", () => setModo(b.dataset.geoModo)));
+    bg.querySelector("#epGeoEscolherPoste")?.addEventListener("click", () => {
+      fecharModal();
+      if (ctx.iniciarGeoPorPoste) ctx.iniciarGeoPorPoste();
+    });
     bg.querySelector("#epGeoCentro")?.addEventListener("click", () => {
       bg.querySelector("#epGeoLocalX").value = cx.toFixed(2);
       bg.querySelector("#epGeoLocalY").value = cy.toFixed(2);
       preview();
     });
-    ["#epGeoZona", "#epGeoHem", "#epGeoLocalX", "#epGeoLocalY", "#epGeoUtmX", "#epGeoUtmY", "#epGeoEscala", "#epGeoRot"]
-      .forEach((id) => bg.querySelector(id)?.addEventListener("input", preview));
-    preview();
+    ["#epGeoZona", "#epGeoHem", "#epGeoLocalX", "#epGeoLocalY", "#epGeoEscala", "#epGeoRot"].forEach((id) => bg.querySelector(id)?.addEventListener("input", () => { if (modo === "decimal") decimalParaUtm(); else utmParaDecimal(); preview(); }));
+    ["#epGeoUtmX", "#epGeoUtmY"].forEach((id) => bg.querySelector(id)?.addEventListener("input", () => { utmParaDecimal(); preview(); }));
+    ["#epGeoLat", "#epGeoLon"].forEach((id) => bg.querySelector(id)?.addEventListener("input", decimalParaUtm));
     bg.querySelector("#epGeoSalvar")?.addEventListener("click", () => {
+      const zona = Math.round(v("#epGeoZona")) || 24;
+      const hem = bg.querySelector("#epGeoHem").value;
+      let ux = v("#epGeoUtmX"), uy = v("#epGeoUtmY");
+      const lat = v("#epGeoLat"), lon = v("#epGeoLon");
+      if (modo === "decimal" && (lat || lon)) {
+        try { const en = latLonParaUtm(lat, lon, zona, lat < 0); ux = en[0]; uy = en[1]; } catch (e) { /* */ }
+      } else if (!ux && !uy && (lat || lon)) {
+        try { const en = latLonParaUtm(lat, lon, zona, lat < 0); ux = en[0]; uy = en[1]; } catch (e) { /* */ }
+      }
       const cfgNova = {
-        zona: v("#epGeoZona") || 24,
-        hemisferio: bg.querySelector("#epGeoHem").value,
+        zona, hemisferio: hem,
         baseLocalX: v("#epGeoLocalX"), baseLocalY: v("#epGeoLocalY"),
-        baseUtmX: v("#epGeoUtmX"), baseUtmY: v("#epGeoUtmY"),
+        baseUtmX: ux, baseUtmY: uy,
         escala: v("#epGeoEscala") || 1, rotacao: v("#epGeoRot"),
       };
-      definirGeo(S.projeto, cfgNova);
+      const g = definirGeo(S.projeto, cfgNova);
+      if (g) {
+        g.origemPoste = posteSel ? posteSel.numero : null;
+        g.lat = (Number.isFinite(lat) && (lat || lon)) ? lat : null;
+        g.lon = (Number.isFinite(lon) && (lat || lon)) ? lon : null;
+        g.modoCoordenada = modo;
+      }
       S.base = null; S.baseRevisao = null;
       S._projToken = (S._projToken || 0) + 1;
       S._bgKey = null;
@@ -1432,6 +1707,9 @@ function abrirModalGeo() {
       ctx.draw();
       toast.success("Georreferenciamento aplicado", `UTM zona ${S.projeto.utmZona}${S.projeto.hemisferio} — mapa, arruamento e base habilitados.`);
     });
+    setModo(cfg && cfg.modoCoordenada ? cfg.modoCoordenada : "utm");
+    if (utmX0 || utmY0) utmParaDecimal();
+    preview();
   });
 }
 
@@ -1518,9 +1796,14 @@ function abrirModalPadronizar() {
       CadSuite: descrições de cabos, códigos de estruturas e anotações. Você pode conferir a prévia
       antes de aplicar; tudo entra como uma única alteração (Ctrl+Z desfaz).</div>
     <div class="ep-padron-ops">
-      <label class="ep-check-line"><input type="checkbox" id="epPadCabos" checked> <b>Cabos</b> — descrições pelo catálogo CadSuite, operação e metragem mínima</label>
+      <label class="ep-check-line"><input type="checkbox" id="epPadCabos" checked> <b>Cabos</b> — descrições pelo catálogo do perfil, padronização do usuário, operação e metragem mínima</label>
       <label class="ep-check-line"><input type="checkbox" id="epPadEstruturas" checked> <b>Estruturas</b> — códigos canônicos, B1..B4 → B1-MT..B4-MT, sem duplicatas</label>
-      <label class="ep-check-line"><input type="checkbox" id="epPadAnotacoes" checked> <b>Anotações</b> — padrão CadSuite (automáticas, escala 1, posição reorganizada)</label>
+      <label class="ep-check-line"><input type="checkbox" id="epPadAnotacoes" checked> <b>Anotações</b> — template do perfil (automáticas, escala 1, posição reorganizada)</label>
+      <label class="ep-check-line"><input type="checkbox" id="epPadBlocos" checked> <b>Blocos</b> — aplica aliases/mapeamentos explícitos do perfil; blocos desconhecidos ficam intactos</label>
+    </div>
+    <div class="ep-perfil-actions" style="margin:8px 0">
+      <button class="ep-btn small" id="epPadPersonalizada" type="button">Criar padronização a partir dos cabos do DXF/XLSX...</button>
+      <span class="ep-perfil-hint" id="epPadCustomInfo"></span>
     </div>
     <div class="ep-padron-preview" id="epPadPreview"></div>
     <div class="ep-modal-actions">
@@ -1529,10 +1812,13 @@ function abrirModalPadronizar() {
     </div>`;
   abrirModal(html, (bg) => {
     const q = (id) => bg.querySelector("#" + id);
+    const regrasCustom = (perfilAtivo().cabos && perfilAtivo().cabos.padronizacaoUsuario) || [];
+    if (q("epPadCustomInfo")) q("epPadCustomInfo").textContent = regrasCustom.length ? `${regrasCustom.length} regra(s) personalizada(s) no perfil` : "Nenhuma regra personalizada ainda";
     const lerOp = () => ({
       cabos: !!q("epPadCabos").checked,
       estruturas: !!q("epPadEstruturas").checked,
       anotacoes: !!q("epPadAnotacoes").checked,
+      blocos: !!q("epPadBlocos").checked,
     });
     const renderPreview = () => {
       const prev = preverPadronizacao(S.projeto, lerOp());
@@ -1542,16 +1828,817 @@ function abrirModalPadronizar() {
       if (lerOp().cabos) linhas.push(`<li><b>Cabos:</b> ${prev.cabos} trecho(s) — ${prev.cabosDescricao} descrição(ões), ${prev.cabosOperacao} operação(ões), ${prev.cabosMetragem} metragem(ns)</li>`);
       if (lerOp().estruturas) linhas.push(`<li><b>Estruturas:</b> ${prev.estruturas} poste(s) — ${prev.estruturasCampos} lista(s) de códigos normalizada(s)</li>`);
       if (lerOp().anotacoes) linhas.push(`<li><b>Anotações:</b> ${prev.anotacoes} anotação(ões) — ${prev.anotacoesPostes} poste(s), ${prev.anotacoesCabos} cabo(s)</li>`);
+      if (lerOp().blocos) linhas.push(`<li><b>Blocos:</b> ${prev.blocosAlterados || 0} padronizado(s) por alias · ${prev.blocosIgnorados || 0} mantido(s) sem mapeamento (${prev.blocosAnalisados || 0} INSERT(s) analisado(s))</li>`);
       box.innerHTML = linhas.length ? `<b>Prévia das alterações</b><ul>${linhas.join("")}</ul>` : "Selecione ao menos uma padronização.";
     };
-    ["epPadCabos", "epPadEstruturas", "epPadAnotacoes"].forEach((id) => q(id)?.addEventListener("change", renderPreview));
+    ["epPadCabos", "epPadEstruturas", "epPadAnotacoes", "epPadBlocos"].forEach((id) => q(id)?.addEventListener("change", renderPreview));
+    q("epPadPersonalizada")?.addEventListener("click", () => {
+      fecharModal();
+      if (ctx.abrirPadronizacaoPersonalizada) ctx.abrirPadronizacaoPersonalizada();
+      else toast.warning("Padronização", "Recurso indisponível.");
+    });
     q("epPadAplicar")?.addEventListener("click", () => {
       const opt = lerOp();
-      if (!opt.cabos && !opt.estruturas && !opt.anotacoes) { toast.warning("Padronizar", "Selecione ao menos uma opção."); return; }
+      if (!opt.cabos && !opt.estruturas && !opt.anotacoes && !opt.blocos) { toast.warning("Padronizar", "Selecione ao menos uma opção."); return; }
       fecharModal();
       if (ctx.aplicarPadronizacao) ctx.aplicarPadronizacao(opt);
     });
     renderPreview();
+  });
+}
+
+/* ------------------------------------------------------- padronizacao auto -- */
+function listaCatalogoCabo(rede) {
+  return String(rede || "").toUpperCase() === "BT" ? CABOS_BT : CABOS_MT;
+}
+function faseCompativelCabo(nome, nf) {
+  if (!nf) return false;
+  const s = String(nome || "").trim();
+  const m = /^(\d+)x/i.exec(s);
+  if (m) return Number(m[1]) === nf;
+  const m2 = /^C\s+(\d+)x/i.exec(s);
+  if (m2) return Number(m2[1]) === nf;
+  return false;
+}
+function opcoesSelectCabo(rede, fases, valorAtual) {
+  const lista = listaCatalogoCabo(rede);
+  const atual = String(valorAtual || "").trim();
+  const nf = numeroFases(fases);
+  const comp = nf ? lista.filter((x) => faseCompativelCabo(x, nf)) : [];
+  const outros = comp.length && comp.length < lista.length ? lista.filter((x) => !comp.includes(x)) : lista;
+  const opt = (x) => `<option value="${escapeHtml(x)}"${x === atual ? " selected" : ""}>${escapeHtml(x)}</option>`;
+  let html = `<option value=""${atual ? "" : " selected"}>Selecione o cabo...</option>`;
+  if (comp.length && comp.length < lista.length) {
+    html += `<optgroup label="Compatíveis com ${nf}F">${comp.map(opt).join("")}</optgroup>`;
+    html += `<optgroup label="Outros cabos ${String(rede || "MT").toUpperCase()}">${outros.map(opt).join("")}</optgroup>`;
+  } else {
+    html += lista.map(opt).join("");
+  }
+  return html;
+}
+function catalogoIncluiCabo(rede, valor) {
+  const v = String(valor || "").trim();
+  return !!v && listaCatalogoCabo(rede).includes(v);
+}
+function sugestaoCatalogoCabo(rede, condutor, fases, atual, custom) {
+  if (custom && catalogoIncluiCabo(rede, custom)) return String(custom).trim();
+  const cond = String(condutor || "").trim();
+  if (cond) {
+    const auto = descricaoFinal(cond, rede, fases);
+    if (auto && catalogoIncluiCabo(rede, auto.descricao)) return auto.descricao;
+  }
+  if (catalogoIncluiCabo(rede, atual)) return String(atual).trim();
+  return "";
+}
+
+function abrirModalPadronizacaoPersonalizada() {
+  if (!S.projeto) { toast.warning("Minha padronização", "Abra ou analise um projeto antes."); return; }
+  const perfil = perfilAtivo();
+  const atuais = (perfil.cabos && perfil.cabos.padronizacaoUsuario) || [];
+  const grupos = new Map();
+  for (const t of S.projeto.trechos || []) {
+    if (!t) continue;
+    const cond = String(t.condutor || "").trim();
+    if (!cond) continue;
+    const rede = String(t.rede || "").toUpperCase();
+    const fases = String(t.fases || "").trim();
+    const key = rede + "|" + cond.toUpperCase() + "|" + fases.toUpperCase();
+    if (!grupos.has(key)) grupos.set(key, { rede, condutor: cond, fases, atual: String(t.descricao || "").trim(), fontes: new Set(), qtd: 0 });
+    const g = grupos.get(key);
+    g.qtd++;
+    if (t.fonte) g.fontes.add(String(t.fonte));
+    if (!g.atual && t.descricao) g.atual = String(t.descricao).trim();
+  }
+  const itens = Array.from(grupos.values());
+  if (!itens.length) { toast.info("Minha padronização", "Nenhum cabo com condutor foi encontrado no projeto importado."); return; }
+  const sugestao = (g) => {
+    const custom = atuais.find((r) => String(r.rede || "").toUpperCase() === g.rede && String(r.condutor || "").trim().toUpperCase() === g.condutor.toUpperCase() && String(r.fases || "").trim().toUpperCase() === g.fases.toUpperCase());
+    return sugestaoCatalogoCabo(g.rede, g.condutor, g.fases, g.atual, custom && custom.descricao);
+  };
+  const html = `
+    <h2>Minha padronização de cabos</h2>
+    <div class="ep-modal-sub">O NeoGrid lê os cabos presentes no DXF/XLSX importado, agrupa por rede + condutor + fases e sugere a descrição padronizada.
+      Escolha o cabo equivalente no catálogo da rede; ao salvar, as regras ficam no perfil global e são aplicadas nas próximas importações e no botão Padronizar.</div>
+    <div class="ep-perfil-actions" style="margin:6px 0 8px">
+      <button class="ep-btn small" id="epPadPersAuto" type="button">Sugerir automaticamente</button>
+      <span class="ep-perfil-hint">${itens.length} grupo(s) de cabos encontrado(s) no projeto</span>
+    </div>
+    <div class="ep-perfil-table ep-pad-person-table" id="epPadPersTable">
+      <div class="ep-perfil-tr ep-perfil-th ep-perfil-pad-row"><span>Usar</span><span>Rede</span><span>Condutor</span><span>Fases</span><span>Descrição atual</span><span>Cabo do catálogo</span></div>
+      ${itens.map((g, i) => `<div class="ep-perfil-tr ep-perfil-pad-row" data-pad-row="${i}">
+        <input type="checkbox" data-pad-usar checked>
+        <span class="ep-mono">${escapeHtml(g.rede)}</span>
+        <input type="text" data-pad-cond value="${escapeHtml(g.condutor)}" readonly>
+        <input type="text" data-pad-fases value="${escapeHtml(g.fases)}">
+        <span title="${escapeHtml(g.atual)}">${escapeHtml(g.atual || "—")}</span>
+        <select data-pad-desc aria-label="Cabo do catálogo para ${escapeHtml(g.rede)}">${opcoesSelectCabo(g.rede, g.fases, sugestao(g))}</select>
+      </div>`).join("")}
+    </div>
+    <label class="ep-check-line" style="margin-top:8px"><input type="checkbox" id="epPadPersAplicar" checked> Aplicar no projeto atual agora</label>
+    <div class="ep-modal-actions">
+      <button class="ep-btn" data-fechar type="button">Cancelar</button>
+      <button class="ep-btn primary" id="epPadPersSalvar" type="button">Salvar padronização</button>
+    </div>`;
+  abrirModal(html, (bg) => {
+    const q = (id) => bg.querySelector("#" + id);
+    const preencherSugestoes = () => {
+      bg.querySelectorAll("[data-pad-row]").forEach((row) => {
+        const g = itens[Number(row.dataset.padRow)];
+        const sel = row.querySelector("[data-pad-desc]");
+        if (!g || !sel) return;
+        const fases = row.querySelector("[data-pad-fases]")?.value;
+        sel.innerHTML = opcoesSelectCabo(g.rede, fases, sugestao(Object.assign({}, g, { fases: String(fases || "").trim() })));
+      });
+    };
+    bg.querySelectorAll("[data-pad-row]").forEach((row) => {
+      const g = itens[Number(row.dataset.padRow)];
+      row.querySelector("[data-pad-fases]")?.addEventListener("change", (ev) => {
+        if (!g) return;
+        const fases = String(ev.target.value || "").trim();
+        g.fases = fases;
+        const sel = row.querySelector("[data-pad-desc]");
+        const anterior = sel ? sel.value : "";
+        if (sel) sel.innerHTML = opcoesSelectCabo(g.rede, fases, sugestao(Object.assign({}, g, { fases })) || (catalogoIncluiCabo(g.rede, anterior) ? anterior : ""));
+      });
+    });
+    q("epPadPersAuto")?.addEventListener("click", () => { preencherSugestoes(); toast.info("Sugestão automática", "Cabos equivalentes sugeridos a partir do catálogo; ajuste se necessário."); });
+    q("epPadPersSalvar")?.addEventListener("click", () => {
+      const novas = [];
+      let faltando = 0;
+      bg.querySelectorAll("[data-pad-row]").forEach((row) => {
+        if (!row.querySelector("[data-pad-usar]")?.checked) return;
+        const g = itens[Number(row.dataset.padRow)];
+        const desc = String(row.querySelector("[data-pad-desc]")?.value || "").trim();
+        if (!g) return;
+        if (!desc || !catalogoIncluiCabo(g.rede, desc)) { faltando++; return; }
+        novas.push({ rede: g.rede, condutor: g.condutor, fases: String(row.querySelector("[data-pad-fases]")?.value || "").trim(), descricao: desc });
+      });
+      if (faltando) { toast.warning("Minha padronização", `Escolha o cabo do catálogo em ${faltando} linha(s) marcada(s).`); return; }
+      if (!novas.length) { toast.warning("Minha padronização", "Selecione ao menos um cabo do catálogo."); return; }
+      atualizarPerfil((p) => {
+        const lista = Array.isArray(p.cabos.padronizacaoUsuario) ? p.cabos.padronizacaoUsuario.slice() : [];
+        for (const nova of novas) {
+          const key = String(nova.rede).toUpperCase() + "|" + String(nova.condutor).trim().toUpperCase() + "|" + String(nova.fases || "").trim().toUpperCase();
+          const idx = lista.findIndex((x) => String(x.rede || "").toUpperCase() + "|" + String(x.condutor || "").trim().toUpperCase() + "|" + String(x.fases || "").trim().toUpperCase() === key);
+          if (idx >= 0) lista[idx] = nova; else lista.push(nova);
+        }
+        p.cabos.padronizacaoUsuario = lista;
+      }, { motivo: "padronizacao-usuario" });
+      const aplicarAgora = !!q("epPadPersAplicar") && q("epPadPersAplicar").checked;
+      fecharModal();
+      toast.success("Padronização salva", `${novas.length} regra(s) de cabo salva(s) no perfil.`);
+      if (aplicarAgora && ctx.aplicarPadronizacao) ctx.aplicarPadronizacao({ cabos: true, estruturas: false, anotacoes: false, blocos: false });
+      else if (ctx.renderTudo) ctx.renderTudo();
+    });
+  });
+}
+
+/* ------------------------------------------- substituir cabos em lote ---- */
+function opcoesCatalogoAmbosCabo() {
+  const g = (rede, lista) => `<optgroup label="${rede}">${lista.map((x) => `<option value="${rede}|${escapeHtml(x)}">${escapeHtml(x)}</option>`).join("")}</optgroup>`;
+  return `<option value="">Escolha o cabo...</option>${g("MT", CABOS_MT)}${g("BT", CABOS_BT)}`;
+}
+
+function abrirModalSubstituirCabosEmLote() {
+  if (!S.projeto) { toast.warning("Substituir cabos em lote", "Abra ou analise um projeto antes."); return; }
+  const trechos = S.projeto.trechos || [];
+  if (!trechos.length) { toast.info("Substituir cabos em lote", "Nenhum cabo encontrado no desenho."); return; }
+  const itens = trechos.map((t, idx) => {
+    const rede = String(t.rede || "MT").toUpperCase() === "BT" ? "BT" : "MT";
+    const fases = String(t.fases || "").trim();
+    const condutor = String(t.condutor || "").trim();
+    const atual = String(t.descricao || "").trim();
+    return {
+      idx, id: t.id || `${rede}:P${t.origem}-P${t.destino}`, rede, operacao: String(t.operacao || ""),
+      condutor, fases, atual, sugestao: sugestaoCatalogoCabo(rede, condutor, fases, atual, null),
+    };
+  });
+  const unicos = (arr) => Array.from(new Set(arr.filter(Boolean)));
+  const redes = unicos(itens.map((i) => i.rede)).sort();
+  const ops = unicos(itens.map((i) => i.operacao)).sort();
+  const fasesDisponiveis = unicos(itens.map((i) => i.fases)).sort((a, b) => a.localeCompare(b));
+  const html = `
+    <h2>Substituir cabos em lote</h2>
+    <div class="ep-modal-sub">Filtre os cabos existentes no desenho. O <b>faseamento vindo do DXF</b> aparece em cada linha
+      (e pode ser ajustado) porque o cabo equivalente do catálogo muda conforme as fases. Marque os cabos e escolha o novo cabo do catálogo.</div>
+    <div class="ep-sub-filters">
+      <label class="ep-field"><span>Rede</span><select id="epSubRede"><option value="">Todas</option>${redes.map((r) => `<option value="${escapeHtml(r)}">${escapeHtml(r)}</option>`).join("")}</select></label>
+      <label class="ep-field"><span>Operação</span><select id="epSubOp"><option value="">Todas</option>${ops.map((o) => `<option value="${escapeHtml(o)}">${escapeHtml(o)}</option>`).join("")}</select></label>
+      <label class="ep-field"><span>Faseamento</span><select id="epSubFases"><option value="">Todos</option>${fasesDisponiveis.map((f) => `<option value="${escapeHtml(f)}">${escapeHtml(f)}</option>`).join("")}<option value="__sem__">Sem fase</option></select></label>
+      <label class="ep-field"><span>Buscar</span><input id="epSubBusca" type="search" placeholder="ID, condutor, descrição..."></label>
+    </div>
+    <div class="ep-sub-acoes">
+      <button type="button" class="ep-btn small" id="epSubSelTodos">Marcar filtrados</button>
+      <button type="button" class="ep-btn small" id="epSubSelNenhum">Desmarcar</button>
+      <button type="button" class="ep-btn small" id="epSubAuto">Sugerir equivalentes</button>
+      <span class="ep-perfil-hint" id="epSubContador"></span>
+    </div>
+    <div class="ep-sub-lote">
+      <label class="ep-field"><span>Novo cabo para todos os marcados</span><select id="epSubLoteCabo">${opcoesCatalogoAmbosCabo()}</select></label>
+      <button type="button" class="ep-btn small" id="epSubAplicarLote" title="Aplica o cabo escolhido somente aos marcados da mesma rede">Aplicar aos marcados</button>
+    </div>
+    <div class="ep-sub-table-wrap">
+      <div class="ep-perfil-table ep-sub-table" id="epSubTable">
+        <div class="ep-perfil-tr ep-perfil-th ep-sub-row">
+          <span>Usar</span><span>Cabo</span><span>Rede</span><span>Operação</span><span>Condutor (DXF)</span><span>Fases (DXF)</span><span>Descrição atual</span><span>Novo cabo (catálogo)</span>
+        </div>
+        ${itens.map((it, i) => `<div class="ep-perfil-tr ep-sub-row" data-sub-row="${i}" data-rede="${escapeHtml(it.rede)}" data-op="${escapeHtml(it.operacao)}" data-fases="${escapeHtml(it.fases)}">
+          <input type="checkbox" data-sub-usar title="Marcar para substituir" aria-label="Marcar ${escapeHtml(it.id)}">
+          <span class="ep-mono" title="${escapeHtml(it.id)}">${escapeHtml(it.id)}</span>
+          <span class="ep-sub-badge ep-sub-badge-${it.rede.toLowerCase()}">${escapeHtml(it.rede)}</span>
+          <span class="ep-sub-op">${escapeHtml(it.operacao || "—")}</span>
+          <span class="ep-mono" title="${escapeHtml(it.condutor)}">${escapeHtml(it.condutor || "—")}</span>
+          <input type="text" data-sub-fases value="${escapeHtml(it.fases)}" placeholder="—" title="Faseamento vindo do DXF (pode ajustar)" aria-label="Faseamento de ${escapeHtml(it.id)}">
+          <span class="ep-sub-desc" title="${escapeHtml(it.atual)}">${escapeHtml(it.atual || "—")}</span>
+          <select data-sub-desc aria-label="Novo cabo do catálogo para ${escapeHtml(it.id)}">${opcoesSelectCabo(it.rede, it.fases, it.sugestao)}</select>
+        </div>`).join("")}
+      </div>
+    </div>
+    <div class="ep-modal-actions">
+      <button type="button" class="ep-btn" data-fechar>Cancelar</button>
+      <button type="button" class="ep-btn primary" id="epSubAplicar">Substituir selecionados</button>
+    </div>`;
+  abrirModal(html, (bg) => {
+    const q = (id) => bg.querySelector("#" + id);
+    const rows = Array.from(bg.querySelectorAll("[data-sub-row]"));
+    const norm = (s) => String(s || "").toUpperCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").trim();
+    const aplicarFiltro = () => {
+      const rede = q("epSubRede")?.value || "";
+      const op = q("epSubOp")?.value || "";
+      const fase = q("epSubFases")?.value || "";
+      const busca = norm(q("epSubBusca")?.value || "");
+      let vis = 0;
+      for (const row of rows) {
+        const it = itens[Number(row.dataset.subRow)];
+        if (!it) continue;
+        const ft = String(row.querySelector("[data-sub-fases]")?.value || "").trim();
+        const okRede = !rede || it.rede === rede;
+        const okOp = !op || it.operacao === op;
+        const okFase = !fase || (fase === "__sem__" ? !ft : ft.toUpperCase() === fase.toUpperCase());
+        const texto = norm([it.id, it.rede, it.operacao, it.condutor, ft, it.atual, String(row.querySelector("[data-sub-desc]")?.value || "")].join(" "));
+        const okBusca = !busca || texto.includes(busca);
+        const ok = okRede && okOp && okFase && okBusca;
+        row.style.display = ok ? "" : "none";
+        if (ok) vis++;
+      }
+      if (q("epSubContador")) q("epSubContador").textContent = `${vis} de ${itens.length} cabo(s)`;
+    };
+    ["epSubRede", "epSubOp", "epSubFases", "epSubBusca"].forEach((id) => q(id)?.addEventListener("input", aplicarFiltro));
+    q("epSubFases")?.addEventListener("change", aplicarFiltro);
+    q("epSubRede")?.addEventListener("change", aplicarFiltro);
+    q("epSubOp")?.addEventListener("change", aplicarFiltro);
+    rows.forEach((row) => {
+      const it = itens[Number(row.dataset.subRow)];
+      row.querySelector("[data-sub-usar]")?.addEventListener("change", () => {});
+      row.querySelector("[data-sub-desc]")?.addEventListener("change", () => {
+        const chk = row.querySelector("[data-sub-usar]");
+        if (chk) chk.checked = true;
+      });
+      row.querySelector("[data-sub-fases]")?.addEventListener("change", (ev) => {
+        const fases = String(ev.target.value || "").trim();
+        row.dataset.fases = fases;
+        if (!it) return;
+        it.fases = fases;
+        const sel = row.querySelector("[data-sub-desc]");
+        const anterior = sel ? sel.value : "";
+        const sug = sugestaoCatalogoCabo(it.rede, it.condutor, fases, it.atual, null);
+        if (sel) sel.innerHTML = opcoesSelectCabo(it.rede, fases, sug || (catalogoIncluiCabo(it.rede, anterior) ? anterior : ""));
+        aplicarFiltro();
+      });
+      const btn = row.querySelector("[data-sub-fases]");
+      btn?.addEventListener("input", aplicarFiltro);
+    });
+    q("epSubSelTodos")?.addEventListener("click", () => {
+      rows.forEach((row) => { if (row.style.display !== "none") row.querySelector("[data-sub-usar]").checked = true; });
+    });
+    q("epSubSelNenhum")?.addEventListener("click", () => {
+      rows.forEach((row) => { row.querySelector("[data-sub-usar]").checked = false; });
+    });
+    q("epSubAuto")?.addEventListener("click", () => {
+      let preench = 0;
+      rows.forEach((row) => {
+        const it = itens[Number(row.dataset.subRow)];
+        const sel = row.querySelector("[data-sub-desc]");
+        const fases = String(row.querySelector("[data-sub-fases]")?.value || "").trim();
+        if (!it || !sel) return;
+        const sug = sugestaoCatalogoCabo(it.rede, it.condutor, fases, it.atual, null);
+        sel.innerHTML = opcoesSelectCabo(it.rede, fases, sug);
+        if (sug) { preench++; sel.value = sug; }
+      });
+      aplicarFiltro();
+      toast.info("Sugerir equivalentes", preench ? `${preench} cabo(s) preenchido(s) pelo catálogo.` : "Nenhum equivalente automático encontrado; selecione manualmente.");
+    });
+    q("epSubAplicarLote")?.addEventListener("click", () => {
+      const raw = q("epSubLoteCabo")?.value || "";
+      const sep = raw.indexOf("|");
+      if (sep <= 0) { toast.warning("Substituir cabos em lote", "Escolha o novo cabo na lista."); return; }
+      const rede = raw.slice(0, sep);
+      const cabo = raw.slice(sep + 1);
+      let qtd = 0, outraRede = 0;
+      rows.forEach((row) => {
+        if (!row.querySelector("[data-sub-usar]")?.checked) return;
+        const it = itens[Number(row.dataset.subRow)];
+        if (!it) return;
+        if (it.rede !== rede) { outraRede++; return; }
+        const sel = row.querySelector("[data-sub-desc]");
+        if (sel) { sel.value = cabo; if (sel.value === cabo) qtd++; }
+      });
+      if (!qtd) { toast.warning("Substituir cabos em lote", outraRede ? `Nenhum marcado da rede ${rede}; há ${outraRede} de outra rede.` : `Marque ao menos um cabo da rede ${rede}.`); return; }
+      toast.info("Substituir cabos em lote", `${qtd} cabo(s) ${rede} marcado(s) com ${cabo}${outraRede ? ` (${outraRede} de outra rede ignorado(s))` : ""}.`);
+      aplicarFiltro();
+    });
+    q("epSubAplicar")?.addEventListener("click", () => {
+      const updates = [];
+      let faltando = 0;
+      rows.forEach((row) => {
+        if (!row.querySelector("[data-sub-usar]")?.checked) return;
+        const it = itens[Number(row.dataset.subRow)];
+        if (!it) return;
+        const novo = String(row.querySelector("[data-sub-desc]")?.value || "").trim();
+        const fases = String(row.querySelector("[data-sub-fases]")?.value || "").trim();
+        if (!novo || !catalogoIncluiCabo(it.rede, novo)) { faltando++; return; }
+        updates.push({ idx: it.idx, novo, fases, id: it.id });
+      });
+      if (faltando) { toast.warning("Substituir cabos em lote", `Escolha o novo cabo do catálogo em ${faltando} cabo(s) marcado(s).`); return; }
+      if (!updates.length) { toast.warning("Substituir cabos em lote", "Marque ao menos um cabo da lista para substituir."); return; }
+      fecharModal();
+      const aplicar = () => {
+        let n = 0;
+        for (const u of updates) {
+          const t = S.projeto && S.projeto.trechos[u.idx];
+          if (!t) continue;
+          if (u.fases !== String(t.fases || "").trim()) t.fases = u.fases;
+          t.descricao = u.novo;
+          t.mapeamento = "manual";
+          t.avisoCondutor = "";
+          t.anotacaoOriginal = false;
+          n++;
+        }
+        if (S.projeto) revalidarEstruturas(S.projeto);
+        if (S.calculo) S.calculo.desatualizado = true;
+        return n;
+      };
+      const qtd = ctx.executarEdicao ? ctx.executarEdicao("Substituir cabos em lote", aplicar) : aplicar();
+      toast.success("Cabos substituídos", `${qtd || updates.length} cabo(s) substituído(s) pelo catálogo.`);
+      if (ctx.renderTudo) ctx.renderTudo();
+      if (ctx.draw) ctx.draw();
+    });
+    aplicarFiltro();
+  });
+}
+
+/* ---------------------------------------------------------- perfil global -- */
+function desenharPreviewPerfil(canvas, tipo) {
+  if (!canvas) return;
+  const W = 360, H = 220;
+  const dpr = Math.min(2, (typeof window !== "undefined" && window.devicePixelRatio) || 1);
+  canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+  canvas.style.width = W + "px"; canvas.style.height = H + "px";
+  const g = canvas.getContext && canvas.getContext("2d");
+  if (!g) return;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = "#f3f4f2"; g.fillRect(0, 0, W, H);
+  let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+  const add = (x, y) => { if (x < x1) x1 = x; if (y < y1) y1 = y; if (x > x2) x2 = x; if (y > y2) y2 = y; };
+  let an = null, p = null, ini = null, fim = null;
+  if (tipo === "cabo") {
+    ini = [0, 0]; fim = [34, 6];
+    const t = { rede: "MT", operacao: "Instalando", descricao: "3xS04-13,8kV", metragem: 34, inicio: ini, fim: fim };
+    an = anotacaoCabo(t, { ini, fim, indice: 0, totalMt: 1, totalBt: 0, mostrarMetragem: true, escala: 1 });
+  } else {
+    p = { numero: 1, id: "P1", x: 0, y: 0, operacao: "Instalar", codigoDescricao: "12600D", estruturasInstalar: ["N3"], estruturasManter: [], estruturasRemover: [], baterramento: "H044357", ramais: "RT 03 AA" };
+    an = anotacaoPoste(p, { x: 0, y: 0, rotacao: 0, semiLargura: 2.2, semiAltura: 2.2, escala: 1 });
+  }
+  if (!an) return;
+  add(0, 0); if (ini) add(ini[0], ini[1]); if (fim) add(fim[0], fim[1]);
+  for (const l of an.linhas || []) { add(l.x, l.y - l.h / 2); add(l.x + (l.largura || 1), l.y + l.h / 2); }
+  for (const el of an.elementos || []) { add(el.x - (el.largura || 1) / 2, el.y - el.h / 2); add(el.x + (el.largura || 1) / 2, el.y + el.h / 2); }
+  for (const b of [an.bolha, ...(an.bolhasExtras || [])].filter(Boolean)) { add(b.esquerda != null ? b.esquerda : b.x1, b.base != null ? b.base : b.y1); add(b.direita != null ? b.direita : b.x2, b.topo != null ? b.topo : b.y2); }
+  if (an.rotulo) { add(an.rotulo.x, an.rotulo.y); add(an.rotulo.x + an.rotulo.largura, an.rotulo.y + an.rotulo.h); }
+  for (const seg of [an.guia, an.guiaH, an.sublinhado, an.divisor].filter(Boolean)) { add(seg.x1, seg.y1); add(seg.x2, seg.y2); }
+  for (const rk of an.riscos || []) { add(rk.x1, rk.y1); add(rk.x2, rk.y2); }
+  if (!Number.isFinite(x1)) { x1 = -5; y1 = -5; x2 = 20; y2 = 10; }
+  const bw = Math.max(1, x2 - x1), bh = Math.max(1, y2 - y1);
+  const k = Math.min((W - 28) / bw, (H - 28) / bh, 30);
+  const ox = W / 2 - ((x1 + x2) / 2) * k, oy = H / 2 + ((y1 + y2) / 2) * k;
+  const pt = (x, y) => [ox + x * k, oy - y * k];
+  g.lineWidth = 1.2; g.lineCap = "round";
+  if (tipo === "cabo" && ini && fim) {
+    const a = pt(ini[0], ini[1]), b = pt(fim[0], fim[1]);
+    g.strokeStyle = "#b91c1c"; g.setLineDash([7, 4]); g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); g.setLineDash([]);
+  } else {
+    const a = pt(0, 0);
+    g.strokeStyle = "#111827"; g.lineWidth = 2.4; g.beginPath(); g.moveTo(a[0], a[1] - 22); g.lineTo(a[0], a[1] + 22); g.stroke();
+    g.lineWidth = 1.4; g.beginPath(); g.moveTo(a[0] - 12, a[1] - 14); g.lineTo(a[0] + 12, a[1] - 14); g.stroke();
+  }
+  g.lineWidth = 1.2;
+  const desenharBolha = (b) => {
+    const l = b.esquerda != null ? b.esquerda : b.x1, r = b.direita != null ? b.direita : b.x2;
+    const base = b.base != null ? b.base : b.y1, topo = b.topo != null ? b.topo : b.y2;
+    const a = pt(l, topo), c = pt(r, base);
+    const x = Math.min(a[0], c[0]), y = Math.min(a[1], c[1]), w = Math.abs(c[0] - a[0]), h = Math.abs(c[1] - a[1]);
+    const raio = Math.max(1, Math.min((b.raio || 0.4) * k, w / 2, h / 2));
+    g.strokeStyle = "#111827"; g.beginPath();
+    if (g.roundRect) g.roundRect(x, y, w, h, raio); else g.rect(x, y, w, h);
+    g.stroke();
+  };
+  if (an.bolha) desenharBolha(an.bolha);
+  for (const b of an.bolhasExtras || []) desenharBolha(b);
+  const seg = (s, cor) => { if (!s) return; const a = pt(s.x1, s.y1), b = pt(s.x2, s.y2); g.strokeStyle = cor || "#111827"; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); };
+  seg(an.guia, "#111827"); seg(an.guiaH, "#111827"); seg(an.sublinhado, "#111827"); seg(an.divisor, "#111827");
+  g.strokeStyle = "#dc2626";
+  for (const rk of an.riscos || []) seg(rk, "#dc2626");
+  g.fillStyle = "#111827"; g.textAlign = "left"; g.textBaseline = "middle";
+  for (const l of an.linhas || []) {
+    const p2 = pt(l.x, l.y);
+    g.font = Math.max(8, Math.min(18, (l.h || 1.3) * k * 1.35)) + "px Arial, sans-serif";
+    g.fillText(String(l.texto || ""), p2[0], p2[1]);
+  }
+  for (const el of an.elementos || []) {
+    const p2 = pt(el.x, el.y);
+    g.font = Math.max(8, Math.min(18, (el.h || 1.3) * k * 1.35)) + "px Arial, sans-serif";
+    g.textAlign = "center";
+    g.fillText(String(el.texto || ""), p2[0], p2[1]);
+  }
+  if (an.rotulo) { const p2 = pt(an.rotulo.x, an.rotulo.y); g.fillStyle = "#2563eb"; g.font = "700 11px Arial, sans-serif"; g.textAlign = "left"; g.fillText(String(an.rotulo.texto || ""), p2[0], p2[1] - 8); }
+}
+
+function abrirModalPerfil() {
+  const p0 = perfilAtivo();
+  let tab = "geral";
+  let confirmandoRestauracao = false;
+  const html = `
+    <h2>Perfil global do NeoCAD: <span id="epPerfilNomeTopo">${escapeHtml(p0.nome)}</span></h2>
+    <div class="ep-modal-sub">O perfil ativo é uma configuração <b>global</b> do NeoCAD: blocos, regras de chamada,
+      anotações, cabos, padronização e cards. Todos os perfis oficiais são <b>embutidos no código</b>; edite visualmente,
+      teste e exporte o código para embutir no próximo build.</div>
+    <div class="ep-perfil-tabs" id="epPerfilTabs">
+      <button type="button" class="ep-perfil-tab active" data-perfil-tab="geral">Geral</button>
+      <button type="button" class="ep-perfil-tab" data-perfil-tab="blocos">Blocos e regras</button>
+      <button type="button" class="ep-perfil-tab" data-perfil-tab="anotacoes">Anotações</button>
+      <button type="button" class="ep-perfil-tab" data-perfil-tab="cabos">Cabos</button>
+      <button type="button" class="ep-perfil-tab" data-perfil-tab="cards">Cards e ações</button>
+      <button type="button" class="ep-perfil-tab" data-perfil-tab="exportar">Exportar</button>
+    </div>
+    <div class="ep-perfil-body" id="epPerfilBody"></div>
+    <div class="ep-modal-actions">
+      <div class="left"><button class="ep-btn small" id="epPerfilFechar" type="button">Fechar</button></div>
+      <span class="ep-perfil-draft" id="epPerfilDraftInfo"></span>
+    </div>`;
+  abrirModal(html, (bg) => {
+    const body = bg.querySelector("#epPerfilBody");
+    const updTop = () => {
+      const p = perfilAtivo();
+      const n = bg.querySelector("#epPerfilNomeTopo"); if (n) n.textContent = p.nome;
+      const d = bg.querySelector("#epPerfilDraftInfo");
+      if (d) d.textContent = perfilTemRascunho() ? "Rascunho local (não embutido)" : "Perfil embutido original";
+    };
+    const aposMudar = () => { updTop(); renderBody(); };
+    const renderBody = () => {
+      const p = perfilAtivo();
+      bg.querySelectorAll(".ep-perfil-tab").forEach((b) => b.classList.toggle("active", b.dataset.perfilTab === tab));
+      updTop();
+      if (tab === "geral") {
+        body.innerHTML = `
+          <div class="ep-form-grid">
+            <label class="ep-field"><span>Nome do perfil</span><input type="text" id="epPerfilNome" value="${escapeHtml(p.nome || "")}"></label>
+            <label class="ep-field"><span>Empresa</span><input type="text" id="epPerfilEmpresa" value="${escapeHtml(p.empresa || "")}"></label>
+            <label class="ep-field"><span>Versão</span><input type="text" id="epPerfilVersao" value="${escapeHtml(p.versao || "")}"></label>
+            <div class="ep-field"><span>ID / origem</span><div class="ep-prop-val">${escapeHtml(p.id)} · ${p.embutido ? "embutido" : "externo"}</div></div>
+            <label class="ep-field full"><span>Descrição</span><textarea id="epPerfilDesc" rows="3">${escapeHtml(p.descricao || "")}</textarea></label>
+          </div>
+          <div class="ep-info-box">Perfis embutidos disponíveis: <b>${perfisEmbutidos().map((x) => escapeHtml(x.nome)).join(", ")}</b>. Para adicionar outro (ex.: Energisa Paraíba), edite/duplique a configuração pelo editor, exporte o código e embuta o módulo em <span class="ep-mono">PERFIS_EMBUTIDOS</span>.</div>
+          <div class="ep-perfil-actions">
+            <button class="ep-btn small" id="epPerfilRestaurar" type="button">${confirmandoRestauracao ? "Confirmar restaurar padrão embutido?" : "Restaurar padrão embutido"}</button>
+            <button class="ep-btn small" id="epPerfilSalvar" type="button">Salvar rascunho local</button>
+          </div>`;
+        bg.querySelector("#epPerfilNome")?.addEventListener("change", (ev) => { atualizarPerfil((q) => { q.nome = String(ev.target.value || "").trim() || q.nome; }); aposMudar(); });
+        bg.querySelector("#epPerfilEmpresa")?.addEventListener("change", (ev) => { atualizarPerfil((q) => { q.empresa = String(ev.target.value || ""); }); aposMudar(); });
+        bg.querySelector("#epPerfilVersao")?.addEventListener("change", (ev) => { atualizarPerfil((q) => { q.versao = String(ev.target.value || ""); }); aposMudar(); });
+        bg.querySelector("#epPerfilDesc")?.addEventListener("change", (ev) => { atualizarPerfil((q) => { q.descricao = String(ev.target.value || ""); }); aposMudar(); });
+        bg.querySelector("#epPerfilRestaurar")?.addEventListener("click", () => {
+          if (!confirmandoRestauracao) { confirmandoRestauracao = true; renderBody(); return; }
+          confirmandoRestauracao = false;
+          restaurarPerfilEmbutido();
+          toast.success("Perfil restaurado", "Configuração embutida original recarregada.");
+          aposMudar();
+          if (ctx.renderTudo) ctx.renderTudo(); if (ctx.draw) ctx.draw();
+        });
+        bg.querySelector("#epPerfilSalvar")?.addEventListener("click", () => {
+          atualizarPerfil(() => {}, { salvar: true });
+          toast.success("Rascunho salvo", "As alterações estão salvas como rascunho local desta instalação.");
+          updTop();
+        });
+        return;
+      }
+      if (tab === "blocos") {
+        const regras = p.blocos.regrasChamada || [];
+        const aliases = p.blocos.aliasesPadronizacao || [];
+        body.innerHTML = `
+          <div class="ep-perfil-section-title">Regras de chamada por nome da estrutura</div>
+          <div class="ep-perfil-hint">A chamada usa o nome/código da estrutura, não o nome do bloco. Ex.: <b>ATRINT-EQ</b> contém <b>ATRINT</b> → família <b>ATR</b>; a operação escolhe <b>ATR_I / ATR_E / ATR_R / ATR_S</b>.</div>
+          <div class="ep-perfil-table" id="epPerfilRegras">
+            <div class="ep-perfil-tr ep-perfil-th"><span>Padrão da estrutura</span><span>Modo</span><span>Família/código do bloco</span><span>Operações (vazio = todas)</span><span>Descrição</span><span></span></div>
+            ${regras.map((r, i) => `<div class="ep-perfil-tr" data-regra-row="${i}">
+              <input type="text" data-regra-campo="padrao" value="${escapeHtml(r.padrao || "")}" placeholder="ATRINT">
+              <select data-regra-campo="modo">${["contem", "igual", "prefixo", "curinga", "regex"].map((m) => `<option value="${m}"${String(r.modo || "contem") === m ? " selected" : ""}>${m}</option>`).join("")}</select>
+              <input type="text" data-regra-campo="familia" value="${escapeHtml(r.familia || "")}" placeholder="ATR">
+              <input type="text" data-regra-campo="operacoes" value="${escapeHtml((r.operacoes || []).join(", "))}" placeholder="todas">
+              <input type="text" data-regra-campo="descricao" value="${escapeHtml(r.descricao || "")}" placeholder="descrição">
+              <button type="button" class="ep-btn small" data-regra-remove="${i}">×</button>
+            </div>`).join("") || '<div class="ep-empty-list">Nenhuma regra configurada.</div>'}
+          </div>
+          <div class="ep-perfil-actions"><button type="button" class="ep-btn small" id="epPerfilAddRegra">+ Nova regra</button></div>
+          <div class="ep-perfil-test">
+            <b>Testar chamada:</b>
+            <input type="text" id="epPerfilTesteCod" placeholder="Ex.: ATRINT-EQ" value="ATRINT-EQ">
+            <select id="epPerfilTesteOp">${OPERACOES_BLOCO.map((o) => `<option value="${o}">${o}</option>`).join("")}</select>
+            <button type="button" class="ep-btn small" id="epPerfilTestar">Testar</button>
+            <span id="epPerfilTesteRes"></span>
+          </div>
+          <div class="ep-perfil-section-title">Padronização de blocos importados (aliases)</div>
+          <div class="ep-perfil-hint">Somente blocos com alias/mapeamento explícito são alterados; desconhecidos ficam intactos.</div>
+          <div class="ep-perfil-table" id="epPerfilAliases">
+            <div class="ep-perfil-tr ep-perfil-th ep-perfil-alias"><span>Nome do bloco importado</span><span>Bloco/família do perfil</span><span></span></div>
+            ${aliases.map((a, i) => `<div class="ep-perfil-tr ep-perfil-alias" data-alias-row="${i}">
+              <input type="text" data-alias-campo="origem" value="${escapeHtml(a.origem || "")}" placeholder="BLOCO_ANTIGO">
+              <input type="text" data-alias-campo="destino" value="${escapeHtml(a.destino || "")}" placeholder="ATR_I / POSTE_DT_I">
+              <button type="button" class="ep-btn small" data-alias-remove="${i}">×</button>
+            </div>`).join("") || '<div class="ep-empty-list">Nenhum alias configurado.</div>'}
+          </div>
+          <div class="ep-perfil-actions"><button type="button" class="ep-btn small" id="epPerfilAddAlias">+ Novo alias de bloco</button></div>`;
+        body.querySelectorAll("[data-regra-row]").forEach((row) => {
+          const i = Number(row.dataset.regraRow);
+          row.querySelectorAll("[data-regra-campo]").forEach((el) => el.addEventListener("change", () => {
+            atualizarPerfil((q) => {
+              const r = q.blocos.regrasChamada[i]; if (!r) return;
+              if (el.dataset.regraCampo === "operacoes") r.operacoes = String(el.value || "").split(/[,;\s]+/).filter(Boolean);
+              else r[el.dataset.regraCampo] = String(el.value || "").trim();
+            });
+            toast.info("Perfil", "Regra atualizada (rascunho).");
+          }));
+        });
+        body.querySelectorAll("[data-regra-remove]").forEach((btn) => btn.addEventListener("click", () => {
+          atualizarPerfil((q) => { q.blocos.regrasChamada.splice(Number(btn.dataset.regraRemove), 1); });
+          renderBody();
+        }));
+        bg.querySelector("#epPerfilAddRegra")?.addEventListener("click", () => {
+          atualizarPerfil((q) => { q.blocos.regrasChamada.push({ id: "r" + Date.now().toString(36), padrao: "", modo: "contem", familia: "", operacoes: [], descricao: "" }); });
+          renderBody();
+        });
+        bg.querySelector("#epPerfilTestar")?.addEventListener("click", () => {
+          const cod = body.querySelector("#epPerfilTesteCod")?.value || "";
+          const op = body.querySelector("#epPerfilTesteOp")?.value || "Instalando";
+          const r = testarRegraEstrutura(cod, op);
+          const el = body.querySelector("#epPerfilTesteRes");
+          if (el) el.textContent = r.bloco ? `→ ${r.bloco} (família ${r.familia || "—"})` : "→ nenhum bloco encontrado (regra/fallback)";
+        });
+        body.querySelectorAll("[data-alias-row]").forEach((row) => {
+          const i = Number(row.dataset.aliasRow);
+          row.querySelectorAll("[data-alias-campo]").forEach((el) => el.addEventListener("change", () => {
+            atualizarPerfil((q) => { const a = q.blocos.aliasesPadronizacao[i]; if (a) a[el.dataset.aliasCampo] = String(el.value || "").trim().toUpperCase(); });
+          }));
+        });
+        body.querySelectorAll("[data-alias-remove]").forEach((btn) => btn.addEventListener("click", () => {
+          atualizarPerfil((q) => { q.blocos.aliasesPadronizacao.splice(Number(btn.dataset.aliasRemove), 1); });
+          renderBody();
+        }));
+        bg.querySelector("#epPerfilAddAlias")?.addEventListener("click", () => {
+          atualizarPerfil((q) => { q.blocos.aliasesPadronizacao.push({ origem: "", destino: "" }); });
+          renderBody();
+        });
+        return;
+      }
+      if (tab === "anotacoes") {
+        const aP = p.anotacoes.poste, aC = p.anotacoes.cabo;
+        const chk = (grupo, campo, label) => `<label class="ep-check-line"><input type="checkbox" data-anot-grupo="${grupo}" data-anot-campo="${campo}" ${grupo === "poste" ? (aP[campo] !== false ? "checked" : "") : (aC[campo] !== false ? "checked" : "")}> ${escapeHtml(label)}</label>`;
+        const num = (grupo, campo, label, step) => `<label class="ep-field"><span>${escapeHtml(label)}</span><input type="number" step="${step || "0.1"}" data-anot-grupo="${grupo}" data-anot-num="${campo}" value="${Number(grupo === "poste" ? aP[campo] : aC[campo]) || 0}"></label>`;
+        body.innerHTML = `
+          <div class="ep-perfil-anot-grid">
+            <div>
+              <div class="ep-perfil-section-title">Anotação de poste</div>
+              <div class="ep-perfil-checks">
+                ${chk("poste", "mostrarGuia", "Linha-guia")}
+                ${chk("poste", "mostrarBolha", "Bolha")}
+                ${chk("poste", "mostrarRotulo", "Rótulo do poste (Px)")}
+                ${chk("poste", "mostrarCodigo", "Código do poste (12600D)")}
+                ${chk("poste", "mostrarEstruturas", "Estruturas")}
+                ${chk("poste", "mostrarBarramento", "Barramento")}
+                ${chk("poste", "mostrarRamais", "Ramais")}
+                ${chk("poste", "mostrarRealoca", "Realocação")}
+                ${chk("poste", "mostrarRiscos", "Riscos/X de remoção")}
+              </div>
+              <div class="ep-form-grid">
+                ${num("poste", "escalaTexto", "Escala do texto")}
+                ${num("poste", "alturaTexto", "Altura do texto (m)")}
+                ${num("poste", "afastamentoGuia", "Afastamento (m)")}
+              </div>
+              <canvas class="ep-perfil-preview" id="epPerfilPreviewPoste"></canvas>
+            </div>
+            <div>
+              <div class="ep-perfil-section-title">Anotação de cabo</div>
+              <div class="ep-perfil-checks">
+                ${chk("cabo", "mostrarGuia", "Linha-guia")}
+                ${chk("cabo", "mostrarGuiaAntiga", "Guia antiga (Existente)")}
+                ${chk("cabo", "mostrarBolha", "Bolha de instalação")}
+                ${chk("cabo", "mostrarMetragem", "Metragem")}
+              </div>
+              <div class="ep-form-grid">
+                ${num("cabo", "escalaTexto", "Escala do texto")}
+                ${num("cabo", "alturaTexto", "Altura do texto (m)")}
+              </div>
+              <canvas class="ep-perfil-preview" id="epPerfilPreviewCabo"></canvas>
+            </div>
+          </div>`;
+        body.querySelectorAll("[data-anot-grupo]").forEach((el) => el.addEventListener("change", () => {
+          const grupo = el.dataset.anotGrupo;
+          atualizarPerfil((q) => {
+            if (el.dataset.anotCampo) q.anotacoes[grupo][el.dataset.anotCampo] = !!el.checked;
+            else if (el.dataset.anotNum) { const v = Number(el.value); if (Number.isFinite(v)) q.anotacoes[grupo][el.dataset.anotNum] = v; }
+          });
+          desenharPreviewPerfil(body.querySelector("#epPerfilPreviewPoste"), "poste");
+          desenharPreviewPerfil(body.querySelector("#epPerfilPreviewCabo"), "cabo");
+          if (ctx.renderTudo) ctx.renderTudo(); if (ctx.draw) ctx.draw();
+        }));
+        desenharPreviewPerfil(body.querySelector("#epPerfilPreviewPoste"), "poste");
+        desenharPreviewPerfil(body.querySelector("#epPerfilPreviewCabo"), "cabo");
+        return;
+      }
+      if (tab === "cabos") {
+        const regras = p.cabos.padronizacaoUsuario || [];
+        body.innerHTML = `
+          <div class="ep-perfil-section-title">Padronização de cabos do perfil</div>
+          <div class="ep-perfil-hint">Regras criadas em <b>Padronizar → Minha padronização</b> (a partir dos cabos importados do DXF/XLSX) ficam salvas neste perfil e valem também para próximas importações.</div>
+          <div class="ep-perfil-table" id="epPerfilCabosRegras">
+            <div class="ep-perfil-tr ep-perfil-th ep-perfil-cabo-row"><span>Rede</span><span>Condutor</span><span>Fases</span><span>Descrição padronizada</span><span></span></div>
+            ${regras.map((r, i) => `<div class="ep-perfil-tr ep-perfil-cabo-row" data-cabo-row="${i}">
+              <input type="text" data-cabo-campo="rede" value="${escapeHtml(r.rede || "")}" placeholder="MT/BT">
+              <input type="text" data-cabo-campo="condutor" value="${escapeHtml(r.condutor || "")}">
+              <input type="text" data-cabo-campo="fases" value="${escapeHtml(r.fases || "")}">
+              <input type="text" data-cabo-campo="descricao" value="${escapeHtml(r.descricao || "")}">
+              <button type="button" class="ep-btn small" data-cabo-remove="${i}">×</button>
+            </div>`).join("") || '<div class="ep-empty-list">Nenhuma padronização personalizada cadastrada.</div>'}
+          </div>
+          <div class="ep-perfil-actions"><button type="button" class="ep-btn small" id="epPerfilGerarCabos">Criar padronização a partir dos cabos do projeto...</button></div>`;
+        body.querySelectorAll("[data-cabo-row]").forEach((row) => {
+          const i = Number(row.dataset.caboRow);
+          row.querySelectorAll("[data-cabo-campo]").forEach((el) => el.addEventListener("change", () => {
+            atualizarPerfil((q) => { const r = q.cabos.padronizacaoUsuario[i]; if (r) r[el.dataset.caboCampo] = String(el.value || "").trim(); });
+          }));
+        });
+        body.querySelectorAll("[data-cabo-remove]").forEach((btn) => btn.addEventListener("click", () => {
+          atualizarPerfil((q) => { q.cabos.padronizacaoUsuario.splice(Number(btn.dataset.caboRemove), 1); });
+          renderBody();
+        }));
+        bg.querySelector("#epPerfilGerarCabos")?.addEventListener("click", () => {
+          fecharModal();
+          if (typeof ctx.abrirPadronizacaoPersonalizada === "function") ctx.abrirPadronizacaoPersonalizada();
+          else ctx.abrirModalPadronizar && ctx.abrirModalPadronizar();
+        });
+        return;
+      }
+      if (tab === "cards") {
+        const blocoCards = (alvo) => {
+          const c = p.cards[alvo] || { minimalista: true, campos: [], acoes: [], ocultarCampos: [] };
+          return `
+            <div class="ep-perfil-section-title">Card do ${alvo}</div>
+            <label class="ep-check-line"><input type="checkbox" data-card-min="${alvo}" ${c.minimalista !== false ? "checked" : ""}> Visual minimalista</label>
+            <label class="ep-field"><span>Campos nativos a ocultar (separados por vírgula)</span><input type="text" data-card-ocultar="${alvo}" value="${escapeHtml((c.ocultarCampos || []).join(", "))}" placeholder="ex.: ramais, baterramento"></label>
+            <div class="ep-perfil-subsec">Campos adicionais</div>
+            <div class="ep-perfil-table">
+              <div class="ep-perfil-tr ep-perfil-th ep-perfil-card-row"><span>Chave</span><span>Rótulo</span><span>Tipo</span><span>Opções / padrão</span><span>Operações</span><span></span></div>
+              ${(c.campos || []).map((f, i) => `<div class="ep-perfil-tr ep-perfil-card-row" data-card-campo="${i}" data-card-alvo="${alvo}">
+                <input type="text" data-cc="chave" value="${escapeHtml(f.chave || "")}" placeholder="chave">
+                <input type="text" data-cc="rotulo" value="${escapeHtml(f.rotulo || "")}" placeholder="Rótulo">
+                <select data-cc="tipo">${["texto", "numero", "select", "checkbox"].map((t) => `<option value="${t}"${(f.tipo || "texto") === t ? " selected" : ""}>${t}</option>`).join("")}</select>
+                <input type="text" data-cc="opcoes" value="${escapeHtml((f.opcoes || []).join(", "))}" placeholder="opções / padrão">
+                <input type="text" data-cc="operacoes" value="${escapeHtml((f.operacoes || []).join(", "))}" placeholder="todas">
+                <button type="button" class="ep-btn small" data-card-campo-remove="${i}" data-alvo="${alvo}">×</button>
+              </div>`).join("") || '<div class="ep-empty-list">Nenhum campo adicional.</div>'}
+            </div>
+            <div class="ep-perfil-actions"><button type="button" class="ep-btn small" data-card-add-campo="${alvo}">+ Campo adicional</button></div>
+            <div class="ep-perfil-subsec">Botões / ações adicionais</div>
+            <div class="ep-perfil-table">
+              <div class="ep-perfil-tr ep-perfil-th ep-perfil-acao-row"><span>Rótulo</span><span>Ação</span><span>Confirma?</span><span>Operações</span><span></span></div>
+              ${(c.acoes || []).map((a, i) => `<div class="ep-perfil-tr ep-perfil-acao-row" data-card-acao="${i}" data-card-alvo="${alvo}">
+                <input type="text" data-ca="rotulo" value="${escapeHtml(a.rotulo || "")}" placeholder="Ex.: Calcular automático">
+                <select data-ca="acao">${[["calcAuto", "Calcular automático"], ["calcManual", "Vão regulador manual"], ["centrar", "Centralizar"], ["aplicarSugestao", "Aplicar estrutura sugerida"], ["georreferenciar", "Georreferenciar"], ["padronizarPoste", "Padronizar este poste"], ["gerarAnotacao", "Regerar anotação"], ...(p.funcoes || []).map((fn) => ["fn:" + fn.id, "Função: " + (fn.nome || fn.id)])].map(([v, l]) => `<option value="${v}"${(a.acao || "") === v ? " selected" : ""}>${escapeHtml(l)}</option>`).join("")}</select>
+                <input type="checkbox" data-ca="confirmar" ${a.confirmar ? "checked" : ""}>
+                <input type="text" data-ca="operacoes" value="${escapeHtml((a.operacoes || []).join(", "))}" placeholder="todas">
+                <button type="button" class="ep-btn small" data-card-acao-remove="${i}" data-alvo="${alvo}">×</button>
+              </div>`).join("") || '<div class="ep-empty-list">Nenhum botão adicional.</div>'}
+            </div>
+            <div class="ep-perfil-actions"><button type="button" class="ep-btn small" data-card-add-acao="${alvo}">+ Botão adicional</button></div>`;
+        };
+        body.innerHTML = `<div class="ep-perfil-cards-grid"><div>${blocoCards("poste")}</div><div>${blocoCards("cabo")}</div></div>
+          <div class="ep-perfil-subsec">Funções personalizadas do perfil</div>
+          <div class="ep-perfil-hint">Código JavaScript executado em ambiente local do app (recebe <span class="ep-mono">(ctx, alvo)</span>, onde alvo é o poste ou trecho). Use com cuidado; o código é exportado junto com o perfil.</div>
+          <div class="ep-perfil-table" id="epPerfilFuncoes">
+            <div class="ep-perfil-tr ep-perfil-th ep-perfil-fn-row"><span>ID</span><span>Nome</span><span>Código</span><span></span></div>
+            ${(p.funcoes || []).map((f, i) => `<div class="ep-perfil-tr ep-perfil-fn-row" data-fn-row="${i}">
+              <input type="text" data-fn="id" value="${escapeHtml(f.id || "")}" placeholder="minhaFuncao">
+              <input type="text" data-fn="nome" value="${escapeHtml(f.nome || "")}" placeholder="Minha função">
+              <textarea data-fn="codigo" rows="2" spellcheck="false">${escapeHtml(f.codigo || "")}</textarea>
+              <button type="button" class="ep-btn small" data-fn-remove="${i}">×</button>
+            </div>`).join("") || '<div class="ep-empty-list">Nenhuma função personalizada.</div>'}
+          </div>
+          <div class="ep-perfil-actions"><button type="button" class="ep-btn small" id="epPerfilAddFn">+ Função personalizada</button></div>`;
+        body.querySelectorAll("[data-card-min]").forEach((el) => el.addEventListener("change", () => {
+          atualizarPerfil((q) => { q.cards[el.dataset.cardMin].minimalista = !!el.checked; });
+          if (ctx.renderTudo) ctx.renderTudo(); if (ctx.draw) ctx.draw();
+        }));
+        body.querySelectorAll("[data-card-ocultar]").forEach((el) => el.addEventListener("change", () => {
+          atualizarPerfil((q) => { q.cards[el.dataset.cardOcultar].ocultarCampos = String(el.value || "").split(/[,;\s]+/).filter(Boolean); });
+          if (ctx.renderTudo) ctx.renderTudo();
+        }));
+        body.querySelectorAll("[data-card-campo]").forEach((row) => {
+          const alvo = row.dataset.cardAlvo, i = Number(row.dataset.cardCampo);
+          row.querySelectorAll("[data-cc]").forEach((el) => el.addEventListener("change", () => {
+            atualizarPerfil((q) => {
+              const f = q.cards[alvo].campos[i]; if (!f) return;
+              const k = el.dataset.cc;
+              if (k === "opcoes") f.opcoes = String(el.value || "").split(/[,;]+/).map((x) => x.trim()).filter(Boolean);
+              else if (k === "operacoes") f.operacoes = String(el.value || "").split(/[,;\s]+/).filter(Boolean);
+              else f[k] = String(el.value || "").trim();
+            });
+          }));
+        });
+        body.querySelectorAll("[data-card-campo-remove]").forEach((btn) => btn.addEventListener("click", () => {
+          atualizarPerfil((q) => { q.cards[btn.dataset.alvo].campos.splice(Number(btn.dataset.cardCampoRemove), 1); });
+          renderBody();
+        }));
+        body.querySelectorAll("[data-card-add-campo]").forEach((btn) => btn.addEventListener("click", () => {
+          const alvo = btn.dataset.cardAddCampo;
+          atualizarPerfil((q) => { q.cards[alvo].campos.push({ chave: "campo" + (q.cards[alvo].campos.length + 1), rotulo: "Novo campo", tipo: "texto", opcoes: [], operacoes: [], padrao: "" }); });
+          renderBody();
+        }));
+        body.querySelectorAll("[data-card-acao]").forEach((row) => {
+          const alvo = row.dataset.cardAlvo, i = Number(row.dataset.cardAcao);
+          row.querySelectorAll("[data-ca]").forEach((el) => el.addEventListener("change", () => {
+            atualizarPerfil((q) => {
+              const a = q.cards[alvo].acoes[i]; if (!a) return;
+              const k = el.dataset.ca;
+              if (k === "confirmar") a.confirmar = !!el.checked;
+              else if (k === "operacoes") a.operacoes = String(el.value || "").split(/[,;\s]+/).filter(Boolean);
+              else a[k] = String(el.value || "").trim();
+            });
+          }));
+        });
+        body.querySelectorAll("[data-card-acao-remove]").forEach((btn) => btn.addEventListener("click", () => {
+          atualizarPerfil((q) => { q.cards[btn.dataset.alvo].acoes.splice(Number(btn.dataset.cardAcaoRemove), 1); });
+          renderBody();
+        }));
+        body.querySelectorAll("[data-card-add-acao]").forEach((btn) => btn.addEventListener("click", () => {
+          const alvo = btn.dataset.cardAddAcao;
+          atualizarPerfil((q) => { q.cards[alvo].acoes.push({ id: "a" + Date.now().toString(36), rotulo: "Nova ação", acao: "calcAuto", confirmar: false, operacoes: [] }); });
+          renderBody();
+        }));
+        body.querySelectorAll("[data-fn-row]").forEach((row) => {
+          const i = Number(row.dataset.fnRow);
+          row.querySelectorAll("[data-fn]").forEach((el) => el.addEventListener("change", () => {
+            atualizarPerfil((q) => { const f = q.funcoes[i]; if (f) f[el.dataset.fn] = String(el.value || ""); });
+          }));
+        });
+        body.querySelectorAll("[data-fn-remove]").forEach((btn) => btn.addEventListener("click", () => {
+          atualizarPerfil((q) => { q.funcoes.splice(Number(btn.dataset.fnRemove), 1); });
+          renderBody();
+        }));
+        bg.querySelector("#epPerfilAddFn")?.addEventListener("click", () => {
+          atualizarPerfil((q) => { q.funcoes.push({ id: "funcao" + (q.funcoes.length + 1), nome: "Nova função", codigo: "return null;" }); });
+          renderBody();
+        });
+        return;
+      }
+      if (tab === "exportar") {
+        const cod = exportarCodigoPerfil();
+        body.innerHTML = `
+          <div class="ep-perfil-section-title">Exportar perfil para embutir no NeoGrid</div>
+          <div class="ep-perfil-hint">O perfil oficial é sempre embutido no código. Exporte o módulo abaixo e adicione-o em
+            <span class="ep-mono">PERFIS_EMBUTIDOS</span> em <span class="ep-mono">src/js/modules/eproject/perfil.js</span> para distribuí-lo em outros projetos/builds.</div>
+          <div class="ep-perfil-actions">
+            <button class="ep-btn small" id="epPerfilExportarJson" type="button">Exportar JSON</button>
+            <button class="ep-btn small primary" id="epPerfilExportarCodigo" type="button">Exportar código (${escapeHtml(cod.nomeArquivo)})</button>
+            <button class="ep-btn small" id="epPerfilCopiarCodigo" type="button">Copiar código</button>
+          </div>
+          <textarea class="ep-perfil-code" id="epPerfilCodigoPreview" rows="16" readonly spellcheck="false">${escapeHtml(cod.conteudo)}</textarea>`;
+        const salvar = async (titulo, nomePadrao, conteudo) => {
+          if (typeof ctx.salvarTexto !== "function") { toast.warning("Exportar perfil", "Salvar arquivo indisponível neste ambiente."); return; }
+          try {
+            const r = await ctx.salvarTexto({ titulo, nomePadrao, filtros: [{ name: "Perfil", extensions: [nomePadrao.split(".").pop()] }], conteudo });
+            if (r && r.salvo) toast.success("Perfil exportado", r.caminho || nomePadrao);
+          } catch (e) { toast.error("Exportar perfil", e.message || String(e)); }
+        };
+        bg.querySelector("#epPerfilExportarJson")?.addEventListener("click", () => salvar("Exportar perfil (JSON)", "perfil-" + perfilAtivo().id + ".json", exportarPerfilJson()));
+        bg.querySelector("#epPerfilExportarCodigo")?.addEventListener("click", () => { const c = exportarCodigoPerfil(); salvar("Exportar perfil (código JS)", c.nomeArquivo, c.conteudo); });
+        bg.querySelector("#epPerfilCopiarCodigo")?.addEventListener("click", async () => {
+          try { await navigator.clipboard.writeText(cod.conteudo); toast.success("Código copiado", cod.nomeArquivo); }
+          catch (e) { const ta = bg.querySelector("#epPerfilCodigoPreview"); if (ta) { ta.select(); try { document.execCommand("copy"); toast.success("Código copiado", cod.nomeArquivo); } catch (e2) { /* */ } } }
+        });
+      }
+    };
+    bg.querySelectorAll(".ep-perfil-tab").forEach((btn) => btn.addEventListener("click", () => { tab = btn.dataset.perfilTab; renderBody(); }));
+    bg.querySelector("#epPerfilFechar")?.addEventListener("click", () => fecharModal());
+    renderBody();
   });
 }
 
@@ -1648,8 +2735,19 @@ function abrirModalBlocos() {
       <div class="ep-blocos-grid" id="epBlocosLista"></div>
     </div>
     <div class="ep-info-box" id="epBlocosStatus"></div>
+    <div class="ep-blocos-confirm hidden" id="epBlocosConfirm">
+      <b>Restaurar padrão da biblioteca?</b>
+      <span>Todos os blocos adicionados pelo usuário serão apagados. Os blocos padrão do perfil/CadSuite serão mantidos.</span>
+      <div class="ep-blocos-confirm-actions">
+        <button class="ep-btn small" id="epBlocosConfirmCancel" type="button">Cancelar</button>
+        <button class="ep-btn small primary" id="epBlocosConfirmOk" type="button">Sim, restaurar padrão</button>
+      </div>
+    </div>
     <div class="ep-modal-actions">
-      <div class="left"><button class="ep-btn small" id="epBlocosRecarregar" type="button">Recarregar JSON salvo</button></div>
+      <div class="left">
+        <button class="ep-btn small" id="epBlocosRecarregar" type="button">Recarregar JSON salvo</button>
+        <button class="ep-btn small" id="epBlocosRestaurar" type="button" title="Apagar blocos do usuário e restaurar a biblioteca padrão">Restaurar padrão</button>
+      </div>
       <button class="ep-btn" data-fechar type="button">Fechar</button>
     </div>`;
   abrirModal(html, (bg) => {
@@ -1674,6 +2772,7 @@ function abrirModalBlocos() {
       const lista = listarBibliotecaBlocos();
       const usr = lista.filter((b) => b.origem !== "cadSuite").length;
       if (q("epBlocosTotal")) q("epBlocosTotal").textContent = `${usr} usuário · ${lista.length - usr} CadSuite`;
+      const btnRest = q("epBlocosRestaurar"); if (btnRest) btnRest.disabled = usr === 0;
       grid.innerHTML = lista.length ? lista.map((b, i) => {
         const ehUsr = b.origem !== "cadSuite";
         const badge = ehUsr ? "Usuário" : "CadSuite";
@@ -1924,6 +3023,20 @@ function abrirModalBlocos() {
       renderBiblioteca();
       toast.info("Blocos", "Biblioteca recarregada do JSON salvo.");
     });
+    q("epBlocosRestaurar")?.addEventListener("click", () => {
+      const st = estadoBibliotecaBlocos();
+      if (!st.total) { toast.info("Blocos", "Não há blocos do usuário para restaurar."); return; }
+      q("epBlocosConfirm")?.classList.remove("hidden");
+    });
+    q("epBlocosConfirmCancel")?.addEventListener("click", () => q("epBlocosConfirm")?.classList.add("hidden"));
+    q("epBlocosConfirmOk")?.addEventListener("click", async () => {
+      const r = await limparBlocosUsuario();
+      q("epBlocosConfirm")?.classList.add("hidden");
+      if (r && r.ok === false) toast.warning("Blocos", r.error || "Não foi possível salvar a biblioteca restaurada.");
+      else toast.success("Biblioteca restaurada", "Blocos do usuário removidos; padrões mantidos.");
+      renderBiblioteca();
+      renderStatus();
+    });
 
     const pararOuvinte = registrarOuvinteBlocos(() => { renderBiblioteca(); });
     S._modalCleanup = () => { try { pararOuvinte(); } catch (e) { /* */ } };
@@ -1936,8 +3049,9 @@ return {
   abrirModalPoste, abrirModalCabo, fecharModal,
   abrirModalVincularBarramento, abrirModalVincularTodos, abrirModalCabosLote,
   abrirModalOffset, abrirModalCamadas, abrirModalAlteracoes, abrirModalPonte,
-  abrirModalFind, abrirModalArruamento, abrirModalTexto, abrirModalAtalhos,
+  abrirModalFind, abrirModalArruamento, abrirModalTexto, abrirModalAtalhos, abrirModalBarraAcoes,
   abrirModalAjuda, abrirModalDiagnostico, abrirModalNovoProjeto, abrirModalLayouts, abrirModalGeo,
   abrirModalCerca, abrirModalBlocos, abrirModalPadronizar,
+  abrirModalPerfil, abrirModalPadronizacaoPersonalizada, abrirModalRenumerarPoste, abrirModalSubstituirCabosEmLote,
 };
 }

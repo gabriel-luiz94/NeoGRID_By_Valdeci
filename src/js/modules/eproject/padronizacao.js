@@ -8,12 +8,65 @@
 
 import { descricaoFinal } from "./catalogo.js";
 import { ESTRUTURAS } from "./estruturas-catalogo.js";
+import { perfilAtivo } from "./perfil.js";
+import { resolverBlocoPorNome, resolverBloco } from "./blocos-usuario.js";
+import { transformarPrim } from "./dxf.js";
 
 export const OPCOES_PADRONIZACAO_PADRAO = {
   cabos: true,
   estruturas: true,
   anotacoes: true,
+  blocos: true,
 };
+
+function clonar(v) { try { return JSON.parse(JSON.stringify(v)); } catch (e) { return Object.assign({}, v); } }
+
+/* Padroniza INSERTs do desenho somente quando existe alias explicito no
+   perfil (blocos desconhecidos ficam intactos). */
+function padronizarBlocosDesenho(projeto, res) {
+  const perfil = perfilAtivo();
+  const aliases = (perfil && perfil.blocos && perfil.blocos.aliasesPadronizacao) || [];
+  const mapa = new Map();
+  for (const a of aliases) {
+    const o = upper(a && a.origem), d = upper(a && a.destino);
+    if (o && d) mapa.set(o, String(a.destino || "").trim());
+  }
+  for (const ent of projeto.desenho || []) {
+    if (!ent || ent.tipo !== "INSERT" || !ent.bloco) continue;
+    res.blocosAnalisados = (res.blocosAnalisados || 0) + 1;
+    const destino = mapa.get(upper(ent.bloco));
+    if (!destino) { res.blocosIgnorados = (res.blocosIgnorados || 0) + 1; continue; }
+    let bl = resolverBlocoPorNome(destino);
+    if (!bl) bl = resolverBloco(destino, ent.operacao || "Instalando");
+    if (!bl || !bl.prims || !bl.prims.length) { res.blocosIgnorados = (res.blocosIgnorados || 0) + 1; continue; }
+    if (upper(bl.nome) === upper(ent.bloco) && JSON.stringify(ent.prims || []) === JSON.stringify(bl.prims || [])) continue;
+    const ins = Array.isArray(ent.insercao) ? ent.insercao : [0, 0];
+    const rot = ((Number(ent.rotacao) || 0) * Math.PI) / 180;
+    const escX = Number(ent.escalaX) > 0 ? Number(ent.escalaX) : 1;
+    const escY = Number(ent.escalaY) > 0 ? Number(ent.escalaY) : 1;
+    const cs = Math.cos(rot), sn = Math.sin(rot);
+    const avg = Math.sqrt(Math.abs(escX * escY)) || 1;
+    const rotDeg = (Number(ent.rotacao) || 0);
+    const prims = (bl.prims || []).map((pr) => {
+      const novo = clonar(pr);
+      // Aplica translacao/rotacao/escala do INSERT original ao bloco alvo.
+      return transformarPrim(novo, (lx, ly) => {
+        const ax = lx * escX, ay = ly * escY;
+        return {
+          p: [Math.round((ins[0] + ax * cs - ay * sn) * 10000) / 10000,
+              Math.round((ins[1] + ax * sn + ay * cs) * 10000) / 10000],
+          r: Math.abs((pr.r || 0) * avg),
+          s: avg,
+          drot: rotDeg,
+        };
+      });
+    });
+    ent.bloco = bl.nome;
+    ent.prims = prims;
+    if (bl.camada) ent.camada = ent.camada || bl.camada;
+    res.blocosAlterados = (res.blocosAlterados || 0) + 1;
+  }
+}
 
 const normTxt = (s) => String(s == null ? "" : s).trim();
 const upper = (s) => normTxt(s).toUpperCase();
@@ -87,6 +140,7 @@ export function padronizarProjeto(projeto, opcoes = {}) {
     cabos: 0, cabosDescricao: 0, cabosOperacao: 0, cabosMetragem: 0,
     estruturas: 0, estruturasCampos: 0,
     anotacoes: 0, anotacoesPostes: 0, anotacoesCabos: 0,
+    blocosAnalisados: 0, blocosAlterados: 0, blocosIgnorados: 0,
   };
   if (!projeto) return res;
 
@@ -177,6 +231,7 @@ export function padronizarProjeto(projeto, opcoes = {}) {
       if (mudou) { res.anotacoesCabos++; res.anotacoes++; }
     }
   }
+  if (op.blocos) padronizarBlocosDesenho(projeto, res);
   return res;
 }
 
@@ -191,6 +246,7 @@ export function preverPadronizacao(projeto, opcoes = {}) {
       estruturasRealocarRemover: (p.estruturasRealocarRemover || []).slice(),
     })),
     trechos: (projeto.trechos || []).map((t) => Object.assign({}, t)),
+    desenho: (projeto.desenho || []).map((e) => Object.assign({}, e)),
   } : null;
   return padronizarProjeto(copia, opcoes);
 }

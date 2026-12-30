@@ -38,6 +38,10 @@ pub struct PosteCalculoAutomatico {
     pub estrutura_declarada: String, pub estrutura_sugerida: String, pub estrutura_sugerida_nome: String,
     pub estrutura_recomendada: String, pub calculado: bool,
     pub r: f64, pub fx: f64, pub fy: f64, pub rumo: f64, pub phi: f64, pub fator_dt: f64, pub deq: f64,
+    pub forcas: Vec<ForcaCabo>, pub altura_util: f64,
+    pub pode_rotacionar: bool, pub delta_rotacao: f64, pub angulo_sugerido: f64,
+    pub rotacao_aproveita: bool, pub precisa_rotacionar: bool, pub esforco_atual: Option<f64>,
+    pub rec_dt: Option<f64>, pub rec_circ: Option<f64>, pub rec_fibra: Option<f64>,
     pub rec_tipo: String, pub rec_valor: Option<f64>, pub eixo_maior: f64, pub eixo_menor: f64, pub zona: String,
     pub norma_ok: bool, pub norma_fonte: String, pub norma_estrutura: String, pub norma_poste: String,
     pub norma_estai_lateral: String, pub norma_estai_longitudinal: String, pub norma_aviso: String,
@@ -804,6 +808,11 @@ fn executar_calculo_final(mut projeto: CalculoProjeto, r: &mut ResultadoCalculoA
         pc.calculado = calculado;
         pc.r = calc.r; pc.fx = calc.fx; pc.fy = calc.fy; pc.rumo = calc.rumo; pc.phi = calc.phi;
         pc.fator_dt = calc.fator_dt; pc.deq = calc.deq; pc.rec_tipo = calc.rec_tipo.clone(); pc.rec_valor = calc.rec_valor;
+        pc.forcas = calc.forcas.clone(); pc.altura_util = calc.altura_util;
+        pc.pode_rotacionar = calc.pode_rotacionar; pc.delta_rotacao = calc.delta_rotacao;
+        pc.angulo_sugerido = calc.angulo_sugerido; pc.rotacao_aproveita = calc.rotacao_aproveita;
+        pc.precisa_rotacionar = calc.precisa_rotacionar; pc.esforco_atual = calc.esforco_atual;
+        pc.rec_dt = calc.rec_dt; pc.rec_circ = calc.rec_circ; pc.rec_fibra = calc.rec_fibra;
         pc.eixo_maior = calc.eixo_maior_esforco; pc.eixo_menor = calc.eixo_menor_esforco; pc.zona = calc.zona_esforco.clone();
         for a in calc.avisos.iter().take(12) { pc.avisos.push(a.clone()); }
         if calc.avisos.len() > 12 { pc.avisos.push(format!("(+{} aviso(s) do calculo)", calc.avisos.len() - 12)); }
@@ -925,6 +934,14 @@ pub fn resultado_para_json(r: &ResultadoCalculoAutomatico, area: &str) -> Value 
             "estruturaRecomendada": pc.estrutura_recomendada, "calculado": pc.calculado,
             "r": pc.r, "fx": pc.fx, "fy": pc.fy, "rumo": pc.rumo, "phi": pc.phi,
             "fatorDt": pc.fator_dt, "deq": pc.deq, "recTipo": pc.rec_tipo, "recValor": pc.rec_valor,
+            "forcas": pc.forcas.iter().map(|f| json!({
+                "nome": f.nome, "angulo": f.angulo, "forca": f.forca, "descricao": f.descricao,
+            })).collect::<Vec<_>>(),
+            "alturaUtil": pc.altura_util,
+            "podeRotacionar": pc.pode_rotacionar, "deltaRotacao": pc.delta_rotacao,
+            "anguloSugerido": pc.angulo_sugerido, "rotacaoAproveita": pc.rotacao_aproveita,
+            "precisaRotacionar": pc.precisa_rotacionar, "esforcoAtual": pc.esforco_atual,
+            "recDt": pc.rec_dt, "recCirc": pc.rec_circ, "recFibra": pc.rec_fibra,
             "eixoMaior": pc.eixo_maior, "eixoMenor": pc.eixo_menor, "zona": pc.zona,
             "normaOk": pc.norma_ok, "normaFonte": pc.norma_fonte, "normaEstrutura": pc.norma_estrutura,
             "normaPoste": pc.norma_poste, "normaEstaiLateral": pc.norma_estai_lateral,

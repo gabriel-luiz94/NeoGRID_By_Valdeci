@@ -58,14 +58,14 @@ export const S = {
   projetoAtivoId: null,
   importPendente: null,
   selecionado: null,  // { tipo: "poste", numero } | { tipo: "trecho", idx }
-  tab: "pendencias",
+  tab: "detalhes",
   filtroProb: "todos",
   filtroCabo: "todos",
   opcoes: { reconciliar: true, sugerirEstruturas: true, usarAnotacaoOriginal: false, toleranciaPoste: 5 },
   sidebarOculta: false,
   sidebarManual: false,
   sidebarLargura: 470,
-  calculo: { resultado: null, carregando: false, erro: null, mostrarVisual: true, mostrarAngulos: true, area: "urbana", filtro: "todos", selecionado: null, desatualizado: false, porPoste: null },
+  calculo: { resultado: null, carregando: false, erro: null, mostrarVisual: true, mostrarAngulos: true, mostrarVetor: true, area: "urbana", filtro: "todos", selecionado: null, desatualizado: false, porPoste: null, offsets: {} },
   mapa: { on: false, fonte: "esri", opacidade: 60, baseOn: false, baseOpacidade: 55, fundoClaro: false },
   base: null,
   baseRevisao: null,
@@ -134,6 +134,7 @@ export function carregarPreferencias() {
       if (calc.area === "rural" || calc.area === "urbana") S.calculo.area = calc.area;
       if (typeof calc.mostrarVisual === "boolean") S.calculo.mostrarVisual = calc.mostrarVisual;
       if (typeof calc.mostrarAngulos === "boolean") S.calculo.mostrarAngulos = calc.mostrarAngulos;
+  if (typeof calc.mostrarVetor === "boolean") S.calculo.mostrarVetor = calc.mostrarVetor;
     }
   } catch (e) { /* */ }
   sincronizarPreferenciasUI();

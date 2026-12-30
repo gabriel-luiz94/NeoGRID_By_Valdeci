@@ -9,6 +9,17 @@
    - Remover: texto solto com X unico nas estruturas/realocadas; ramais fora.
    - Guia: reta unica da lateral/base da bolha (ou base do X) ate o centro. */
 
+import { perfilAtivo } from "./perfil.js";
+
+function cfgAnotPoste() {
+  const p = perfilAtivo();
+  return (p && p.anotacoes && p.anotacoes.poste) || {};
+}
+function cfgAnotCabo() {
+  const p = perfilAtivo();
+  return (p && p.anotacoes && p.anotacoes.cabo) || {};
+}
+
 export const ANOT = {
   alturaTexto: 1.3,
   fatorEntrelinha: 1.35,
@@ -105,9 +116,10 @@ export function linhasRamaisPoste(p) {
 }
 
 function linhasComCorPoste(p) {
+  const cfg = cfgAnotPoste();
   const out = [];
-  const codigo = String(p.codigoDescricao || "").trim();
-  const secao = estruturasDaAnotacao(p).filter((s) => String(s || "").trim().toUpperCase() !== codigo.toUpperCase());
+  const codigo = cfg.mostrarCodigo === false ? "" : String(p.codigoDescricao || "").trim();
+  const secao = cfg.mostrarEstruturas === false ? [] : estruturasDaAnotacao(p).filter((s) => String(s || "").trim().toUpperCase() !== codigo.toUpperCase());
   // No CadSuite a descricao/estruturas e um unico texto ("12600D, N3, N1")
   // quebrado em linhas de ate 3 itens (codigo incluido). Mantem o rotulo
   // separado apenas quando o codigo nao parece codigo de poste (ex.: "P12").
@@ -119,9 +131,9 @@ function linhasComCorPoste(p) {
     if (codigo) out.push({ texto: codigo, cor: 7, grupo: "codigo" });
     for (const l of dividir(secao, 3)) out.push({ texto: l, cor: 7, grupo: "estrutura" });
   }
-  const bar = String(p.baterramento || "").trim();
+  const bar = cfg.mostrarBarramento === false ? "" : String(p.baterramento || "").trim();
   if (bar) out.push({ texto: bar, cor: 7, grupo: "barramento" });
-  for (const r of linhasRamaisPoste(p)) out.push({ texto: r, cor: 3, grupo: "ramal" });
+  if (cfg.mostrarRamais !== false) for (const r of linhasRamaisPoste(p)) out.push({ texto: r, cor: 3, grupo: "ramal" });
   return out;
 }
 
@@ -166,8 +178,9 @@ export function escalaAnotacaoValida(v) {
 /* Linhas do campo principal "Estruturas" (codigo + estruturas, 3 por linha),
    igual ao texto unico que o CadSuite guarda em PosteInput.Estruturas. */
 function linhasEstruturaBase(p) {
-  const codigo = String(p.codigoDescricao || "").trim();
-  const secao = estruturasDaAnotacao(p).filter((s) => String(s || "").trim().toUpperCase() !== codigo.toUpperCase());
+  const cfg = cfgAnotPoste();
+  const codigo = cfg.mostrarCodigo === false ? "" : String(p.codigoDescricao || "").trim();
+  const secao = cfg.mostrarEstruturas === false ? [] : estruturasDaAnotacao(p).filter((s) => String(s || "").trim().toUpperCase() !== codigo.toUpperCase());
   const out = [];
   const pareceCodigo = /^\d+(?:FV|D|R)$/i.test(codigo);
   if (pareceCodigo) {
@@ -203,8 +216,9 @@ export function anotacaoPoste(p, ctx = {}) {
   const rotDeg = Number(ctx.rotacao ?? p.rotacao) || 0;
   const rot = (rotDeg * Math.PI) / 180;
   const cosR = Math.cos(rot), sinR = Math.sin(rot);
-  const esc = escalaAnotacaoValida(ctx.escala != null ? ctx.escala : p.escalaAnotacao);
-  const h = ANOT.alturaTexto * esc;
+  const cfgP = cfgAnotPoste();
+  const esc = escalaAnotacaoValida(ctx.escala != null ? ctx.escala : p.escalaAnotacao) * (Number(cfgP.escalaTexto) > 0 ? Number(cfgP.escalaTexto) : 1);
+  const h = (Number(cfgP.alturaTexto) > 0 ? Number(cfgP.alturaTexto) : ANOT.alturaTexto) * esc;
   const hCaixa = h * ANOT.fatorCaixaTexto;
   const passo = h * ANOT.fatorEntrelinha;
   const margemX = ANOT.margemX * esc;
@@ -216,8 +230,8 @@ export function anotacaoPoste(p, ctx = {}) {
   const afastamento = ANOT.afastamento;
   const medir = (txt) => larguraTexto(txt, h);
   const idPoste = String(p.id != null ? p.id : ("P" + (p.numero != null ? p.numero : ""))).trim() || "P?";
-  const barramento = String(p.baterramento || "").trim();
-  const ramais = linhasRamaisPoste(p);
+  const barramento = cfgP.mostrarBarramento === false ? "" : String(p.baterramento || "").trim();
+  const ramais = cfgP.mostrarRamais === false ? [] : linhasRamaisPoste(p);
   const op = p.operacao === "Manter" ? "Manter" : p.operacao === "Remover" ? "Remover" : p.operacao === "Substituir" ? "Substituir" : "Instalar";
   const camadaBase = op === "Instalar" ? "POSTE_INSTALANDO" : op === "Manter" ? "POSTE_EXISTENTE" : op === "Remover" ? "POSTE_REMOVENDO" : "POSTE_INSTALANDO";
   const semiLargura = Number(ctx.semiLargura) || 2.0;
@@ -529,12 +543,17 @@ export function anotacaoPoste(p, ctx = {}) {
     return { x1: s.x1 + cx, y1: s.y1 + cy, x2: s.x2 + cx, y2: s.y2 + cy, camada: s.camada };
   }
 
-  const linhas = linhasL.map((l) => Object.assign({}, l, { x: l.x + cx, y: l.y + cy }));
-  const bolha = moverBolha(bolhaL);
-  const bolhasExtras = extrasL.map((b) => moverBolha(b));
-  const divisor = moverSeg(divisorL);
-  const rotulo = rotuloL ? Object.assign({}, rotuloL, { x: rotuloL.x + cx, y: rotuloL.y + cy }) : null;
-  const riscos = riscosL.map((r) => ({ x1: r.x1 + cx, y1: r.y1 + cy, x2: r.x2 + cx, y2: r.y2 + cy, cor: 1, camada: r.camada }));
+  let linhas = linhasL.map((l) => Object.assign({}, l, { x: l.x + cx, y: l.y + cy }));
+  if (cfgP.mostrarRealoca === false) linhas = linhas.filter((l) => !l.realoca);
+  let bolha = moverBolha(bolhaL);
+  let bolhasExtras = extrasL.map((b) => moverBolha(b));
+  let divisor = moverSeg(divisorL);
+  let rotulo = rotuloL ? Object.assign({}, rotuloL, { x: rotuloL.x + cx, y: rotuloL.y + cy }) : null;
+  let riscos = riscosL.map((r) => ({ x1: r.x1 + cx, y1: r.y1 + cy, x2: r.x2 + cx, y2: r.y2 + cy, cor: 1, camada: r.camada }));
+  if (cfgP.mostrarBolha === false) { bolha = null; bolhasExtras = []; divisor = null; }
+  if (cfgP.mostrarRotulo === false) rotulo = null;
+  if (cfgP.mostrarRiscos === false) riscos = [];
+  if (cfgP.mostrarRealoca === false) divisor = null;
   let guia = null, sublinhado = null;
   if (guiaDef) {
     const esquerda = cx + guiaDef.esqL, direita = cx + guiaDef.dirL;
@@ -555,6 +574,7 @@ export function anotacaoPoste(p, ctx = {}) {
     const gd = prepararGuia();
     if (gd) { sublinhado = gd.sublinhado || null; guia = gd.guia || null; }
   }
+  if (cfgP.mostrarGuia === false) guia = null;
 
   return {
     tipo: op === "Instalar" || op === "Substituir" ? "bolha" : "solta",
@@ -692,13 +712,14 @@ export function anotacaoCabo(t, opts = {}) {
   const idx = Number(opts.indice) || 0;
   const totalMt = Number(opts.totalMt) || 0;
   const totalBt = Number(opts.totalBt) || 0;
-  const mostrarMetragem = opts.mostrarMetragem !== false;
+  const cfgC = cfgAnotCabo();
+  const mostrarMetragem = opts.mostrarMetragem !== false && cfgC.mostrarMetragem !== false;
   const ang = normalizarAnguloLegivel(dx, dy);
   const normalAng = ang + (mt ? Math.PI / 2 : -Math.PI / 2);
   const nx = Math.cos(normalAng), ny = Math.sin(normalAng);
   const meio = [(ini[0] + fim[0]) / 2, (ini[1] + fim[1]) / 2];
-  const esc = escalaAnotacaoValida(opts.escala != null ? opts.escala : t.escalaAnotacao);
-  const H = ANOT_CABO.alturaTexto * esc;
+  const esc = escalaAnotacaoValida(opts.escala != null ? opts.escala : t.escalaAnotacao) * (Number(cfgC.escalaTexto) > 0 ? Number(cfgC.escalaTexto) : 1);
+  const H = (Number(cfgC.alturaTexto) > 0 ? Number(cfgC.alturaTexto) : ANOT_CABO.alturaTexto) * esc;
   const alturaLinha = H * 1.2;
   const passo = alturaLinha + 0.55 * esc;
   const afastExtra = (totalMt > 0 && totalBt > 0) ? 1.5 * esc : 0;
@@ -777,7 +798,7 @@ export function anotacaoCabo(t, opts = {}) {
       saida.guia = { x1: pg[0], y1: pg[1], x2: meio[0], y2: meio[1] };
     }
     saida.ancora = [pontoInst[0], pontoInst[1]];
-    return aplicarPosCabo(saida, opts.pos);
+    return concluirCaboAnot(aplicarPosCabo(saida, opts.pos));
   }
 
   const ponto = [meio[0] + baseDist * nx, meio[1] + baseDist * ny + extraY];
@@ -821,7 +842,15 @@ export function anotacaoCabo(t, opts = {}) {
   }
   saida.guiaAlvo = [meio[0], meio[1]];
   saida.ancora = [ponto[0], ponto[1]];
-  return aplicarPosCabo(saida, opts.pos);
+  return concluirCaboAnot(aplicarPosCabo(saida, opts.pos));
+}
+
+function concluirCaboAnot(saida) {
+  if (!saida) return saida;
+  const cfg = cfgAnotCabo();
+  if (cfg.mostrarGuia === false || cfg.mostrarGuiaAntiga === false) { saida.guia = null; saida.guiaH = null; }
+  if (cfg.mostrarBolha === false) saida.bolha = null;
+  return saida;
 }
 
 /* Caixa (AABB) em mundo da anotacao de cabo, para organizar/selecionar. */

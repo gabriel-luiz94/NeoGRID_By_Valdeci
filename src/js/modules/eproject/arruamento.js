@@ -133,7 +133,7 @@ export async function extrairArruamento(opcoes = {}) {
   const ways = parseOsmXml(xml, tipo);
   if (!ways.length) throw new Error("Nenhuma via encontrada no OpenStreetMap nessa area.");
   const rotular = opcoes.rotular !== false;
-  const polylines = [];
+  const polylinesBrutas = [];
   const nomes = [];
   let extensao = 0;
   for (const w of ways) {
@@ -145,7 +145,7 @@ export async function extrairArruamento(opcoes = {}) {
     if (pts.length < 2) continue;
     for (let i = 1; i < pts.length; i++) extensao += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]) * escalaGeo;
     const anel = bufferLinha(pts, (larguraVia(w.highway) / 2) / escalaGeo);
-    if (anel.length >= 4) polylines.push(anel);
+    if (anel.length >= 4) polylinesBrutas.push(anel);
     if (rotular && w.nome) {
       // maior segmento recebe o rotulo
       let best = 0, bestLen = -1;
@@ -163,11 +163,15 @@ export async function extrairArruamento(opcoes = {}) {
       });
     }
   }
-  if (!polylines.length) throw new Error("Nenhuma via desenhavel encontrada.");
+  if (!polylinesBrutas.length) throw new Error("Nenhuma via desenhavel encontrada.");
+  // Dissolve os corredores das vias em contornos externos continuos (sem
+  // arestas internas nos cruzamentos/continuacoes).
+  const polylines = unirPoligonos(polylinesBrutas);
   const arruamento = {
     fonte: "OpenStreetMap",
     tipo: opcoes.tipo || "todas",
-    vias: polylines.length,
+    vias: ways.length,
+    contornos: polylines.length,
     nomesCount: nomes.length,
     extensaoKm: Math.round((extensao / 1000) * 100) / 100,
     polylines,
@@ -176,4 +180,246 @@ export async function extrairArruamento(opcoes = {}) {
   };
   projeto.arruamento = arruamento;
   return arruamento;
+}
+
+/* ------------------------------------------------------ uniao de poligonos --
+   OSM entrega ruas como ways separadas; cada via vira um retangulo/corredor.
+   Para nao aparecerem linhas internas nos cruzamentos/continuacoes, calculamos
+   o contorno externo da uniao (dissolvida) dos corredores:
+   1) quebra todas as arestas nos cruzamentos entre poligonos;
+   2) descarta trechos internos a outro poligono e arestas duplicadas;
+   3) costura os trechos restantes em aneis fechados. */
+
+function bboxAnel(poly) {
+  let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+  for (const p of poly) { if (p[0] < x1) x1 = p[0]; if (p[0] > x2) x2 = p[0]; if (p[1] < y1) y1 = p[1]; if (p[1] > y2) y2 = p[1]; }
+  return { x1, y1, x2, y2 };
+}
+function areaAnel(poly) {
+  let a = 0;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) a += (poly[j][0] * poly[i][1] - poly[i][0] * poly[j][1]);
+  return a / 2;
+}
+function limparAnel(poly) {
+  const out = [];
+  const q = (v) => Math.round((Number(v) || 0) * 10000) / 10000;
+  for (const p of poly || []) {
+    if (!p) continue;
+    const pt = [q(p[0]), q(p[1])];
+    const ult = out[out.length - 1];
+    if (ult && Math.abs(ult[0] - pt[0]) < 1e-7 && Math.abs(ult[1] - pt[1]) < 1e-7) continue;
+    out.push(pt);
+  }
+  if (out.length > 1) {
+    const a = out[0], b = out[out.length - 1];
+    if (Math.abs(a[0] - b[0]) < 1e-7 && Math.abs(a[1] - b[1]) < 1e-7) out.pop();
+  }
+  return out;
+}
+function pontoNaBordaAnel(x, y, poly, eps) {
+  const e = eps || 1e-4;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const ax = poly[j][0], ay = poly[j][1], bx = poly[i][0], by = poly[i][1];
+    const dx = bx - ax, dy = by - ay;
+    const l2 = dx * dx + dy * dy;
+    if (l2 < 1e-18) continue;
+    let t = ((x - ax) * dx + (y - ay) * dy) / l2;
+    t = Math.max(0, Math.min(1, t));
+    const px = ax + dx * t, py = ay + dy * t;
+    if (Math.hypot(x - px, y - py) <= e) return true;
+  }
+  return false;
+}
+function pontoDentroAnel(x, y, poly) {
+  let dentro = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0], yi = poly[i][1], xj = poly[j][0], yj = poly[j][1];
+    if (((yi > y) !== (yj > y)) && (x < ((xj - xi) * (y - yi)) / ((yj - yi) || 1e-12) + xi)) dentro = !dentro;
+  }
+  return dentro;
+}
+function chavePonto(x, y, q) {
+  const f = q || 10000;
+  return Math.round(x * f) + "," + Math.round(y * f);
+}
+function segChave(aKey, bKey) { return aKey <= bKey ? aKey + "|" + bKey : bKey + "|" + aKey; }
+function simplificarAnel(poly) {
+  const out = poly.slice();
+  let mudou = true;
+  while (mudou && out.length > 3) {
+    mudou = false;
+    const prox = [];
+    const n = out.length;
+    for (let i = 0; i < n; i++) {
+      const a = out[(i + n - 1) % n], b = out[i], c = out[(i + 1) % n];
+      const abx = b[0] - a[0], aby = b[1] - a[1];
+      const bcx = c[0] - b[0], bcy = c[1] - b[1];
+      const lab = Math.hypot(abx, aby), lbc = Math.hypot(bcx, bcy);
+      if (lab < 1e-9 || lbc < 1e-9) { mudou = true; continue; }
+      const cruz = abx * bcy - aby * bcx;
+      const dot = abx * bcx + aby * bcy;
+      // Remove ponto intermediario se esta praticamente na mesma reta e sentido.
+      if (dot > 0 && Math.abs(cruz) <= 1e-7 * lab * lbc) { mudou = true; continue; }
+      prox.push(b);
+    }
+    if (prox.length < 3) break;
+    out.length = 0;
+    for (const q of prox) out.push(q);
+  }
+  return out;
+}
+
+export function unirPoligonos(polylines) {
+  const aneis = [];
+  for (const raw of polylines || []) {
+    let p = limparAnel(raw);
+    if (p.length < 3) continue;
+    const ar = areaAnel(p);
+    if (Math.abs(ar) < 1e-6) continue;
+    if (ar < 0) p = p.reverse();
+    aneis.push(p);
+  }
+  if (aneis.length <= 1) return aneis;
+  const bboxes = aneis.map(bboxAnel);
+  const segs = [];
+  for (let pi = 0; pi < aneis.length; pi++) {
+    const p = aneis[pi];
+    for (let i = 0; i < p.length; i++) {
+      const a = p[i], b = p[(i + 1) % p.length];
+      if (Math.abs(a[0] - b[0]) < 1e-9 && Math.abs(a[1] - b[1]) < 1e-9) continue;
+      segs.push({
+        ax: a[0], ay: a[1], bx: b[0], by: b[1], pi,
+        minx: Math.min(a[0], b[0]), maxx: Math.max(a[0], b[0]),
+        miny: Math.min(a[1], b[1]), maxy: Math.max(a[1], b[1]),
+        ts: [0, 1],
+      });
+    }
+  }
+  const EPS = 1e-7;
+  const addT = (s, t) => { if (t > EPS && t < 1 - EPS) s.ts.push(Math.max(0, Math.min(1, t))); };
+  // Cruzamentos entre arestas de poligonos diferentes (varredura por X).
+  const ordem = segs.map((s, i) => i).sort((i, j) => segs[i].minx - segs[j].minx);
+  for (let ii = 0; ii < ordem.length; ii++) {
+    const s1 = segs[ordem[ii]];
+    for (let jj = ii + 1; jj < ordem.length; jj++) {
+      const s2 = segs[ordem[jj]];
+      if (s2.minx > s1.maxx + EPS) break;
+      if (s2.pi === s1.pi) continue;
+      if (s2.maxy < s1.miny - EPS || s2.miny > s1.maxy + EPS) continue;
+      const r1x = s1.bx - s1.ax, r1y = s1.by - s1.ay;
+      const r2x = s2.bx - s2.ax, r2y = s2.by - s2.ay;
+      const den = r1x * r2y - r1y * r2x;
+      const qx = s2.ax - s1.ax, qy = s2.ay - s1.ay;
+      if (Math.abs(den) > 1e-10) {
+        const t = (qx * r2y - qy * r2x) / den;
+        const u = (qx * r1y - qy * r1x) / den;
+        if (t >= -EPS && t <= 1 + EPS && u >= -EPS && u <= 1 + EPS) { addT(s1, t); addT(s2, u); }
+      } else if (Math.abs(qx * r1y - qy * r1x) < 1e-8) {
+        // Colineares: quebra uma na projecao dos extremos da outra.
+        const l1 = r1x * r1x + r1y * r1y;
+        const l2 = r2x * r2x + r2y * r2y;
+        if (l1 < 1e-18 || l2 < 1e-18) continue;
+        for (const pt of [[s2.ax, s2.ay], [s2.bx, s2.by]]) {
+          const t = ((pt[0] - s1.ax) * r1x + (pt[1] - s1.ay) * r1y) / l1;
+          addT(s1, t);
+        }
+        for (const pt of [[s1.ax, s1.ay], [s1.bx, s1.by]]) {
+          const u = ((pt[0] - s2.ax) * r2x + (pt[1] - s2.ay) * r2y) / l2;
+          addT(s2, u);
+        }
+      }
+    }
+  }
+  const sub = [];
+  for (const s of segs) {
+    const ts = s.ts.map((t) => Math.max(0, Math.min(1, t))).sort((a, b) => a - b);
+    const uniq = [];
+    for (const t of ts) if (!uniq.length || t - uniq[uniq.length - 1] > 1e-7) uniq.push(t);
+    for (let i = 0; i + 1 < uniq.length; i++) {
+      const t0 = uniq[i], t1 = uniq[i + 1];
+      if (t1 - t0 < 1e-7) continue;
+      const ax = s.ax + (s.bx - s.ax) * t0, ay = s.ay + (s.by - s.ay) * t0;
+      const bx = s.ax + (s.bx - s.ax) * t1, by = s.ay + (s.by - s.ay) * t1;
+      if (Math.hypot(bx - ax, by - ay) < 1e-5) continue;
+      sub.push({ ax, ay, bx, by, pi: s.pi, aKey: chavePonto(ax, ay), bKey: chavePonto(bx, by), minx: Math.min(ax, bx), maxx: Math.max(ax, bx), miny: Math.min(ay, by), maxy: Math.max(ay, by) });
+    }
+  }
+  // Remove trechos no interior de outro poligono (a fronteira da uniao e o que sobra).
+  const mantidos = [];
+  for (const sgm of sub) {
+    const mx = (sgm.ax + sgm.bx) / 2, my = (sgm.ay + sgm.by) / 2;
+    let interno = false;
+    for (let pi = 0; pi < aneis.length; pi++) {
+      if (pi === sgm.pi) continue;
+      const bb = bboxes[pi];
+      if (mx < bb.x1 - 1e-4 || mx > bb.x2 + 1e-4 || my < bb.y1 - 1e-4 || my > bb.y2 + 1e-4) continue;
+      if (!pontoDentroAnel(mx, my, aneis[pi])) continue;
+      if (pontoNaBordaAnel(mx, my, aneis[pi], 2e-4)) continue; // coincidente: deduplicado abaixo
+      interno = true; break;
+    }
+    if (!interno) mantidos.push(sgm);
+  }
+  // Remove arestas coincidentes entre poligonos (ex.: vias continuas no mesmo eixo).
+  const porChave = new Map();
+  for (const sgm of mantidos) {
+    const k = segChave(sgm.aKey, sgm.bKey);
+    if (!porChave.has(k)) porChave.set(k, []);
+    porChave.get(k).push(sgm);
+  }
+  const finais = [];
+  for (const grupo of porChave.values()) {
+    const polis = new Set(grupo.map((x) => x.pi));
+    if (polis.size > 1) continue;
+    finais.push(grupo[0]);
+  }
+  // Costura os segmentos restantes em aneis fechados.
+  const saida = new Map();
+  const coords = new Map();
+  finais.forEach((s, idx) => {
+    s.id = idx;
+    if (!saida.has(s.aKey)) saida.set(s.aKey, []);
+    saida.get(s.aKey).push(s);
+    coords.set(s.aKey, [s.ax, s.ay]);
+    coords.set(s.bKey, [s.bx, s.by]);
+  });
+  const usados = new Set();
+  const aneisFinais = [];
+  const escolherProx = (atual, candidatos) => {
+    if (candidatos.length === 1) return candidatos[0];
+    const twinAng = Math.atan2(atual.ay - atual.by, atual.ax - atual.bx);
+    let melhor = candidatos[0], melhorDiff = Infinity;
+    for (const c of candidatos) {
+      const ang = Math.atan2(c.by - c.ay, c.bx - c.ax);
+      let diff = twinAng - ang;
+      while (diff < 0) diff += Math.PI * 2;
+      while (diff >= Math.PI * 2) diff -= Math.PI * 2;
+      if (diff > 1e-9 && diff < melhorDiff) { melhorDiff = diff; melhor = c; }
+    }
+    return melhor;
+  };
+  for (const ini of finais) {
+    if (usados.has(ini.id)) continue;
+    const loop = [];
+    let atual = ini;
+    const startKey = ini.aKey;
+    let fechou = false;
+    for (let guard = 0; guard < finais.length + 5 && atual && !usados.has(atual.id); guard++) {
+      usados.add(atual.id);
+      loop.push(coords.get(atual.aKey));
+      if (atual.bKey === startKey) { fechou = true; break; }
+      const cand = (saida.get(atual.bKey) || []).filter((e) => !usados.has(e.id));
+      if (!cand.length) break;
+      atual = escolherProx(atual, cand);
+    }
+    if (!fechou || loop.length < 3) continue;
+    let limpo = simplificarAnel(loop);
+    if (limpo.length < 3) limpo = loop;
+    const area = areaAnel(limpo);
+    if (Math.abs(area) < 1e-5) continue;
+    aneisFinais.push(area < 0 ? limpo.reverse() : limpo);
+  }
+  if (!aneisFinais.length) return aneis;
+  // Ordena contornos maiores primeiro (desenho/preenchimento estavel).
+  aneisFinais.sort((a, b) => Math.abs(areaAnel(b)) - Math.abs(areaAnel(a)));
+  return aneisFinais;
 }

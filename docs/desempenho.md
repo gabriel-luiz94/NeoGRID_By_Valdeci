@@ -119,3 +119,16 @@ Novo teste em `tests/eproject.test.mjs` verifica separação
 fundo/overlay/âncoras, reaproveitamento por chave, invalidação explícita e
 mudança de filtros, além do culling espacial continuar restrito ao viewport.
 Worker, seleção/overlay e viewport foram revalidados no navegador sem erros.
+
+## Etapa 4 - cache offscreen por viewport (aplicado)
+
+Layouts com varios viewports (ex.: `FOLHAS DE IMPRESSAO` do `MODELO.dxf`, com
+6 viewports) agora renderizam o conteudo do Model de cada viewport uma unica
+vez em um canvas offscreen. O bitmap fica em um cache LRU (`VP_CACHE`, ate 18
+entradas) indexado por projeto, revisoes do desenho/blocos, posicao do
+historico, filtros/camadas, escala do layout e parametros do viewport
+(`w`, `h`, `cx`, `cy`, `alturaModelo`). O redraw do layout apenas compoe os
+bitmaps ja prontos no canvas visivel; pan/zoom no layout nao invalida o cache,
+e mudancas no Model invalidam a entrada correspondente. O mesmo cache tambem
+cobre a sobreposicao temporaria de calculo (`CS_CALCULO_VISUAL` /
+`CS_POSTE_EDITANDO`).

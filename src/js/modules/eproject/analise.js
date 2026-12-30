@@ -4,6 +4,7 @@
 import BLOCOS_CADSUITE from "./blocos-template.js";
 import { ehCamadaRede } from "./dxf.js";
 import { resolverBlocoPoste, mapaBlocosEfetivo } from "./blocos-usuario.js";
+import { sincronizarAncoragensBT } from "./ancoragem.js";
 import {
   descricaoFinal, sugerirEstruturas, apontarDivergencias,
 } from "./catalogo.js";
@@ -88,6 +89,7 @@ export function criarPoste(d) {
     equipamentos: d.equipamentos || [],
     anguloExterno: null, situacaoEstrutura: "", familiaEstrutura: "",
     estruturaSugerida: "", estruturaDeclarada: "",
+    extras: d.extras && typeof d.extras === "object" ? d.extras : {},
   };
   Object.defineProperty(p, "id", { get() { return "P" + this.numero; }, enumerable: true });
   Object.defineProperty(p, "esforcoTxt", { get() { return String(this.esforco || "").trim() || "600"; }, enumerable: true });
@@ -137,6 +139,7 @@ export function criarTrecho(d) {
     anotacaoPos: d.anotacaoPos || null, anotacaoOffset: d.anotacaoOffset || null,
     anotacaoBBox: Array.isArray(d.anotacaoBBox) ? d.anotacaoBBox.slice() : null,
     escalaAnotacao: Number(d.escalaAnotacao) > 0 ? Math.max(0.25, Math.min(4, Number(d.escalaAnotacao))) : 1,
+    extras: d.extras && typeof d.extras === "object" ? d.extras : {},
   };
   Object.defineProperty(t, "id", {
     get() { return `${this.rede}:P${this.origem}-P${this.destino}`; }, enumerable: true,
@@ -157,32 +160,24 @@ function normalizarEstruturasB(lista) {
   return alt;
 }
 
-export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
-  const op = {
-    reconciliar: opcoes.reconciliar !== false,
-    sugerirEstruturas: opcoes.sugerirEstruturas !== false,
-    usarAnotacaoOriginal: !!opcoes.usarAnotacaoOriginal,
-    toleranciaPoste: Number(opcoes.toleranciaPoste) || 5.0,
-  };
-  const projeto = {
-    postes: [], trechos: [], problemas: [], avisos: [],
-    temXdataCadsuite: !!(dxf && dxf.temXdataCadsuite),
-    abas: xlsx ? [...xlsx.abas] : [],
-    utmZona: xlsx ? xlsx.utmZona : null,
-    hemisferio: xlsx ? xlsx.hemisferio : "S",
-    geo: xlsx && xlsx.utmZona ? {
-      zona: Number(xlsx.utmZona), hemisferio: xlsx.hemisferio || "S",
-      escala: 1, rotacao: 0, baseLocalX: 0, baseLocalY: 0, baseUtmX: 0, baseUtmY: 0,
-    } : null,
-    blocosOriginais: dxf ? { ...(dxf.blocosGeometria || {}) } : {},
-    ltDefs: dxf ? { ...(dxf.ltDefs || {}) } : {},
-    camadasOrigem: dxf ? { ...(dxf.camadasOrigem || {}) } : {},
-    blocosCadsuite: mapaBlocosEfetivo(),
-    textos: [],
-    layouts: [],
-    desenho: dxf ? (dxf.desenho || []).filter((e) => !camadaGerenciada(e)) : [],
-    origemDxf: dxf && dxf.caminho ? dxf.caminho : "",
-    origemXlsx: xlsx && xlsx.caminho ? xlsx.caminho : "",
+function criarProjetoBase(campos = {}) {
+  return {
+    postes: campos.postes || [], trechos: campos.trechos || [], problemas: campos.problemas || [], avisos: campos.avisos || [],
+    temXdataCadsuite: !!campos.temXdataCadsuite,
+    abas: campos.abas || [],
+    utmZona: campos.utmZona ?? null,
+    hemisferio: campos.hemisferio || "S",
+    geo: campos.geo || null,
+    blocosOriginais: campos.blocosOriginais || {},
+    ltDefs: campos.ltDefs || {},
+    camadasOrigem: campos.camadasOrigem || {},
+    blocosCadsuite: campos.blocosCadsuite || mapaBlocosEfetivo(),
+    textos: campos.textos || [],
+    layouts: campos.layouts || [],
+    desenho: campos.desenho || [],
+    origemDxf: campos.origemDxf || "",
+    origemXlsx: campos.origemXlsx || "",
+    arruamento: campos.arruamento || null,
     adicionarProblema(categoria, severidade, referencia, mensagem) {
       this.problemas.push({ categoria, severidade, referencia, mensagem });
     },
@@ -197,6 +192,32 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
       return c;
     },
   };
+}
+
+export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
+  const op = {
+    reconciliar: opcoes.reconciliar !== false,
+    sugerirEstruturas: opcoes.sugerirEstruturas !== false,
+    usarAnotacaoOriginal: !!opcoes.usarAnotacaoOriginal,
+    toleranciaPoste: Number(opcoes.toleranciaPoste) || 5.0,
+  };
+  const projeto = criarProjetoBase({
+    temXdataCadsuite: !!(dxf && dxf.temXdataCadsuite),
+    abas: xlsx ? [...xlsx.abas] : [],
+    utmZona: xlsx ? xlsx.utmZona : null,
+    hemisferio: xlsx ? xlsx.hemisferio : "S",
+    geo: xlsx && xlsx.utmZona ? {
+      zona: Number(xlsx.utmZona), hemisferio: xlsx.hemisferio || "S",
+      escala: 1, rotacao: 0, baseLocalX: 0, baseLocalY: 0, baseUtmX: 0, baseUtmY: 0,
+    } : null,
+    blocosOriginais: dxf ? { ...(dxf.blocosGeometria || {}) } : {},
+    ltDefs: dxf ? { ...(dxf.ltDefs || {}) } : {},
+    camadasOrigem: dxf ? { ...(dxf.camadasOrigem || {}) } : {},
+    blocosCadsuite: mapaBlocosEfetivo(),
+    desenho: dxf ? (dxf.desenho || []).filter((e) => !camadaGerenciada(e)) : [],
+    origemDxf: dxf && dxf.caminho ? dxf.caminho : "",
+    origemXlsx: xlsx && xlsx.caminho ? xlsx.caminho : "",
+  });
 
   if (xlsx) {
     for (const falta of xlsx.faltando || []) {
@@ -495,6 +516,7 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
       `Condutor '${cond}' (${rede}) sem equivalência exata no catálogo CadSuite em ${ids.length} trecho(s); mantida a anotação original. Você pode editar a descrição na visualização.`);
   }
   projeto.trechos = trechos;
+  sincronizarAncoragensBT(projeto);
 
   if (op.sugerirEstruturas) {
     sugerirEstruturas(projeto);
@@ -515,11 +537,11 @@ const CAMPOS_POSTE = ["numero", "x", "y", "rotacao", "operacao", "tipo", "materi
   "estruturasManter", "estruturasInstalar", "estruturasRemover", "equipamentos", "anguloExterno",
   "realocar", "estruturasRealoca", "realocarRemover", "estruturasRealocarRemover",
   "situacaoEstrutura", "familiaEstrutura", "estruturaSugerida", "estruturaDeclarada", "anotacaoPos",
-  "blocoRemovidoPos", "ramais", "guid", "anotacaoOriginal", "anotacaoOffset", "escalaAnotacao", "anotacaoBBox"];
+  "blocoRemovidoPos", "ramais", "guid", "anotacaoOriginal", "anotacaoOffset", "escalaAnotacao", "anotacaoBBox", "extras"];
 const CAMPOS_TRECHO = ["rede", "origem", "destino", "operacao", "condutor", "fases", "condutorRemover",
   "fasesRemover", "metragem", "metragemRemover", "textoOriginal", "distanciaGps", "distanciaTrena",
   "fonte", "inicio", "fim", "descricao", "descricaoRemover", "mapeamento", "mapeamentoRemover", "avisoCondutor",
-  "guid", "anotacaoOriginal", "anotacaoPos", "anotacaoOffset", "escalaAnotacao", "anotacaoBBox"];
+  "guid", "anotacaoOriginal", "anotacaoPos", "anotacaoOffset", "escalaAnotacao", "anotacaoBBox", "extras"];
 
 /* Clonagem leve para snapshots: substitui JSON.parse(JSON.stringify(...)) por
    copia recursiva de arrays/objetos simples, bem mais barata em edicoes frequentes.
@@ -646,7 +668,9 @@ export function resumo(projeto) {
 }
 
 export function projetoParaJson(projeto) {
+  sincronizarAncoragensBT(projeto);
   return {
+    schema: "neogrid-projeto-v1",
     origemDxf: projeto.origemDxf, origemXlsx: projeto.origemXlsx,
     utmZona: projeto.utmZona, utmHemisferio: projeto.hemisferio,
     geo: projeto.geo || null,
@@ -655,41 +679,141 @@ export function projetoParaJson(projeto) {
       id: p.id, numero: p.numero, x: p.x, y: p.y, rotacao: p.rotacao,
       operacao: p.operacao, tipo: p.tipo, material: p.material, altura: p.altura,
       esforco: p.esforcoTxt, codigo: p.codigoDescricao, observacao: p.observacao,
-      encontradoNoDxf: p.encontradoNoDxf, blocoDxf: p.blocoDxf,
-      blocoCadsuite: p.blocoCadsuite, estruturasManter: p.estruturasManter,
+      encontradoNoDxf: p.encontradoNoDxf, semDados: !!p.semDados,
+      blocoDxf: p.blocoDxf, blocoCadsuite: p.blocoCadsuite,
+      escalaX: p.escalaX || 1, escalaY: p.escalaY || 1,
+      estruturasManter: p.estruturasManter,
       estruturasInstalar: p.estruturasInstalar, estruturasRemover: p.estruturasRemover,
       realocar: !!p.realocar, estruturasRealoca: p.estruturasRealoca || [],
       realocarRemover: !!p.realocarRemover, estruturasRealocarRemover: p.estruturasRealocarRemover || [],
       estruturaSugerida: p.estruturaSugerida, situacaoEstrutura: p.situacaoEstrutura,
+      familiaEstrutura: p.familiaEstrutura || "", estruturaDeclarada: p.estruturaDeclarada || "",
       anguloExterno: p.anguloExterno, baterramento: p.baterramento || "",
       baseVinculo: p.baseVinculo || null, ramais: p.ramais || "",
-      anotacaoPos: p.anotacaoPos || null, blocoRemovidoPos: p.blocoRemovidoPos || null,
+      equipamentos: p.equipamentos || [],
+      anotacaoPos: p.anotacaoPos || null, anotacaoOffset: p.anotacaoOffset || null,
+      anotacaoBBox: p.anotacaoBBox || null, blocoRemovidoPos: p.blocoRemovidoPos || null,
       escalaAnotacao: p.escalaAnotacao || 1,
+      guid: p.guid || "", anotacaoOriginal: !!p.anotacaoOriginal,
+      extras: p.extras && typeof p.extras === "object" ? clonarDados(p.extras) : {},
     })),
     trechos: projeto.trechos.map((t) => ({
       id: t.id, rede: t.rede, origem: t.origem, destino: t.destino,
       operacao: t.operacao, condutor: t.condutor, fases: t.fases,
-      condutorRemover: t.condutorRemover, metragem: t.metragem,
-      metragemRemover: t.metragemRemover, textoOriginal: t.textoOriginal,
-      fonte: t.fonte, inicio: t.inicio, fim: t.fim, descricao: t.descricao,
+      condutorRemover: t.condutorRemover, fasesRemover: t.fasesRemover || "",
+      metragem: t.metragem, metragemRemover: t.metragemRemover,
+      textoOriginal: t.textoOriginal, distanciaGps: t.distanciaGps || 0,
+      distanciaTrena: t.distanciaTrena || 0, fonte: t.fonte,
+      inicio: t.inicio, fim: t.fim, descricao: t.descricao,
       descricaoRemover: t.descricaoRemover, mapeamento: t.mapeamento,
+      mapeamentoRemover: t.mapeamentoRemover || "", avisoCondutor: t.avisoCondutor || "",
       escalaAnotacao: t.escalaAnotacao || 1,
+      guid: t.guid || "", anotacaoOriginal: !!t.anotacaoOriginal,
+      anotacaoPos: t.anotacaoPos || null, anotacaoOffset: t.anotacaoOffset || null,
+      anotacaoBBox: t.anotacaoBBox || null,
+      extras: t.extras && typeof t.extras === "object" ? clonarDados(t.extras) : {},
     })),
-    textos: projeto.textos || [],
-    camadasOrigem: projeto.camadasOrigem || {},
+    textos: clonarDados(projeto.textos || []),
+    camadasOrigem: clonarDados(projeto.camadasOrigem || {}),
+    ltDefs: clonarDados(projeto.ltDefs || {}),
+    // Layouts/viewports ainda nao sao reconstruidos a partir do JSON: guarda
+    // apenas o resumo informativo.
     layouts: (projeto.layouts || []).map((l) => ({
       nome: l.nome, arquivo: l.arquivo || "", bloco: l.bloco || "",
       entidades: (l.desenho || []).length,
     })),
-    desenhoUsuario: (projeto.desenho || []).filter((e) => e && e.usuario).map((e) => ({
-      uid: e.uid || "", tipo: e.tipo, camada: e.camada || "DESENHO",
-      prims: (e.prims || []).map((p) => ({ t: p.t, pts: p.pts, closed: !!p.closed,
-        c: p.c, r: p.r, p: p.p, txt: p.txt, h: p.h, rot: p.rot, aci: p.aci || 7 })),
-    })),
-    problemas: projeto.problemas,
+    desenhoUsuario: (projeto.desenho || []).filter((e) => e && e.usuario).map((e) => clonarDados(e)),
+    problemas: clonarDados(projeto.problemas || []),
     arruamento: projeto.arruamento ? {
       fonte: projeto.arruamento.fonte, vias: projeto.arruamento.vias,
       extensaoKm: projeto.arruamento.extensaoKm, nomes: projeto.arruamento.nomesCount,
     } : null,
   };
+}
+
+/* Reconstroi o projeto/deseho a partir do JSON normalizado. Foco somente em
+   desenho (Model): postes, trechos, textos e desenho do usuario. Layouts e
+   viewports nao sao recriados nesta etapa. */
+export function projetoDeJson(entrada) {
+  let dados = entrada;
+  if (typeof entrada === "string") {
+    try { dados = JSON.parse(entrada); }
+    catch (e) { throw new Error("JSON inválido: " + (e && e.message ? e.message : e)); }
+  }
+  if (!dados || typeof dados !== "object" || Array.isArray(dados)) throw new Error("JSON de projeto inválido.");
+  const temListas = ["postes", "trechos", "textos", "desenhoUsuario"].some((k) => Array.isArray(dados[k]));
+  if (!temListas) throw new Error("JSON não parece ser um projeto normalizado do NeoGrid (postes/trechos não encontrados).");
+
+  const lista = (v) => (Array.isArray(v) ? v : []);
+  const vetor = (v) => (Array.isArray(v) ? v.slice() : null);
+  const objeto = (v) => (v && typeof v === "object" ? clonarDados(v) : {});
+
+  const postes = lista(dados.postes).filter((p) => p && Number(p.numero) > 0).map((p) => criarPoste({
+    numero: Number(p.numero), x: Number(p.x) || 0, y: Number(p.y) || 0, rotacao: Number(p.rotacao) || 0,
+    operacao: p.operacao || "Instalar", tipo: p.tipo || "DT", material: p.material || "",
+    altura: Number(p.altura) || 12, esforco: p.esforco || p.esforcoTxt || "", observacao: p.observacao || "",
+    encontradoNoDxf: !!p.encontradoNoDxf, semDados: !!p.semDados, blocoDxf: p.blocoDxf || "",
+    escalaX: Number(p.escalaX) || 1, escalaY: Number(p.escalaY) || 1,
+    estruturasManter: lista(p.estruturasManter).slice(),
+    estruturasInstalar: lista(p.estruturasInstalar).slice(),
+    estruturasRemover: lista(p.estruturasRemover).slice(),
+    realocar: !!p.realocar, estruturasRealoca: lista(p.estruturasRealoca).slice(),
+    realocarRemover: !!p.realocarRemover, estruturasRealocarRemover: lista(p.estruturasRealocarRemover).slice(),
+    equipamentos: lista(p.equipamentos).map((x) => clonarDados(x)),
+    anguloExterno: p.anguloExterno ?? null, situacaoEstrutura: p.situacaoEstrutura || "",
+    familiaEstrutura: p.familiaEstrutura || "", estruturaSugerida: p.estruturaSugerida || "",
+    estruturaDeclarada: p.estruturaDeclarada || "",
+    baterramento: p.baterramento || "", baseVinculo: p.baseVinculo ? clonarDados(p.baseVinculo) : null,
+    ramais: p.ramais || "", anotacaoPos: vetor(p.anotacaoPos), anotacaoOffset: vetor(p.anotacaoOffset),
+    anotacaoBBox: vetor(p.anotacaoBBox), blocoRemovidoPos: vetor(p.blocoRemovidoPos),
+    escalaAnotacao: Number(p.escalaAnotacao) || 1, guid: p.guid || "",
+    anotacaoOriginal: !!p.anotacaoOriginal, extras: objeto(p.extras),
+  }));
+
+  const trechos = lista(dados.trechos).filter((t) => t && (Number(t.origem) > 0 || Number(t.destino) > 0)).map((t) => criarTrecho({
+    rede: t.rede === "BT" ? "BT" : "MT", origem: Number(t.origem) || 0, destino: Number(t.destino) || 0,
+    operacao: t.operacao || "Instalando", condutor: t.condutor || "", fases: t.fases || "",
+    condutorRemover: t.condutorRemover || "", fasesRemover: t.fasesRemover || "",
+    metragem: t.metragem ?? null, metragemRemover: t.metragemRemover ?? null,
+    textoOriginal: t.textoOriginal || "", distanciaGps: Number(t.distanciaGps) || 0,
+    distanciaTrena: Number(t.distanciaTrena) || 0, fonte: t.fonte || "",
+    inicio: vetor(t.inicio), fim: vetor(t.fim),
+    descricao: t.descricao || "", descricaoRemover: t.descricaoRemover || "",
+    mapeamento: t.mapeamento || "", mapeamentoRemover: t.mapeamentoRemover || "",
+    avisoCondutor: t.avisoCondutor || "", guid: t.guid || "",
+    anotacaoOriginal: !!t.anotacaoOriginal, anotacaoPos: vetor(t.anotacaoPos),
+    anotacaoOffset: vetor(t.anotacaoOffset), anotacaoBBox: vetor(t.anotacaoBBox),
+    escalaAnotacao: Number(t.escalaAnotacao) || 1, extras: objeto(t.extras),
+  }));
+
+  const desenho = lista(dados.desenhoUsuario).filter((e) => e && typeof e === "object").map((e) => Object.assign(
+    clonarDados(e), {
+      usuario: true,
+      camada: e.camada || "DESENHO",
+      origemUsuario: e.origemUsuario || "desenho",
+      prims: lista(e.prims).map((pr) => clonarDados(pr)),
+    },
+  ));
+
+  const projeto = criarProjetoBase({
+    postes, trechos,
+    problemas: lista(dados.problemas).map((p) => clonarDados(p)),
+    avisos: lista(dados.avisos).slice(),
+    temXdataCadsuite: false,
+    abas: lista(dados.abas).slice(),
+    utmZona: dados.utmZona ?? null,
+    hemisferio: dados.utmHemisferio || "S",
+    geo: dados.geo ? clonarDados(dados.geo) : null,
+    blocosOriginais: {}, ltDefs: objeto(dados.ltDefs),
+    camadasOrigem: objeto(dados.camadasOrigem),
+    blocosCadsuite: mapaBlocosEfetivo(),
+    textos: lista(dados.textos).map((tx) => clonarDados(tx)),
+    layouts: [],
+    desenho,
+    origemDxf: dados.origemDxf || "", origemXlsx: dados.origemXlsx || "",
+    arruamento: dados.arruamento ? clonarDados(dados.arruamento) : null,
+  });
+  projeto._desenhoRev = 1;
+  sincronizarAncoragensBT(projeto);
+  return projeto;
 }

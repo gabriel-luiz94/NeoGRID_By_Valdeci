@@ -3,7 +3,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mapear, descricaoFinal } from "../src/js/modules/eproject/catalogo.js";
+import { mapear, descricaoFinal, numeroFases } from "../src/js/modules/eproject/catalogo.js";
 import { lerDxf, escreverDxf, diagnosticoDxf, lerBlocosDxf, escreverDxfBlocos, primsParaDxfEnts } from "../src/js/modules/eproject/dxf.js";
 import {
   _resetarBibliotecaBlocos, criarBlocoUsuario, normalizarEscalaBloco, formatarEscalaBloco,
@@ -12,25 +12,40 @@ import {
   resolverBloco, resolverBlocoUsuario, resolverBlocoPoste, blocosEstruturaPoste,
   carregarBlocosUsuario, salvarBlocosUsuario, exportarJsonBlocos, removerBlocoUsuario,
   listarFamiliasUsuario, estadoBibliotecaBlocos, mapaBlocosEfetivo, listarBlocosCadSuite,
+  resolverBlocoEstrutura, testarRegraEstrutura,
 } from "../src/js/modules/eproject/blocos-usuario.js";
+import {
+  perfilAtivo, definirPerfilAtivo, atualizarPerfil, restaurarPerfilEmbutido, perfilTemRascunho,
+  salvarPadronizacaoCabo, padronizacaoCaboUsuario, exportarPerfilJson, exportarCodigoPerfil,
+  regraCombina, resolverRegraChamada, _resetarPerfilParaTestes,
+} from "../src/js/modules/eproject/perfil.js";
+import {
+  ACOES_BARRA, BARRA_ACOES_PADRAO, carregarBarraAcoes, barraAcoesIds, salvarBarraAcoes,
+  restaurarBarraAcoesPadrao, BARRA_POSICOES, carregarPosicaoBarra, posicaoBarraAtual,
+  salvarPosicaoBarra, _resetarBarraAcoesParaTestes,
+} from "../src/js/modules/eproject/barra-acoes.js";
 import { padronizarProjeto, preverPadronizacao } from "../src/js/modules/eproject/padronizacao.js";
 import { diagnosticarCompatibilidade } from "../src/js/modules/eproject/diagnostico.js";
 import { caixaTexto, envolverTexto, localParaMundo, mundoParaLocal, normalizarEstilo, ESTILOS_TEXTO, parseMtextDxf, layoutTextoMundo, bboxTextoPrim, larguraMtextTexto } from "../src/js/modules/eproject/texto.js";
 import { definirGeo, utmDeDesenho, desenhoDeUtm, temGeo, geoConfig } from "../src/js/modules/eproject/geo.js";
 import { calcularGeom } from "../src/js/modules/eproject/mapa.js";
-import { analisar, resumo, snapshotEditavel, restaurarEditavel, criarPoste, criarTrecho, normalizarOperacaoCabo as normalizarOpCabo, clonarDados, snapshotsIguais } from "../src/js/modules/eproject/analise.js";
+import { analisar, resumo, snapshotEditavel, restaurarEditavel, criarPoste, criarTrecho, normalizarOperacaoCabo as normalizarOpCabo, clonarDados, snapshotsIguais, projetoParaJson, projetoDeJson } from "../src/js/modules/eproject/analise.js";
 import { normalizarOperacaoCabo as normalizarOpCaboXlsx } from "../src/js/modules/eproject/xlsx.js";
 import { utmParaLatLon, latLonParaUtm } from "../src/js/modules/eproject/mapa.js";
 import { corAciAdaptativa } from "../src/js/modules/eproject/dxf.js";
 import { hexParaRgb, rgbParaHex, rgbParaTrueColor, trueColorParaRgb, trueColorParaHex, aciParaRgb, aciParaHex, rgbParaAci, normalizarCor, parametrosCor, cssDaCor, rotuloCor } from "../src/js/modules/eproject/cores.js";
 import { anotacaoPoste, anotacaoCabo, ANOT, bboxAnotacao, bboxAnotacaoCabo, contextoAnotacoesCabos, linhasRamaisPoste, medirAnguloEntreSegmentos } from "../src/js/modules/eproject/anotacao.js";
 import { carregarAtalhos, normalizarCombo, definirAtalho, acaoDoEvento, ACOES_ATALHO } from "../src/js/modules/eproject/atalhos.js";
-import { interpretarConfigMcp, normalizarConfigMcp, parseRespostaMcp, resumoResultadoMcp } from "../src/js/modules/eproject/ia.js";
+import { interpretarConfigMcp, normalizarConfigMcp, parseRespostaMcp, resumoResultadoMcp, cabecalhosChatIA, criarIA } from "../src/js/modules/eproject/ia.js";
 import { resolverComando, buscarComandos, COMANDOS } from "../src/js/modules/eproject/cmdline.js";
 import { buscarEstruturas, ESTRUTURAS } from "../src/js/modules/eproject/estruturas-catalogo.js";
-import { bufferLinha } from "../src/js/modules/eproject/arruamento.js";
+import { bufferLinha, unirPoligonos } from "../src/js/modules/eproject/arruamento.js";
 import { S } from "../src/js/modules/eproject/estado.js";
 import * as editor from "../src/js/modules/eproject/editor.js";
+import {
+  ancorasLocaisBloco, ancorasMundoPoste, blocoEfetivoPoste, pontosCaboNovo,
+  sincronizarAncoragensBT, pontosTrechoProjeto, marcarPontaManual,
+} from "../src/js/modules/eproject/ancoragem.js";
 import { linhasAnotacaoPoste, textoAnotacaoPosteDxf } from "../src/js/modules/eproject/anotacao.js";
 import { aplicarBarramento, distancia } from "../src/js/modules/eproject/base.js";
 import { pickEntidadeDxfAt, sequenciaDxf } from "../src/js/modules/eproject/index.js";
@@ -73,6 +88,72 @@ test("catalogo: equivalencia exata converte; sem equivalencia mantem original", 
   assert.equal(descricaoFinal("CA1/0", "MT", "ABC").mapeamento, "original");
   assert.equal(mapear("M35", "BT", "AN").label, "PB35");
   assert.equal(mapear("CA4", "BT", "AN").label, "1xA04(04)");
+});
+
+test("catalogo: equivalencia com Bitola de Rede MT/BT do sistema e fases", () => {
+  // Todos os 35 codigos da aba "Bitola de Rede MT" com 3 fases.
+  const esperadoMt = {
+    "CAA4": "3xS04-13,8kV", "CAA2": null, "CAA1/0": "3xS1/0-13,8kV", "CAA2/0": "3xS2/0-13,8kV",
+    "CAA4/0": "3xS4/0-13,8kV", "CAA 336,4": "3xS336,4-13,8kV", "CA4": null, "CA2": null,
+    "CA1/0": null, "CA4/0": "3xA4/0-13,8kV", "P35": "3xA35P(7,94)-13,8kV", "P50": null,
+    "P150": null, "CU6": null, "CU8": null, "185": "3xA185P(7,94)-13,8kV",
+    "P70": "3xA70P(7,94)-13,8kV", "P120": null, "CU4": null, "M50": null, "M70": null,
+    "M120": null, "M150": null, "CCN16": "3xC16-13,8kV", "FAZ3.09": null, "AZ007": null,
+    "AN004": null, "AN010": null, "AN266": null, "CAC25": null, "CAC36": null,
+    "CAC73": null, "CAC93": null, "SP050": null, "SP185": "3xA185P(7,94)-13,8kV",
+  };
+  assert.equal(Object.keys(esperadoMt).length, 35);
+  for (const [codigo, label] of Object.entries(esperadoMt)) {
+    assert.equal(mapear(codigo, "MT", "ABC").label, label, `MT ${codigo}`);
+  }
+
+  // Todos os 19 codigos da aba "Bitola de Rede BT" com 3 fases.
+  const esperadoBt = {
+    "M10": null, "M16": "RAMA25", "M25": "RAMA25", "M35": "PB35", "M70": "PB70",
+    "M120(70)": "PB120", "CA4": "3xA04(04)", "CA2": "3xA02(02)", "CA1/0": "3xA1/0(1/0)",
+    "CA4/0": "3xA4/0(4/0)", "CU6": null, "M50": null, "AM035T": "PB35", "AM050T": null,
+    "AM095T": null, "AM025M": "RAMA25", "AM025T": null, "AM016M": null, "AN004": "3xA04(04)",
+  };
+  assert.equal(Object.keys(esperadoBt).length, 19);
+  for (const [codigo, label] of Object.entries(esperadoBt)) {
+    assert.equal(mapear(codigo, "BT", "ABC").label, label, `BT ${codigo}`);
+  }
+
+  // Fases da tabela do sistema: N e neutro e nao conta como fase.
+  assert.equal(numeroFases("A"), 1);
+  assert.equal(numeroFases("AN"), 1);
+  assert.equal(numeroFases("AB"), 2);
+  assert.equal(numeroFases("ABN"), 2);
+  assert.equal(numeroFases("ABCN"), 3);
+  assert.equal(numeroFases("CN"), 1);
+  assert.equal(numeroFases("BCN"), 2);
+  assert.equal(mapear("CAA4", "MT", "A").label, "1xS04-7,9kV");
+  assert.equal(mapear("CAA4", "MT", "AN").label, "1xS04-7,9kV");
+  assert.equal(mapear("CAA4", "MT", "ABCN").label, "3xS04-13,8kV");
+  assert.equal(mapear("CCN16", "MT", "B").label, "1xC16-7,9kV");
+  assert.equal(mapear("CCN16", "MT", "ABN").label, "3xC16-13,8kV");
+  assert.equal(mapear("CA4", "BT", "AN").label, "1xA04(04)");
+  assert.equal(mapear("CA4", "BT", "AB").label, "2xA04(04)");
+  assert.equal(mapear("CA4", "BT", "ABN").label, "2xA04(04)");
+  assert.equal(mapear("CA4", "BT", "ABCN").label, "3xA04(04)");
+  assert.equal(mapear("CA2", "BT", "BN").label, "1xA02(02)");
+  assert.equal(mapear("CA1/0", "BT", "AB").label, null);
+  assert.equal(mapear("CA4/0", "BT", "ABN").label, null);
+  assert.equal(mapear("CA4/0", "BT", "ABCN").label, "3xA4/0(4/0)");
+  // Mesmo codigo em redes diferentes nao mistura equivalencia.
+  assert.equal(mapear("CA4/0", "MT", "ABC").label, "3xA4/0-13,8kV");
+  assert.equal(mapear("CA4/0", "BT", "ABC").label, "3xA4/0(4/0)");
+  assert.equal(mapear("CA4/0", "BT", "A").label, null);
+
+  // Descricoes da planilha tambem sao reconhecidas.
+  assert.equal(mapear("CABO DE ALUMINIO COM ALMA DE ACO 4 AWG", "MT", "A").label, "1xS04-7,9kV");
+  assert.equal(mapear("CABO DE ALUMINIO COM ALMA DE ACO 4 AWG", "MT", "ABC").label, "3xS04-13,8kV");
+  assert.equal(mapear("CABO DE ALUMINIO SEM ALMA DE ACO 4/0 AWG", "BT", "ABC").label, "3xA4/0(4/0)");
+  assert.equal(mapear("CABO DE ALUMINIO SEM ALMA DE ACO 4/0 AWG", "MT", "ABC").label, "3xA4/0-13,8kV");
+  assert.equal(mapear("CABO ISOLADO MULTIPLEX 16 MILIMETROS", "BT", "ABC").label, "RAMA25");
+  assert.equal(mapear("CABO ISOLADO MULTIPLEX 70 MILIMETROS", "BT", "ABC").label, "PB70");
+  assert.equal(mapear("CABO PROTEGIDO 35 MILIMETROS", "MT", "ABC").label, "3xA35P(7,94)-13,8kV");
+  assert.equal(mapear("CABO COMPACTO 185 MILIMETROS", "MT", "ABC").label, "3xA185P(7,94)-13,8kV");
 });
 
 test("UTM inverso confere com o eProject (zona 24S)", () => {
@@ -290,7 +371,7 @@ test("editor: copiar/colar, dividir, aparar, estender e offset", () => {
   // cria mais um poste/cabo em x=5 para aparar
   const e = editor.criarPosteEditor(5, -5);
   const f = editor.criarPosteEditor(5, 5);
-  editor.criarCaboEditor("BT", e.numero, f.numero); // vertical x=5
+  editor.criarCaboEditor("MT", e.numero, f.numero); // vertical x=5 (cabo auxiliar do teste de aparar)
   assert.equal(editor.apararTrecho(0, [20, 0]), true);
   assert.equal(proj.trechos[0].fim[0], 5);
 
@@ -320,6 +401,88 @@ test("editor: copiar/colar, dividir, aparar, estender e offset", () => {
   const off = proj.trechos[nT];
   const orig = proj.trechos[0];
   assert.ok(Math.abs(Math.abs(off.fim[1] - orig.fim[1]) - 2) < 0.01);
+});
+
+test("ancoragem BT: pontos dos blocos CadSuite (POINTs externos e extremidades do maior lado)", () => {
+  const mapa = mapaBlocosEfetivo();
+  const dt = ancorasLocaisBloco(mapa.POSTE_DT_I);
+  assert.equal(dt.length, 2);
+  const xsDt = dt.map((p) => p[0]).sort((a, b) => a - b);
+  assert.ok(Math.abs(xsDt[0] - (-1.9725)) < 0.002, "ponta esquerda do POSTE_DT_I");
+  assert.ok(Math.abs(xsDt[1] - 2.0141) < 0.002, "ponta direita do POSTE_DT_I");
+  assert.ok(Math.abs(dt[0][1] - (-0.0057)) < 0.01, "ancora no meio da lateral");
+
+  // POSTE_R_I tem 16 POINTs (2 aneis); usa apenas os 8 do anel externo (raio 2).
+  const circular = ancorasLocaisBloco(mapa.POSTE_R_I);
+  assert.equal(circular.length, 8);
+  for (const p of circular) assert.ok(Math.abs(Math.hypot(p[0], p[1]) - 2) < 0.001);
+  assert.ok(circular.some((p) => Math.abs(p[0] - 2) < 0.001 && Math.abs(p[1]) < 0.001));
+
+  // Sem POINT: bloco redondo cai no meio das extremidades X; bloco com X
+  // diagonal nao infla a caixa (o X de remocao fica de fora).
+  const redondo = ancorasLocaisBloco(mapa.POSTE_R_E);
+  assert.deepEqual(redondo.map((p) => p.map((v) => Math.round(v * 1000) / 1000)), [[-2, 0], [2, 0]]);
+  const fibra = ancorasLocaisBloco(mapa.POSTE_FV_R);
+  assert.deepEqual(fibra.map((p) => p.map((v) => Math.round(v * 1000) / 1000)), [[-2, 0], [2, 0]]);
+
+  // Transformacao: posicao + rotacao 90 graus no bloco DT.
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  S.projeto = proj;
+  const p = criarPoste({ numero: 1, x: 10, y: 20, rotacao: 90, operacao: "Instalar", tipo: "DT" });
+  const mundo = ancorasMundoPoste(p, blocoEfetivoPoste(p, proj));
+  assert.ok(Math.abs(mundo[0][0] - 10.0057) < 0.01);
+  assert.ok(Math.abs(mundo[0][1] - (20 - 1.9725)) < 0.01);
+  assert.ok(Math.abs(mundo[1][1] - (20 + 2.0141)) < 0.01);
+});
+
+test("ancoragem BT: criacao, clique, sincronizacao, rotacao e ponta manual", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  S.projeto = proj;
+  S.view.scale = 1; S.editor.gridOn = false;
+  editor.resetarEditor();
+  const a = editor.criarPosteEditor(0, 0);
+  const b = editor.criarPosteEditor(50, 0);
+  const mt = editor.criarCaboEditor("MT", a.numero, b.numero);
+  assert.deepEqual(mt.inicio, [0, 0], "MT permanece no centro do poste");
+  assert.deepEqual(mt.fim, [50, 0]);
+  const bt = editor.criarCaboEditor("BT", a.numero, b.numero);
+  assert.equal(bt.metragem, 50, "metragem BT entre centros dos postes");
+  assert.ok(Math.abs(bt.inicio[0] - 2.0141) < 0.002 && Math.abs(bt.inicio[1] - (-0.0057)) < 0.01);
+  assert.ok(Math.abs(bt.fim[0] - (50 - 1.9725)) < 0.002 && Math.abs(bt.fim[1] - (-0.0057)) < 0.01);
+
+  // Clique perto da parte de cima decide a ancora (bloco circular POSTE_R_I).
+  const c1 = editor.criarPosteEditor(100, 0);
+  c1.tipo = "Circular";
+  const c2 = editor.criarPosteEditor(150, 0);
+  c2.tipo = "Circular";
+  const btClique = editor.criarCaboEditor("BT", c1.numero, c2.numero, { inicioRef: [100, 2.1], fimRef: [148, 2.1] });
+  assert.ok(Math.abs(btClique.inicio[0] - 100) < 0.01 && Math.abs(btClique.inicio[1] - 2) < 0.01, "ancora no topo do circulo");
+  assert.ok(Math.abs(btClique.fim[0] - (150 - 1.4142)) < 0.01 && Math.abs(btClique.fim[1] - 1.4142) < 0.01);
+
+  // Projeto legado com pontas no centro: sincronizar reancora na direcao do outro poste.
+  const legado = criarTrecho({ rede: "BT", origem: a.numero, destino: b.numero, inicio: [0, 0], fim: [50, 0] });
+  proj.trechos.push(legado);
+  sincronizarAncoragensBT(proj);
+  assert.ok(Math.abs(legado.inicio[0] - 2.0141) < 0.002);
+  assert.ok(Math.abs(legado.fim[0] - (50 - 1.9725)) < 0.002);
+
+  // DXF exportado grava a ancora nas pontas e na XDATA P1/P2.
+  const dxf = escreverDxf(proj);
+  assert.match(dxf, /P1X\n1000\n2\.0141\d*/);
+  assert.match(dxf, /P2X\n1000\n48\.0275\d*/);
+
+  // Girar o poste reancora a ponta BT para a ancora mais proxima da ponta antiga.
+  b.rotacao = 90;
+  sincronizarAncoragensBT(proj);
+  const ancorasB = ancorasMundoPoste(b, blocoEfetivoPoste(b, proj));
+  const idx = ancorasB.findIndex((q) => Math.abs(q[0] - legado.fim[0]) < 0.002 && Math.abs(q[1] - legado.fim[1]) < 0.002);
+  assert.ok(idx >= 0, "ponta BT ficou sobre uma ancora do bloco rotacionado");
+
+  // Ponta marcada como manual (aparar/estender/offset) nao e reposicionada.
+  marcarPontaManual(legado, "fim");
+  legado.fim = [30, 1];
+  sincronizarAncoragensBT(proj);
+  assert.deepEqual(legado.fim, [30, 1]);
 });
 
 test("editor: snap objeto/grade e snapshot preserva barramento/vinculo", () => {
@@ -477,6 +640,84 @@ test("DXF CadSuite: camadas cor 7, estilo Arial, ponto do poste (circulo+hatch) 
   assert.match(saida, /GUIA_ANOT/);
 });
 
+
+test("DXF: bloco POSTE_DT_I exporta HATCH JIS_WOOD valido dentro da definicao do bloco", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  proj.postes.push(criarPoste({ numero: 1, x: 0, y: 0, operacao: "Instalar", tipo: "DT", altura: 12, esforco: "600" }));
+  const saida = escreverDxf(proj);
+  const ini = saida.indexOf("AcDbBlockBegin\n2\nPOSTE_DT_I\n");
+  assert.ok(ini >= 0, "definicao do bloco POSTE_DT_I presente");
+  const fim = saida.indexOf("ENDBLK", ini);
+  const bloco = saida.slice(ini, fim);
+  assert.match(bloco, /\nHATCH\n[\s\S]*AcDbHatch/);
+  assert.match(bloco, /2\nJIS_WOOD\n70\n0\n/);
+  // 92=7 (externo+polilinha+derivado) e 73=1 (fechado), igual ao CadSuite.
+  assert.match(bloco, /91\n1\n92\n7\n72\n0\n73\n1\n93\n8\n/);
+  assert.match(bloco, /10\n2\.0141\n20\n1\.6198\n/);
+  assert.match(bloco, /52\n0\n41\n0\.15\n77\n0\n78\n1\n/);
+  assert.match(bloco, /53\n45\n43\n0\.020812\n44\n-0\.005682\n45\n-0\.075\n46\n0\.075\n/);
+});
+
+test("JSON do projeto: reconstroi somente o desenho (postes, cabos, textos e desenho do usuario) sem layouts/viewports", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  proj.postes.push(criarPoste({
+    numero: 1, x: 0, y: 0, operacao: "Instalar", tipo: "DT", altura: 12, esforco: "600",
+    escalaX: 1.2, escalaY: 1.2, estruturasInstalar: ["N3"], ramais: "RT 03 AA",
+    anotacaoPos: [2, 3], guid: "g-p1", anotacaoOriginal: true,
+  }));
+  proj.postes.push(criarPoste({
+    numero: 2, x: 50, y: 0, operacao: "Manter", tipo: "DT", altura: 12, esforco: "600",
+    estruturasManter: ["N3"],
+  }));
+  proj.trechos.push(criarTrecho({
+    rede: "BT", origem: 1, destino: 2, operacao: "Instalando", condutor: "CA4", fases: "ABC",
+    descricao: "3xA04(04)", metragem: 50, inicio: [2, 0], fim: [48, 0], guid: "g-c1",
+    anotacaoPos: [25, 2], anotacaoOffset: [0, 1],
+  }));
+  proj.textos.push({ texto: "Nota JSON", x: 10, y: 10, h: 2.5, rot: 0, layer: "TEXTOS", cor: 7 });
+  proj.desenho.push({
+    tipo: "LWPOLYLINE", camada: "DESENHO", usuario: true, origemUsuario: "desenho", uid: "u-1",
+    prims: [{ t: "poly", pts: [[0, 0], [5, 0], [5, 5]], closed: true, fill: false, aci: 7, lt: "CONTINUOUS", ltS: 1 }],
+  });
+  proj.layouts.push({ nome: "A1", desenho: [{ tipo: "LINE", camada: "0", prims: [{ t: "poly", pts: [[0, 0], [1, 1]] }] }] });
+
+  const json = projetoParaJson(proj);
+  assert.equal(json.schema, "neogrid-projeto-v1");
+  assert.ok(Array.isArray(json.desenhoUsuario) && json.desenhoUsuario.length === 1);
+  const rec = projetoDeJson(JSON.stringify(json));
+  assert.equal(rec.postes.length, 2);
+  assert.equal(rec.trechos.length, 1);
+  assert.equal(rec.textos.length, 1);
+  assert.equal(rec.layouts.length, 0, "layouts/viewports nao sao reconstruidos");
+  assert.equal(rec.desenho.length, 1);
+  const p1 = rec.postes.find((p) => p.numero === 1);
+  assert.equal(p1.escalaX, 1.2);
+  assert.deepEqual(p1.estruturasInstalar, ["N3"]);
+  assert.equal(p1.ramais, "RT 03 AA");
+  assert.equal(p1.guid, "g-p1");
+  assert.equal(p1.anotacaoOriginal, true);
+  assert.deepEqual(p1.anotacaoPos, [2, 3]);
+  const t1 = rec.trechos[0];
+  assert.equal(t1.guid, "g-c1");
+  assert.ok(Math.abs(t1.inicio[0] - 2.4169) < 0.002, "ancora BT reconstruida com a escala do poste");
+  assert.deepEqual(t1.anotacaoOffset, [0, 1]);
+  assert.equal(t1.descricao, "3xA04(04)");
+
+  S.projeto = rec;
+  const dxf = escreverDxf(rec);
+  assert.ok(dxf.includes("POSTE_DT_I"), "poste reconstruido no DXF");
+  assert.ok(dxf.includes("REDE_BT"), "cabo reconstruido no DXF");
+  assert.ok(dxf.includes("Nota JSON"), "texto reconstruido no DXF");
+  assert.ok(dxf.includes("LWPOLYLINE"), "desenho do usuario reconstruido no DXF");
+  assert.ok(!/\nVIEWPORT\n/.test(dxf), "sem viewport");
+  assert.ok(!/\n0\nLAYOUT\n/.test(dxf), "sem objeto LAYOUT");
+  // Reexportar a partir do projeto reconstruido tambem funciona.
+  const rec2 = projetoDeJson(projetoParaJson(rec));
+  assert.equal(rec2.postes.length, 2);
+  assert.equal(rec2.trechos.length, 1);
+  assert.throws(() => projetoDeJson("{invalido"), /JSON inválido/);
+  assert.throws(() => projetoDeJson({ nada: true }), /projeto normalizado/);
+});
 
 test("ramais na anotacao do poste (cor 3) e XDATA RAMAIS", () => {
   assert.deepEqual(linhasRamaisPoste({ ramais: "RT 03 AA\nRM 2 bc\nLivre" }), ["RT - 03 AA", "RM - 02 BC", "Livre"]);
@@ -2252,12 +2493,16 @@ test("blocos do usuario: Onde usar (operacoes/contextos) filtra resolucao e atua
     assert.deepEqual(b.operacoes, ["Instalando"], "sufixo I configura Instalando por padrao");
     assert.deepEqual(b.contextos, ["cerca"], "ATR_ pertence ao contexto cerca");
     assert.ok(resolverBloco("ATR", "Instalando"), "ATR_I resolve em Instalando");
-    assert.equal(resolverBloco("ATR", "Realocando"), null, "ATR_I nao aparece em Realocando");
-    assert.equal(resolverBloco("ATR", "Removendo"), null, "ATR_I nao aparece em Removendo");
+    // O bloco do usuario ATR_I respeita as operacoes configuradas...
+    assert.equal(resolverBlocoUsuario("ATR", "Realocando"), null, "ATR_I do usuario nao aparece em Realocando");
+    assert.equal(resolverBlocoUsuario("ATR", "Removendo"), null, "ATR_I do usuario nao aparece em Removendo");
+    // ...enquanto o padrao CadSuite agora tem a familia ATR por variante (Realocando -> _I).
+    assert.equal(resolverBloco("ATR", "Removendo").nome, "ATR_R", "fallback CadSuite ATR_R em Removendo");
+    assert.equal(resolverBloco("ATR", "Realocando").nome, "ATR_I", "Realocando usa a variante _I");
     const r = await atualizarBlocoUsuario(b.id, { operacoes: ["Instalando", "Realocando"], contextos: ["cerca"] }, { salvar: false });
     assert.equal(r.ok, true);
     assert.deepEqual(r.bloco.contextos, ["cerca"], "contexto salvo em minusculas canonicas");
-    assert.ok(resolverBloco("ATR", "Realocando"), "depois de configurar Realocando passa a resolver");
+    assert.ok(resolverBlocoUsuario("ATR", "Realocando"), "depois de configurar Realocando passa a resolver");
     assert.equal(blocosParaUso("Removendo", "cerca").some((x) => x.nome === "ATR_I"), false);
     assert.equal(blocosParaUso("Instalando", "cerca").some((x) => x.nome === "ATR_I"), true);
   } finally {
@@ -2327,4 +2572,298 @@ test("padronizacao: cabos, estruturas e anotacoes do eProject para CadSuite", ()
   assert.equal(proj.postes[0].escalaAnotacao, 1);
   assert.equal(proj.trechos[0].anotacaoOriginal, false);
   assert.equal(proj.trechos[0].escalaAnotacao, 1);
+});
+
+test("DXF: TEXT vira MTEXT auto (boxW 0) e mantem alinhamento/rotacao", () => {
+  const L = [];
+  const p = (c, v) => L.push(String(c), String(v));
+  p(0, "SECTION"); p(2, "ENTITIES");
+  p(0, "TEXT"); p(8, "0"); p(10, 12); p(20, 7); p(40, 2.5); p(1, "POSTE 12"); p(50, 30); p(72, 1); p(73, 2);
+  p(0, "MTEXT"); p(8, "0"); p(10, 5); p(20, 5); p(40, 1.8); p(41, 20); p(71, 1); p(1, "LINHA 1\\PLINHA 2");
+  p(0, "ENDSEC"); p(0, "EOF");
+  const dxf = lerDxf(L.join("\n"), {});
+  const textos = dxf.desenho.flatMap((e) => e.prims || []).filter((q) => q.t === "text");
+  assert.equal(textos.length, 2);
+  const doText = textos.find((t) => t.txt === "POSTE 12");
+  assert.ok(doText, "TEXT presente");
+  assert.equal(doText.mtext, true, "TEXT convertido para MTEXT");
+  assert.equal(doText.boxW, 0, "largura automatica (régua) para MTEXT convertido");
+  assert.equal(doText.attach, 1);
+  assert.equal(doText.valign, "middle", "alinhamento vertical convertido");
+  assert.equal(doText.halign, "center", "alinhamento horizontal mantido");
+  assert.equal(doText.rot, 30, "rotacao preservada");
+  const doMtext = textos.find((t) => t.txt && t.txt.includes("LINHA 1"));
+  assert.ok(doMtext && doMtext.mtext, "MTEXT original continua MTEXT");
+  assert.equal(doMtext.boxW, 20, "MTEXT original mantem a largura da caixa");
+});
+
+test("DXF: entidades de papel em ENTITIES (67=1) entram no layout certo e layouts vazios existem", () => {
+  const L = [];
+  const p = (c, v) => L.push(String(c), String(v));
+  p(0, "SECTION"); p(2, "TABLES");
+  p(0, "BLOCK_RECORD"); p(5, "10"); p(2, "*Model_Space");
+  p(0, "BLOCK_RECORD"); p(5, "20"); p(2, "*Paper_Space");
+  p(0, "BLOCK_RECORD"); p(5, "21"); p(2, "*Paper_Space0");
+  p(0, "BLOCK_RECORD"); p(5, "22"); p(2, "*Paper_Space1");
+  p(0, "ENDSEC");
+  p(0, "SECTION"); p(2, "BLOCKS");
+  p(0, "BLOCK"); p(2, "*Paper_Space"); p(10, 0); p(20, 0);
+  p(0, "LINE"); p(8, "MOLDURA"); p(10, 0); p(20, 0); p(11, 100); p(21, 0);
+  p(0, "ENDBLK");
+  p(0, "BLOCK"); p(2, "*Paper_Space0"); p(10, 0); p(20, 0);
+  p(0, "LINE"); p(8, "MOLDURA"); p(10, 0); p(20, 0); p(11, 50); p(21, 0);
+  p(0, "ENDBLK");
+  p(0, "BLOCK"); p(2, "*Paper_Space1"); p(10, 0); p(20, 0);
+  p(0, "ENDBLK");
+  p(0, "ENDSEC");
+  p(0, "SECTION"); p(2, "OBJECTS");
+  p(0, "LAYOUT"); p(1, "Model"); p(71, 0); p(330, "10");
+  p(0, "LAYOUT"); p(1, "A1"); p(71, 2); p(330, "20");
+  p(0, "LAYOUT"); p(1, "BLOCOS"); p(71, 1); p(330, "21");
+  p(0, "LAYOUT"); p(1, "VAZIO"); p(71, 3); p(330, "22");
+  p(0, "ENDSEC");
+  p(0, "SECTION"); p(2, "ENTITIES");
+  p(0, "LINE"); p(8, "0"); p(10, 0); p(20, 0); p(11, 10); p(21, 0);
+  p(0, "LINE"); p(67, 1); p(330, "21"); p(8, "PAPEL_BLOCOS"); p(10, 0); p(20, 0); p(11, 5); p(21, 5);
+  p(0, "CIRCLE"); p(67, 1); p(330, "21"); p(8, "PAPEL_BLOCOS"); p(10, 3); p(20, 3); p(40, 1);
+  p(0, "TEXT"); p(67, 1); p(330, "21"); p(8, "PAPEL_BLOCOS"); p(1, "TITULO"); p(10, 1); p(20, 1); p(40, 1);
+  p(0, "ENDSEC"); p(0, "EOF");
+  const dxf = lerDxf(L.join("\n"), {});
+  assert.equal(dxf.desenho.length, 1, "apenas a entidade do Model");
+  const nomes = dxf.layouts.map((l) => l.nome);
+  assert.ok(nomes.includes("A1") && nomes.includes("BLOCOS") && nomes.includes("VAZIO"), "todos os layouts presentes: " + nomes.join(","));
+  const a1 = dxf.layouts.find((l) => l.nome === "A1");
+  assert.equal(a1.desenho.length, 1);
+  const blocos = dxf.layouts.find((l) => l.nome === "BLOCOS");
+  assert.equal(blocos.desenho.length, 4, "moldura do bloco + entidades 67=1 do owner BLOCOS no layout BLOCOS");
+  assert.ok(blocos.desenho.some((e) => e.prims && e.prims[0] && e.prims[0].mtext), "TEXT do papel convertido");
+  const vazio = dxf.layouts.find((l) => l.nome === "VAZIO");
+  assert.ok(vazio && vazio.desenho.length === 0, "layout vazio preservado");
+  const order = dxf.layouts.filter((l) => l.nome !== "Model").map((l) => l.nome);
+  assert.deepEqual(order, ["BLOCOS", "A1", "VAZIO"], "layouts ordenados pelo group 71");
+});
+
+test("perfil global: regras de chamada ATRINT* e variantes I/E/R/S pela operacao", () => {
+  _resetarPerfilParaTestes();
+  assert.equal(perfilAtivo().id, "neoenergia");
+  const regra = resolverRegraChamada("ATRINT-EQ", "Instalando");
+  assert.ok(regra && regra.familia === "ATR", "ATRINT-EQ contem ATRINT -> ATR");
+  assert.equal(regraCombina({ padrao: "ATR*", modo: "curinga" }, "ATRINT-EQ"), true);
+  assert.equal(regraCombina({ padrao: "atrint", modo: "contem" }, "ATRINT-BT"), true);
+  assert.equal(regraCombina({ padrao: "ATR", modo: "igual" }, "ATRINT"), false);
+  const rI = testarRegraEstrutura("ATRINT-EQ", "Instalando");
+  assert.equal(rI.familia, "ATR");
+  assert.ok(rI.bloco && /ATR_I/i.test(rI.bloco), "Instalando -> ATR_I: " + rI.bloco);
+  const rE = testarRegraEstrutura("ATRINT-EQ", "Manter");
+  assert.ok(rE.bloco && /ATR_E/i.test(rE.bloco), "Manter -> ATR_E: " + rE.bloco);
+  const rR = testarRegraEstrutura("ATRINT-EQ", "Remover");
+  assert.ok(rR.bloco && /ATR_R/i.test(rR.bloco), "Remover -> ATR_R: " + rR.bloco);
+  const rRealoc = testarRegraEstrutura("ATRINT-EQ", "Realocando");
+  assert.ok(rRealoc.bloco && /ATR_I/i.test(rRealoc.bloco), "Realocando -> ATR_I: " + rRealoc.bloco);
+  const bl = resolverBlocoEstrutura("ATRINT-EQ", "Instalando");
+  assert.ok(bl && bl.prims && bl.prims.length > 0, "bloco ATR_I encontrado no mapa");
+});
+
+test("perfil global: padronizacao de cabos do usuario, rascunho/restauracao e exportacao", () => {
+  _resetarPerfilParaTestes();
+  restaurarPerfilEmbutido();
+  assert.equal(perfilTemRascunho(), false);
+  assert.equal(salvarPadronizacaoCabo({ rede: "MT", condutor: "P70", fases: "ABC", descricao: "CABO PADRAO TESTE" }), true);
+  assert.equal(padronizacaoCaboUsuario("P70", "MT", "ABC").descricao, "CABO PADRAO TESTE");
+  assert.equal(descricaoFinal("P70", "MT", "ABC").descricao, "CABO PADRAO TESTE", "descricaoFinal usa padronizacao do perfil");
+  const json = JSON.parse(exportarPerfilJson());
+  assert.equal(json.cabos.padronizacaoUsuario[0].descricao, "CABO PADRAO TESTE");
+  const cod = exportarCodigoPerfil();
+  assert.match(cod.conteudo, /export const PERFIL_NEOENERGIA = \{/);
+  assert.ok(cod.conteudo.includes("CABO PADRAO TESTE"), "codigo exportado contem o rascunho editado");
+  assert.ok(!/\bundefined\b/.test(cod.conteudo), "codigo JS exportado valido");
+  restaurarPerfilEmbutido();
+  assert.equal(padronizacaoCaboUsuario("P70", "MT", "ABC"), null, "restaurar volta ao embutido");
+});
+
+test("padronizacao de blocos: apenas aliases explicitos alteram; desconhecidos ficam intactos", () => {
+  _resetarPerfilParaTestes();
+  restaurarPerfilEmbutido();
+  atualizarPerfil((p) => {
+    p.blocos.aliasesPadronizacao = [{ origem: "BLOCO_ANTIGO", destino: "ATR_I" }];
+  });
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  proj.desenho = [
+    { tipo: "INSERT", bloco: "BLOCO_ANTIGO", insercao: [10, 20], rotacao: 90, escalaX: 2, escalaY: 2, camada: "0", prims: [] },
+    { tipo: "INSERT", bloco: "DESCONHECIDO_XYZ", insercao: [0, 0], rotacao: 0, escalaX: 1, escalaY: 1, camada: "0", prims: [{ t: "poly", pts: [[0, 0], [1, 0]], closed: false }] },
+  ];
+  const r = padronizarProjeto(proj, { cabos: false, estruturas: false, anotacoes: false, blocos: true });
+  assert.equal(r.blocosAnalisados, 2);
+  assert.equal(r.blocosAlterados, 1);
+  assert.equal(r.blocosIgnorados, 1);
+  assert.match(proj.desenho[0].bloco, /ATR_I/i, "alias explicito aplicado");
+  assert.ok(proj.desenho[0].prims.length > 0, "primitivas do bloco alvo transformadas");
+  // coordenada (0,0) do bloco local em (10,20) rotacionada 90gon + escala 2 -> (10,20) continua na insercao
+  const algumFora = proj.desenho[0].prims.some((pr) => pr.pts && pr.pts.some((pt) => Math.abs(pt[0] - 10) > 50 || Math.abs(pt[1] - 20) > 50));
+  assert.equal(algumFora, false, "primitivas permanecem proximas da insercao");
+  assert.equal(proj.desenho[1].bloco, "DESCONHECIDO_XYZ", "bloco sem alias nao muda");
+  assert.equal(proj.desenho[1].prims[0].pts[1][0], 1, "primitivas do desconhecido intactas");
+  restaurarPerfilEmbutido();
+});
+
+test("barra lateral de acoes: padrao, salvar ordem, validar ids e restaurar", () => {
+  _resetarBarraAcoesParaTestes();
+  const ids = barraAcoesIds();
+  assert.deepEqual(ids, BARRA_ACOES_PADRAO);
+  assert.ok(ACOES_BARRA.some((a) => a.id === "mover") && ACOES_BARRA.some((a) => a.id === "perfil"));
+  assert.deepEqual(salvarBarraAcoes(["mover", "inexistente", "poste", "mover"]), ["mover", "poste"]);
+  assert.deepEqual(barraAcoesIds(), ["mover", "poste"], "ordem salva e ids invalidos removidos");
+  assert.deepEqual(restaurarBarraAcoesPadrao(), BARRA_ACOES_PADRAO);
+  assert.deepEqual(barraAcoesIds(), BARRA_ACOES_PADRAO);
+  // Posicao da barra (esquerda/direita/topo/base) com fallback seguro.
+  _resetarBarraAcoesParaTestes();
+  assert.deepEqual(BARRA_POSICOES.map((p) => p.id), ["left", "right", "top", "bottom"]);
+  assert.equal(posicaoBarraAtual(), "left");
+  assert.equal(salvarPosicaoBarra("bottom"), "bottom");
+  assert.equal(posicaoBarraAtual(), "bottom");
+  assert.equal(salvarPosicaoBarra("top"), "top");
+  assert.equal(salvarPosicaoBarra("invalida"), "left");
+  assert.equal(carregarPosicaoBarra(), "left");
+});
+
+test("extras de cards do perfil persistem no snapshot e no undo/redo", () => {
+  _resetarPerfilParaTestes();
+  restaurarPerfilEmbutido();
+  const p = criarPoste({ numero: 1, x: 0, y: 0, extras: { observacaoCampo: "torre", prioridade: 2 } });
+  const t = criarTrecho({ rede: "MT", origem: 1, destino: 2, extras: { faseExtra: "R" } });
+  assert.deepEqual(p.extras, { observacaoCampo: "torre", prioridade: 2 });
+  assert.deepEqual(t.extras, { faseExtra: "R" });
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  proj.postes.push(p); proj.trechos.push(t);
+  const snap = snapshotEditavel(proj);
+  assert.deepEqual(snap.postes[0].extras, { observacaoCampo: "torre", prioridade: 2 });
+  assert.deepEqual(snap.trechos[0].extras, { faseExtra: "R" });
+  p.extras.observacaoCampo = "alterado";
+  restaurarEditavel(proj, snap);
+  assert.equal(proj.postes[0].extras.observacaoCampo, "torre", "restaurar snapshot devolve extras");
+  assert.equal(proj.trechos[0].extras.faseExtra, "R");
+});
+
+test("IA: cabecalho x-opencode-session enviado para OpenCode Go e API", () => {
+  const go = cabecalhosChatIA("https://opencode.ai/inference/go/openai/v1", "oc_sk_teste", "sessao-estavel-123");
+  assert.equal(go["x-opencode-session"], "sessao-estavel-123");
+  assert.equal(go.Authorization, "Bearer oc_sk_teste");
+  const api = cabecalhosChatIA("https://opencode.ai/inference/openai/v1", "oc_sk_teste", "sessao-api");
+  assert.equal(api["x-opencode-session"], "sessao-api");
+  const outro = cabecalhosChatIA("https://api.openai.com/v1", "sk-teste", "nao-enviar");
+  assert.equal(outro["x-opencode-session"], undefined, "outros provedores nao recebem cabecalho Go");
+  assert.equal(outro.Authorization, "Bearer sk-teste");
+});
+
+test("IA agente: cria no centro, cria cabo/texto/entidade, move, altera e remove", async () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  S.projeto = proj;
+  S.canvas = { w: 1000, h: 600, dpr: 1 };
+  S.view = { scale: 10, ox: 500, oy: 300, fitted: true };
+  S.editor.espacoAtivo = "modelo";
+  editor.resetarEditor();
+  const ctx = {
+    executarEdicao: (desc, fn) => editor.executar(desc, fn, { after: () => {} }),
+    renderTudo: () => {}, draw: () => {}, nomeBaseSaida: () => "teste",
+    irParaModelo: () => {}, enquadrar: () => {}, mudarFerramenta: () => {},
+    aplicarPadronizacao: () => ({ cabos: 0 }), limparCalculoIA: () => {},
+    desfazer: () => {}, refazer: () => {},
+    selecionarPostes: () => true,
+    postesSelecionados: () => Array.from(S.editor.selecionados || []).filter((k) => k.startsWith("poste:")).map((k) => Number(k.slice(6))),
+    trechosSelecionados: () => Array.from(S.editor.selecionados || []).filter((k) => k.startsWith("trecho:")).map((k) => Number(k.slice(7))),
+  };
+  const ia = criarIA(ctx);
+  const exec = async (nome, args) => JSON.parse(await ia.executarFerramenta(nome, args || {}));
+
+  let r = await exec("obter_contexto_tela");
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.centro_tela, { x: 0, y: 0 });
+
+  r = await exec("criar_poste", { posicao: "centro_tela" });
+  assert.equal(r.ok, true);
+  assert.equal(r.poste.id, "P1");
+  assert.equal(r.poste.x, 0); assert.equal(r.poste.y, 0);
+  assert.equal(S.selecionado.numero, 1, "poste criado fica selecionado");
+
+  r = await exec("criar_poste", { relativo_a: "P1", dx: 10, dy: 0, tipo: "Circular", altura: 14, esforco: "1000", operacao: "Manter", estruturas: ["N3"] });
+  assert.equal(r.ok, true);
+  assert.equal(r.poste.id, "P2");
+  assert.equal(r.poste.x, 10); assert.equal(r.poste.tipo, "Circular"); assert.equal(r.poste.altura, 14);
+  assert.deepEqual(r.poste.estruturas_manter, ["N3"]);
+
+  r = await exec("criar_poste", { x: 5, y: 7, operacao: "Remover" });
+  assert.equal(r.ok, true); assert.equal(r.poste.id, "P3");
+
+  r = await exec("criar_cabo", { rede: "MT", origem: "P1", destino: "P2", condutor: "P70", fases: "ABC", descricao: "3xA70P(7,94)-13,8kV", metragem: 10 });
+  assert.equal(r.ok, true);
+  assert.equal(r.cabo.id, "MT:P1-P2");
+  assert.equal(r.cabo.condutor, "P70");
+  assert.equal(proj.trechos.length, 1);
+
+  r = await exec("atualizar_cabo", { id: "MT:P1-P2", operacao: "Existente", metragem: 12 });
+  assert.equal(r.ok, true);
+  assert.equal(proj.trechos[0].operacao, "Existente");
+  assert.equal(proj.trechos[0].metragem, 12);
+
+  r = await exec("criar_texto", { texto: "POSTE NOVO", posicao: "centro_tela", h: 3 });
+  assert.equal(r.ok, true); assert.equal(r.texto.texto, "POSTE NOVO");
+  assert.equal(r.texto.x, 0); assert.equal(r.texto.y, 0);
+  assert.equal(proj.textos.length, 1);
+
+  r = await exec("atualizar_texto", { index: 0, texto: "TEXTO EDITADO", x: 3, y: 4 });
+  assert.equal(r.ok, true); assert.equal(r.texto.texto, "TEXTO EDITADO"); assert.equal(r.texto.x, 3);
+
+  r = await exec("criar_entidade", { tipo: "circulo", centro: [2, 3], raio: 4, cor: 1 });
+  assert.equal(r.ok, true); assert.equal(r.entidade.tipo, "CIRCLE");
+  r = await exec("criar_entidade", { tipo: "retangulo", a: [0, 0], b: [10, 5] });
+  assert.equal(r.ok, true); assert.equal(r.entidade.tipo, "LWPOLYLINE");
+
+  r = await exec("mover_postes", { ids: ["P1"], dx: 5, dy: 2 });
+  assert.equal(r.ok, true); assert.equal(r.poste_x, undefined);
+  assert.equal(proj.postes.find((p) => p.numero === 1).x, 5);
+  assert.equal(proj.postes.find((p) => p.numero === 1).y, 2);
+  assert.deepEqual(proj.trechos[0].inicio, [5, 2], "extremidade do cabo acompanhou o poste");
+
+  r = await exec("remover_cabos", { ids: ["MT:P1-P2"] });
+  assert.equal(r.ok, true); assert.equal(proj.trechos.length, 0);
+  r = await exec("remover_postes", { ids: ["P1"] });
+  assert.equal(r.ok, true); assert.equal(r.removidos, 1);
+  assert.equal(proj.postes.some((p) => p.numero === 1), false);
+  assert.equal(proj.postes.length, 2);
+
+  r = await exec("remover_textos", { indices: [0] });
+  assert.equal(r.ok, true); assert.equal(proj.textos.length, 0);
+  r = await exec("remover_entidades_desenho", { indices: [0] });
+  assert.equal(r.ok, true); assert.equal(proj.desenho.length, 1);
+
+  // Histórico: cada edição feita pela IA entra no undo/redo.
+  assert.ok(S.editor.historico.length > 1);
+});
+
+test("arruamento: uniao dos corredores elimina linhas internas em cruzamentos e continuacoes", () => {
+  const area = (p) => { let a = 0; for (let i = 0, j = p.length - 1; i < p.length; j = i++) a += p[j][0] * p[i][1] - p[i][0] * p[j][1]; return Math.abs(a / 2); };
+  // Cruzamento perpendicular: largura 4 em cada via -> area 80+80-16 = 144, um contorno.
+  const cruz = unirPoligonos([bufferLinha([[0, 0], [20, 0]], 2), bufferLinha([[10, -10], [10, 10]], 2)]);
+  assert.equal(cruz.length, 1, "cruzamento vira um unico contorno");
+  assert.equal(cruz[0].length, 12, "contorno em cruz simplificado (12 vertices)");
+  assert.ok(Math.abs(area(cruz[0]) - 144) < 0.01, "area da uniao do cruzamento");
+  // Continuacao colinear: vira um retangulo 20x4 sem a linha da juncao.
+  const cont = unirPoligonos([bufferLinha([[0, 0], [10, 0]], 2), bufferLinha([[10, 0], [20, 0]], 2)]);
+  assert.equal(cont.length, 1);
+  assert.equal(cont[0].length, 4, "aresta interna da juncao removida e colineares simplificados");
+  assert.ok(Math.abs(area(cont[0]) - 80) < 0.01);
+  // T: horizontal 20x4 + vertical 4x10 - sobreposicao 4x2 = 112.
+  const t = unirPoligonos([bufferLinha([[0, 0], [20, 0]], 2), bufferLinha([[10, 0], [10, 10]], 2)]);
+  assert.equal(t.length, 1);
+  assert.ok(Math.abs(area(t[0]) - 112) < 0.01);
+  // Vias separadas continuam com contornos independentes.
+  const sep = unirPoligonos([bufferLinha([[0, 0], [20, 0]], 2), bufferLinha([[0, 30], [20, 30]], 2)]);
+  assert.equal(sep.length, 2);
+  // 4 vias encontrando no mesmo no: um contorno em cruz.
+  const no = unirPoligonos([
+    bufferLinha([[0, 0], [10, 0]], 2), bufferLinha([[10, 0], [20, 0]], 2),
+    bufferLinha([[10, -10], [10, 0]], 2), bufferLinha([[10, 0], [10, 10]], 2),
+  ]);
+  assert.equal(no.length, 1, "quatro vias no mesmo no geram um contorno");
+  assert.ok(Math.abs(area(no[0]) - 144) < 0.01);
 });

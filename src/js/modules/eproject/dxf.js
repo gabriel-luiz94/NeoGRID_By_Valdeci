@@ -6,6 +6,7 @@ import { anotacaoPoste, ANOT, anotacaoCabo, contextoAnotacoesCabos, ANOT_CABO } 
 import BLOCOS_CADSUITE from "./blocos-template.js";
 import { normalizarEstilo, normalizarHalign, normalizarValign, parseMtextDxf, layoutTextoMundo, bboxTextoPrim } from "./texto.js";
 import { normalizarCor, trueColorParaHex } from "./cores.js";
+import { sincronizarAncoragensBT, pontosTrechoProjeto } from "./ancoragem.js";
 import { CERCA_BLOCOS, blocosCercaParaDxf } from "./cerca.js";
 import {
   listarBlocosUsuarioInternos, resolverBlocoPoste, blocosEstruturaPoste,
@@ -127,7 +128,7 @@ function ltDe(rec, layersLt, herdadaLt) {
 }
 
 /* --------------------------------------------------- blocos -> primitivas -- */
-function transformarPrim(pr, fn) {
+export function transformarPrim(pr, fn) {
   if (pr.t === "poly") {
     pr.pts = pr.pts.map(([x, y]) => {
       const r = fn(x, y);
@@ -496,6 +497,7 @@ function primsDeRecs(recs, defs, layers, layersLt, depth = 0, herdadaAci = null,
       for (const hp of polysHatch(rec, aci, lt, cor)) { hp.ltS = ltS; Object.assign(hp, extraCor); out.push(hp); }
     } else if (t === "TEXT" || t === "MTEXT" || t === "ATTRIB") {
       const ehMtext = t === "MTEXT";
+      const converterTexto = t === "TEXT"; // TEXT vira MTEXT (boxW 0/auto)
       let txt = "", runs = null;
       if (ehMtext) {
         // DXF MTEXT: os grupos 3 trazem os pedacos anteriores ao grupo 1.
@@ -521,16 +523,20 @@ function primsDeRecs(recs, defs, layers, layersLt, depth = 0, herdadaAci = null,
         const prim = { t: "text", p: [r4(px), r4(py)], h: r4(h), rot: r2(rot), txt,
           aci, lt, ltS, color: cor, ...extraCor, halign: al.halign, valign: al.valign,
           style: g1(rec, 7, "STANDARD") || "STANDARD" };
-        if (ehMtext) {
+        if (ehMtext || converterTexto) {
           prim.mtext = true;
-          prim.boxW = r4(gn(rec, 41, 0));
-          prim.lf = gn(rec, 44, 0);
-          prim.dir = parseInt(g1(rec, 72, "1"), 10) || 1;
-          prim.attach = parseInt(g1(rec, 71, "1"), 10) || 1;
+          prim.boxW = ehMtext ? r4(gn(rec, 41, 0)) : 0;
+          prim.lf = ehMtext ? gn(rec, 44, 0) : 0;
+          prim.dir = ehMtext ? (parseInt(g1(rec, 72, "1"), 10) || 1) : 1;
+          prim.attach = ehMtext ? (parseInt(g1(rec, 71, "1"), 10) || 1) : 1;
+          if (converterTexto) {
+            prim.valign = al.valign === "alphabetic" ? "bottom" : al.valign;
+            prim.halign = al.halign || "left";
+          }
           if (runs && runs.some((r) => r.aci != null)) prim.runs = runs;
           // Direcao de leitura vertical (2 = topo->base, 4 = base->topo).
-          if (prim.dir === 2) prim.rot = r2(prim.rot - 90);
-          else if (prim.dir === 4) prim.rot = r2(prim.rot + 90);
+          if (ehMtext && prim.dir === 2) prim.rot = r2(prim.rot - 90);
+          else if (ehMtext && prim.dir === 4) prim.rot = r2(prim.rot + 90);
         }
         out.push(prim);
       }
@@ -739,6 +745,9 @@ function extrairDesenho(entities, defs, layers, layersLt, stats = null) {
       camadaLt: ltCam ? String(ltCam).toUpperCase() : null,
       bloco: rec.type === "INSERT" ? g1(rec, 2, "") : "",
       insercao: rec.type === "INSERT" ? [r4(gn(rec, 10)), r4(gn(rec, 20))] : null,
+      rotacao: rec.type === "INSERT" ? r2(gn(rec, 50)) : 0,
+      escalaX: rec.type === "INSERT" ? (gn(rec, 41, 1) || 1) : 1,
+      escalaY: rec.type === "INSERT" ? (gn(rec, 42, 1) || 1) : 1,
       papel: String(xd.PAPEL || "").toUpperCase(),
       elemento: String(xd.ELEMENTO || "").toUpperCase(),
       guid: String(xd.GUID || ""),
@@ -1045,8 +1054,12 @@ export function lerDxf(texto, opcoes = {}) {
   res.desenho = extrairDesenho(entitiesModelo, defs, layers, layersLt, stats);
 
   // Layouts (Model + papeis) para importar blocos de outro DWG/DXF.
+  // Em muitos DXF/DWG as entidades do espaco de papel ficam na secao
+  // ENTITIES com group 67=1 e owner (330) apontando para o BLOCK_RECORD
+  // *Paper_Space*, em vez de ficarem dentro da definicao BLOCKS. Agrupamos
+  // os dois lugares para nao perder layout nenhum.
   try {
-    const layouts = [{ nome: "Model", bloco: "*Model_Space", desenho: res.desenho }];
+    const layouts = [{ nome: "Model", bloco: "*Model_Space", desenho: res.desenho, ordem: -1 }];
     const blockRecPorHandle = new Map();
     for (const rec of secs.TABLES || []) {
       if (rec.type === "BLOCK_RECORD") {
@@ -1055,32 +1068,60 @@ export function lerDxf(texto, opcoes = {}) {
         if (h && n) blockRecPorHandle.set(h, n);
       }
     }
+    const paperEntsPorBloco = new Map();
+    const ownerBlocoDaEntidade = (rec) => {
+      for (const h of gAll(rec, 330)) {
+        const nome = blockRecPorHandle.get(String(h || "").trim().toUpperCase());
+        if (nome) return nome;
+      }
+      return "";
+    };
+    for (const rec of entities) {
+      if (!rec || rec.type === "SEQEND") continue;
+      const flag67 = parseInt(g1(rec, 67, "0"), 10) === 1;
+      const blocoOwner = ownerBlocoDaEntidade(rec);
+      const ehPaper = flag67 || /^\*Paper_Space/i.test(blocoOwner || "");
+      if (!ehPaper || !blocoOwner || !/^\*Paper_Space/i.test(blocoOwner)) continue;
+      if (!paperEntsPorBloco.has(blocoOwner)) paperEntsPorBloco.set(blocoOwner, []);
+      paperEntsPorBloco.get(blocoOwner).push(rec);
+    }
     const usados = new Set(["*Model_Space"]);
+    const papeis = [];
+    let seqLayout = 0;
     for (const rec of secs.OBJECTS || []) {
       if (rec.type !== "LAYOUT") continue;
       const nomes = gAll(rec, 1).map((x) => String(x || "").trim()).filter(Boolean);
-      const nome = nomes.length ? nomes[nomes.length - 1] : "";
+      let nome = nomes.length ? nomes[nomes.length - 1] : "";
       const has = gAll(rec, 330);
-      const handleBloco = has.length ? String(has[has.length - 1] || "").trim().toUpperCase() : "";
-      const bloco = blockRecPorHandle.get(handleBloco) || "";
-      if (!nome || !bloco || usados.has(bloco)) continue;
+      let bloco = "";
+      for (let k = has.length - 1; k >= 0 && !bloco; k--) {
+        bloco = blockRecPorHandle.get(String(has[k] || "").trim().toUpperCase()) || "";
+      }
+      if (!bloco || usados.has(bloco)) continue;
+      if (!nome) nome = "Layout " + (++seqLayout);
       usados.add(bloco);
-      const recs = defs.get(bloco);
-      const des = recs && recs.length ? extrairDesenho(recs, defs, layers, layersLt, stats) : [];
-      layouts.push({ nome, bloco, desenho: des });
+      const recsBloco = defs.get(bloco) || [];
+      const recsEnt = paperEntsPorBloco.get(bloco) || [];
+      const recs = recsBloco.concat(recsEnt);
+      const des = recs.length ? extrairDesenho(recs, defs, layers, layersLt, stats) : [];
+      const ordemNum = parseInt(g1(rec, 71, ""), 10);
+      papeis.push({ nome, bloco, desenho: des, ordem: Number.isFinite(ordemNum) ? ordemNum : 9999 });
     }
-    // Fallback: blocos de papel sem registro LAYOUT mapeavel.
+    // Fallback: blocos de papel sem registro LAYOUT mapeavel (inclusive entidades 67=1).
     let i = 1;
-    for (const [nomeBloco, recs] of defs) {
+    for (const [nomeBloco, recsBloco] of defs) {
       if (usados.has(nomeBloco) || !/^\*Paper_Space/i.test(nomeBloco)) continue;
-      const des = extrairDesenho(recs, defs, layers, layersLt, stats);
-      if (!des.length) continue;
+      const recsEnt = paperEntsPorBloco.get(nomeBloco) || [];
+      const recs = recsBloco.concat(recsEnt);
+      const des = recs.length ? extrairDesenho(recs, defs, layers, layersLt, stats) : [];
       usados.add(nomeBloco);
-      layouts.push({ nome: "Layout " + (i++), bloco: nomeBloco, desenho: des });
+      papeis.push({ nome: "Layout " + (i++), bloco: nomeBloco, desenho: des, ordem: 9999 + i });
     }
+    papeis.sort((a, b) => (a.ordem - b.ordem) || String(a.nome).localeCompare(String(b.nome)));
+    for (const p of papeis) layouts.push({ nome: p.nome, bloco: p.bloco, desenho: p.desenho, ordem: p.ordem });
     res.layouts = layouts;
   } catch (e) {
-    res.layouts = [{ nome: "Model", bloco: "*Model_Space", desenho: res.desenho }];
+    res.layouts = [{ nome: "Model", bloco: "*Model_Space", desenho: res.desenho, ordem: -1 }];
   }
 
   if (stats.truncadas) {
@@ -1374,6 +1415,13 @@ const f3 = (n) => {
   if (Math.abs(v) < 1e-9) return "0";
   return (Math.round(v * 1000) / 1000).toFixed(3).replace(/\.?0+$/, "") || "0";
 };
+// Hatch/contornos precisam de mais casas: o arredondamento a 3 casas deforma
+// o contorno do bloco e pode fazer o leitor descartar o preenchimento.
+const f6 = (n) => {
+  const v = Number(n) || 0;
+  if (Math.abs(v) < 1e-9) return "0";
+  return (Math.round(v * 1e6) / 1e6).toFixed(6).replace(/\.?0+$/, "") || "0";
+};
 
 function blocoPoste(p, operacao) {
   const op = operacao || p.operacao;
@@ -1528,6 +1576,7 @@ export function diagnosticoDxf(texto) {
 }
 
 export function escreverDxf(projeto, opcoes = {}) {
+  sincronizarAncoragensBT(projeto);
   let HN = 0x100;
   const hx = (n) => n.toString(16).toUpperCase();
   const nh = () => hx(HN++);
@@ -1559,9 +1608,12 @@ export function escreverDxf(projeto, opcoes = {}) {
     const isSolid = !!pr.solid || !patName || patName === "SOLID";
     const out = [100, "AcDbHatch", 10, "0", 20, "0", 30, "0", 210, "0", 220, "0", 230, "1",
       2, isSolid ? "SOLID" : patName, 70, isSolid ? 1 : 0, 71, 0, 91, loops.length];
-    for (const lp of loops) {
-      out.push(92, 2, 72, 0, 73, 1, 93, lp.length);
-      for (const q of lp) out.push(10, f3(q[0]), 20, f3(q[1]));
+    for (let li = 0; li < loops.length; li++) {
+      const lp = loops[li];
+      // 7 = contorno externo + polilinha + derivado (mesmo flag do CadSuite);
+      // contornos internos (ilhas) nao levam o bit externo.
+      out.push(92, li === 0 ? 7 : 6, 72, 0, 73, 1, 93, lp.length);
+      for (const q of lp) out.push(10, f6(q[0]), 20, f6(q[1]));
       out.push(97, 0);
     }
     if (isSolid) {
@@ -1570,21 +1622,21 @@ export function escreverDxf(projeto, opcoes = {}) {
     }
     const lines = Array.isArray(pr.lines) && pr.lines.length ? pr.lines : [{ angle: 0, base: [0, 0], offset: [0, 0] }];
     out.push(75, 1, 76, 1,
-      52, f3(Number(pr.angle) || 0),
-      41, f3(Number(pr.scale) > 0 ? Number(pr.scale) : 1),
+      52, f6(Number(pr.angle) || 0),
+      41, f6(Number(pr.scale) > 0 ? Number(pr.scale) : 1),
       77, 0, 78, lines.length);
     for (const pl of lines) {
-      out.push(53, f3(Number(pl.angle) || 0),
-        43, f3(Number(pl.base && pl.base[0]) || 0),
-        44, f3(Number(pl.base && pl.base[1]) || 0),
-        45, f3(Number(pl.offset && pl.offset[0]) || 0),
-        46, f3(Number(pl.offset && pl.offset[1]) || 0));
+      out.push(53, f6(Number(pl.angle) || 0),
+        43, f6(Number(pl.base && pl.base[0]) || 0),
+        44, f6(Number(pl.base && pl.base[1]) || 0),
+        45, f6(Number(pl.offset && pl.offset[0]) || 0),
+        46, f6(Number(pl.offset && pl.offset[1]) || 0));
       const dashes = Array.isArray(pl.dashes) ? pl.dashes : [];
       out.push(79, dashes.length);
-      for (const dv of dashes) out.push(49, f3(dv));
+      for (const dv of dashes) out.push(49, f6(dv));
     }
     const seed = loops[0][0];
-    out.push(47, "0.008476", 98, 1, 10, f3(seed[0]), 20, f3(seed[1]));
+    out.push(47, "0.008476", 98, 1, 10, f6(seed[0]), 20, f6(seed[1]));
     return out;
   };
 
@@ -1784,7 +1836,7 @@ export function escreverDxf(projeto, opcoes = {}) {
         break;
       case "HATCH": {
         const hg = hatchGroup(e);
-        if (hg) ent2(o, "HATCH", "0", [62, 0, ...hg]);
+        if (hg) ent2(o, "HATCH", "0", [...hg]);
         break;
       }
       case "MTEXT": {
@@ -2025,10 +2077,10 @@ export function escreverDxf(projeto, opcoes = {}) {
   }
   function wHatch(o, camada, pts, xd) {
     const flat = [];
-    for (const [px, py] of pts) flat.push(10, f3(px), 20, f3(py));
+    for (const [px, py] of pts) flat.push(10, f6(px), 20, f6(py));
     ent2(o, "HATCH", camada, [62, 7, 100, "AcDbHatch",
       10, "0", 20, "0", 30, "0", 210, "0", 220, "0", 230, "1",
-      2, "SOLID", 70, 1, 71, 0, 91, 1, 92, 2, 72, 0, 73, 1, 93, pts.length,
+      2, "SOLID", 70, 1, 71, 0, 91, 1, 92, 7, 72, 0, 73, 1, 93, pts.length,
       ...flat, 97, 0, 75, 0, 76, 1, 98, 0], xd);
   }
   const postesPorNum = new Map(projeto.postes.map((p) => [p.numero, p]));
@@ -2159,8 +2211,9 @@ export function escreverDxf(projeto, opcoes = {}) {
     for (const t of lista) {
       const a = postesPorNum.get(t.origem), b = postesPorNum.get(t.destino);
       if (!a || !b) continue;
-      const ini = t.inicio || [a.x, a.y];
-      const fim = t.fim || [b.x, b.y];
+      const ptsCabo = pontosTrechoProjeto(t, projeto) || [[a.x, a.y], [b.x, b.y]];
+      const ini = ptsCabo[0];
+      const fim = ptsCabo[1];
       const dx = fim[0] - ini[0], dy = fim[1] - ini[1];
       const comp = Math.hypot(dx, dy);
       if (comp < 1e-6) continue;

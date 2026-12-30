@@ -105,6 +105,25 @@ export function iniciarCommandLine(executar) {
   if (!wrap || !input || !histBox || !sugBox) return null;
   let hist = [], histIdx = -1, sugestoes = [], sugIdx = -1;
 
+  /* Mede a altura real da linha de comando (historico + sugestoes) e publica
+     em --ep-cmd-reserve para que mapa/zoom/anotacoes fiquem acima dela sem
+     sobreposicao. */
+  const atualizarReserva = () => {
+    const host = wrap.parentElement;
+    if (!host) return;
+    const row = wrap.querySelector(".ep-cmd-row");
+    const rowH = row ? row.offsetHeight : 28;
+    const histH = wrap.classList.contains("has-history") && histBox.offsetHeight > 0 ? histBox.offsetHeight + 3 : 0;
+    const sugH = sugBox.classList.contains("open") && sugBox.offsetHeight > 0 ? sugBox.offsetHeight + 4 : 0;
+    const reserva = Math.max(28, Math.round(rowH + Math.max(histH, sugH)));
+    host.style.setProperty("--ep-cmd-reserve", reserva + "px");
+  };
+  const agendarReserva = () => {
+    const fn = () => atualizarReserva();
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(fn);
+    else setTimeout(fn, 0);
+  };
+
   const log = (texto, tipo) => {
     const div = document.createElement("div");
     div.className = "ep-cmd-line" + (tipo ? " " + tipo : "");
@@ -113,9 +132,10 @@ export function iniciarCommandLine(executar) {
     while (histBox.children.length > 80) histBox.removeChild(histBox.firstChild);
     histBox.scrollTop = histBox.scrollHeight;
     wrap.classList.add("has-history");
+    agendarReserva();
   };
-  const limpar = () => { histBox.innerHTML = ""; wrap.classList.remove("has-history"); fecharSug(); };
-  const fecharSug = () => { sugBox.classList.remove("open"); sugestoes = []; sugIdx = -1; };
+  const limpar = () => { histBox.innerHTML = ""; wrap.classList.remove("has-history"); fecharSug(); agendarReserva(); };
+  const fecharSug = () => { sugBox.classList.remove("open"); sugestoes = []; sugIdx = -1; agendarReserva(); };
   const renderSug = () => {
     const termo = input.value.trim().split(/\s+/)[0] || "";
     if (!termo || /\s/.test(input.value.trim())) { fecharSug(); return; }
@@ -131,6 +151,7 @@ export function iniciarCommandLine(executar) {
       sugBox.appendChild(item);
     });
     sugBox.classList.add("open");
+    agendarReserva();
   };
   const marcarSug = () => {
     Array.from(sugBox.children).forEach((el, i) => el.classList.toggle("active", i === sugIdx));
@@ -180,6 +201,8 @@ export function iniciarCommandLine(executar) {
     if (ev.key === "Escape") { ev.preventDefault(); fecharSug(); input.blur(); document.getElementById("epCanvas")?.focus(); return; }
   });
   btnClear?.addEventListener("click", limpar);
+  window.addEventListener("resize", agendarReserva);
+  agendarReserva();
   // clique no canvas mantem foco no canvas
   return {
     focar: () => { input.focus(); input.select(); },

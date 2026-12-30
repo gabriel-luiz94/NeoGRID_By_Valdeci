@@ -1,10 +1,13 @@
 /* Assistente de IA (OpenCode + MCP) do Pre-processador eProject. */
 
 import { $ } from "../../core/dom.js";
-import { S } from "./estado.js";
+import { S, acharPoste } from "./estado.js";
 import { toast } from "../../ui/toast.js";
 import { descricaoFinal } from "./catalogo.js";
 import { revalidarEstruturas, resumo } from "./analise.js";
+import * as editor from "./editor.js";
+import { ESTRUTURAS } from "./estruturas-catalogo.js";
+import { sincronizarAncoragensBT } from "./ancoragem.js";
 
 /* --------------------------------------------------- utilidades MCP (puras) */
 function separarLinhaComando(s) {
@@ -133,16 +136,54 @@ export function resumoResultadoMcp(res) {
   return out;
 }
 
+function gerarSessionIdIA() {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  } catch (e) { /* */ }
+  return "neogrid-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
+}
+function sessionIdIA() {
+  try {
+    const st = typeof localStorage !== "undefined" ? localStorage : null;
+    let id = st ? st.getItem("neogrid_ia_session_id") : "";
+    if (!id) { id = gerarSessionIdIA(); if (st) st.setItem("neogrid_ia_session_id", id); }
+    return id;
+  } catch (e) {
+    if (S.ia && !S.ia.sessionId) S.ia.sessionId = gerarSessionIdIA();
+    return S.ia && S.ia.sessionId ? S.ia.sessionId : "neogrid-session";
+  }
+}
+/* Cabecalhos da API de chat. OpenCode Go exige x-opencode-session estavel
+   para roteamento/cache; outros provedores nao recebem o cabecalho. */
+export function cabecalhosChatIA(baseUrl, apiKey, sessionId) {
+  const headers = {
+    "Content-Type": "application/json; charset=utf-8",
+    Accept: "application/json",
+    Authorization: "Bearer " + apiKey,
+  };
+  try {
+    const host = new URL(String(baseUrl || "")).hostname.toLowerCase();
+    if (host === "opencode.ai" || host.endsWith(".opencode.ai")) {
+      headers["x-opencode-session"] = String(sessionId || sessionIdIA());
+    }
+  } catch (e) { /* URL relativa/invalida: sem cabecalho extra */ }
+  return headers;
+}
+
 export function criarIA(ctx) {
 /* ---------------------------------------------------------------- IA ------ */
-const PROMPT_IA = "Você é o assistente do NeoCAD do NeoGrid (eProject -> CadSuite). " +
-  "Responda em português do Brasil, curto e prático. Use as ferramentas para analisar o projeto, listar postes/cabos/pendências, " +
-  "editar cabos e postes, trocar estruturas de postes (inclusive em lote, pelos ids ou pela seleção atual), aplicar estruturas sugeridas pela angulação, " +
-  "exportar DXF/JSON e usar servidores MCP configurados pelo usuário quando existirem. " +
+const PROMPT_IA = "Você é um AGENTE AUTÔNOMO do NeoCAD do NeoGrid (eProject -> CadSuite). " +
+  "Responda em português do Brasil, curto e prático. Você pode CRIAR, ALTERAR e REMOVER o que o usuário pedir no projeto: " +
+  "postes, cabos, textos, geometria livre (linha, polilinha, retângulo, círculo, arco), estruturas, seleção, cálculos de esforço, " +
+  "padronização, organização de anotações, ferramentas/visualização, além de analisar o projeto, listar postes/cabos/pendências, " +
+  "exportar DXF/JSON e usar servidores MCP configurados. " +
+  "Use as ferramentas sem pedir permissão: encadeie várias chamadas quando precisar. Para 'centro da tela', use posicao='centro_tela' " +
+  "nas ferramentas de criação ou consulte obter_contexto_tela. Para criar um poste no centro da tela chame criar_poste com posicao='centro_tela'. " +
+  "Nunca diga que não possui ferramenta para criar/alterar/remover algo que está na lista de ferramentas: execute a ferramenta adequada. " +
   "Ao trocar estruturas: para poste Instalar/Substituir use estruturas_instalar; Manter usa estruturas_manter; Remover usa estruturas_remover; " +
   "o campo 'estruturas' substitui a lista principal conforme a operação atual. " +
   "Regra do projeto: condutor sem equivalência exata no catálogo mantém a anotação original do eProject; não invente aproximações. " +
-  "Depois de executar uma ação, diga em uma frase o que foi feito.";
+  "Depois de executar, diga em uma frase objetiva o que foi feito.";
 const MCP_PROTO = "2025-03-26";
 
 function editarIA(desc, fn) {
@@ -154,7 +195,7 @@ function editarIA(desc, fn) {
 }
 function resumoPosteIA(p) {
   return {
-    id: p.id, numero: p.numero, operacao: p.operacao, tipo: p.tipo, altura: p.altura, esforco: p.esforcoTxt,
+    id: p.id, numero: p.numero, x: p.x, y: p.y, operacao: p.operacao, tipo: p.tipo, altura: p.altura, esforco: p.esforcoTxt,
     codigo: p.codigoDescricao, estruturas: p.resumoEstruturas(),
     estruturas_manter: (p.estruturasManter || []).slice(), estruturas_instalar: (p.estruturasInstalar || []).slice(),
     estruturas_remover: (p.estruturasRemover || []).slice(), estruturas_realoca: (p.estruturasRealoca || []).slice(),
@@ -245,6 +286,120 @@ function normalizarIdPosteIA(v) {
   return m ? parseInt(m[1], 10) : NaN;
 }
 
+function centroTelaIA() {
+  const c = S.canvas || {};
+  const v = S.view || {};
+  const scale = Number(v.scale) > 0 ? Number(v.scale) : 1;
+  const w = Number(c.w) || 0, h = Number(c.h) || 0;
+  return [
+    Math.round(((w / 2 - (Number(v.ox) || 0)) / scale) * 10000) / 10000,
+    Math.round((((Number(v.oy) || 0) - h / 2) / scale) * 10000) / 10000,
+  ];
+}
+function pontoArrayIA(v) {
+  if (!Array.isArray(v) || v.length < 2) return null;
+  const x = Number(v[0]), y = Number(v[1]);
+  return Number.isFinite(x) && Number.isFinite(y) ? [x, y] : null;
+}
+/* Resolve posição de criação: x/y, ponto, posicao="centro_tela", ou relativo_a + dx/dy. */
+function resolverPontoIA(args) {
+  const a = args || {};
+  let p = pontoArrayIA(a.ponto) || pontoArrayIA(a.coordenada) || pontoArrayIA(a.pos);
+  if (p) return p;
+  if (Array.isArray(a.centro)) p = pontoArrayIA(a.centro);
+  if (p) return p;
+  if (a.x != null && a.y != null) {
+    const x = Number(a.x), y = Number(a.y);
+    if (Number.isFinite(x) && Number.isFinite(y)) return [x, y];
+  }
+  const rel = a.relativo_a != null ? a.relativo_a : (a.relativo_poste != null ? a.relativo_poste : a.relativo);
+  if (rel != null) {
+    const pRef = acharPoste(normalizarIdPosteIA(rel));
+    if (pRef) return [pRef.x + (Number(a.dx) || 0), pRef.y + (Number(a.dy) || 0)];
+  }
+  if (a.dx_centro != null || a.dy_centro != null) {
+    const c = centroTelaIA();
+    return [c[0] + (Number(a.dx_centro) || 0), c[1] + (Number(a.dy_centro) || 0)];
+  }
+  const pos = String(a.posicao || a.position || a.local || "").toLowerCase();
+  if (pos && !/centro|meio|tela|origem|zero/.test(pos)) {
+    const m = pos.match(/^\s*(-?\d+(?:[.,]\d+)?)\s*[,; ]\s*(-?\d+(?:[.,]\d+)?)\s*$/);
+    if (m) return [Number(m[1].replace(",", ".")), Number(m[2].replace(",", "."))];
+  }
+  return centroTelaIA();
+}
+function idsPostesIA(args) {
+  const a = args || {};
+  let ids = [];
+  if (Array.isArray(a.ids)) ids = a.ids.slice();
+  else if (Array.isArray(a.postes)) ids = a.postes.slice();
+  else if (a.id != null) ids = [a.id];
+  else if (a.poste != null) ids = [a.poste];
+  if (!ids.length && a.selecionados && ctx.postesSelecionados) ids = ctx.postesSelecionados();
+  const nums = [], invalidos = [];
+  for (const raw of ids) {
+    const n = normalizarIdPosteIA(raw);
+    if (Number.isInteger(n)) { if (!nums.includes(n)) nums.push(n); } else invalidos.push(String(raw));
+  }
+  return { nums, invalidos };
+}
+function resumoTrechoIA(t) {
+  return {
+    id: t.id, rede: t.rede, origem: t.origem, destino: t.destino, operacao: t.operacao,
+    condutor: t.condutor, fases: t.fases, descricao: t.descricao, descricaoRemover: t.descricaoRemover || "",
+    metragem: t.metragem, mapeamento: t.mapeamento,
+  };
+}
+function resumoTextoIA(t, idx) {
+  return {
+    index: idx, id: t.id || "", texto: t.texto || "", x: t.x, y: t.y, h: t.h, rot: t.rot || 0,
+    cor: t.cor, estilo: t.estilo, halign: t.halign, valign: t.valign, largura: t.largura || 0,
+  };
+}
+function aplicarPropsCaboIA(t, args) {
+  let mudou = false;
+  const a = args || {};
+  if (a.operacao && ["Instalando", "Removendo", "Existente", "Realocando", "Substituindo"].includes(a.operacao) && t.operacao !== a.operacao) {
+    t.operacao = a.operacao; mudou = true;
+  }
+  if (a.condutor !== undefined && a.condutor !== null) {
+    const c = String(a.condutor).trim();
+    if (t.condutor !== c) {
+      t.condutor = c;
+      if (a.descricao === undefined) {
+        const auto = descricaoFinal(t.condutor, t.rede, t.fases);
+        t.descricao = auto.descricao; t.mapeamento = auto.mapeamento; t.avisoCondutor = auto.aviso || "";
+      }
+      mudou = true;
+    }
+  }
+  if (a.fases !== undefined && a.fases !== null) {
+    const f = String(a.fases).trim();
+    if (t.fases !== f) { t.fases = f; mudou = true; }
+  }
+  if (a.descricao !== undefined && a.descricao !== null) {
+    const d = String(a.descricao).trim();
+    if (t.descricao !== d) {
+      t.descricao = d;
+      const auto = descricaoFinal(t.condutor, t.rede, t.fases);
+      if (auto.descricao === t.descricao && auto.mapeamento === "exato") t.mapeamento = "exato";
+      else if (t.descricao === String(t.condutor || "").trim()) t.mapeamento = "original";
+      else t.mapeamento = "manual";
+      mudou = true;
+    }
+  }
+  const dr = a.descricao_remover !== undefined ? a.descricao_remover : a.descricaoRemover;
+  if (dr !== undefined && dr !== null) {
+    const d = String(dr).trim();
+    if (t.descricaoRemover !== d) { t.descricaoRemover = d; mudou = true; }
+  }
+  if (a.metragem !== undefined && a.metragem !== null) {
+    const m = Number(a.metragem);
+    if (Number.isFinite(m) && t.metragem !== m) { t.metragem = m; mudou = true; }
+  }
+  if (mudou) t.anotacaoOriginal = false;
+  return mudou;
+}
 function blocoPropsPosteIA() {
   const arr = { type: "array", items: { type: "string" } };
   return {
@@ -290,6 +445,91 @@ function ferramentasIA() {
       { rede: { type: "string", enum: ["MT", "BT"] }, pendentes: { type: "boolean" }, limite: { type: "integer" } }),
     fn("atualizar_cabo", "Altera um cabo pelo id (ex.: 'MT:P2-P1'). Campos opcionais: descricao, operacao, condutor, fases, descricao_remover, metragem.",
       { id: { type: "string" }, descricao: { type: "string" }, operacao: { type: "string", enum: ["Instalando", "Removendo", "Existente", "Realocando", "Substituindo"] }, condutor: { type: "string" }, fases: { type: "string" }, descricao_remover: { type: "string" }, metragem: { type: "integer" } }, ["id"]),
+    fn("obter_contexto_tela", "Retorna o centro da tela em coordenadas do mundo (x,y), escala do zoom, espaço ativo (modelo/layout), seleção atual e contagens do projeto. Use antes de posicionar algo em relação à tela."),
+    fn("criar_poste", "CRIA um novo poste no projeto. Sem x/y (ou com posicao='centro_tela') cria no centro da tela; aceita ponto [x,y], posicao='centro_tela', relativo_a='P1' com dx/dy, e propriedades operacao, tipo, altura, esforco, rotacao, estruturas, baterramento, ramais.",
+      {
+        x: { type: "number" }, y: { type: "number" },
+        ponto: { type: "array", items: { type: "number" }, description: "[x,y] em metros no mundo" },
+        posicao: { type: "string", description: "'centro_tela' para usar o centro da tela" },
+        relativo_a: { type: "string", description: "Id de um poste existente (ex.: 'P1')" },
+        dx: { type: "number", description: "Deslocamento X em metros em relação a relativo_a ou ao centro" },
+        dy: { type: "number", description: "Deslocamento Y em metros em relação a relativo_a ou ao centro" },
+        operacao: { type: "string", enum: ["Instalar", "Manter", "Remover", "Substituir"] },
+        tipo: { type: "string", enum: ["DT", "Circular", "Fibra"] },
+        altura: { type: "integer" }, esforco: { type: "string" }, rotacao: { type: "number" },
+        estruturas: { type: "array", items: { type: "string" } },
+        estruturas_manter: { type: "array", items: { type: "string" } },
+        estruturas_instalar: { type: "array", items: { type: "string" } },
+        estruturas_remover: { type: "array", items: { type: "string" } },
+        baterramento: { type: "string" }, ramais: { type: "string" },
+      }),
+    fn("remover_postes", "REMOVE postes do projeto pelos ids (ex.: ['P10','P11']) ou selecionados=true. Também remove os cabos ligados a eles.",
+      { ids: { type: "array", items: { type: "string" } }, selecionados: { type: "boolean" } }),
+    fn("mover_postes", "Move postes pelos ids usando deslocamento dx/dy (metros), ou destino x/y para um único poste, ou posicao='centro_tela' para mover o conjunto para o centro. Atualiza cabos e anotações ligados.",
+      {
+        ids: { type: "array", items: { type: "string" } }, selecionados: { type: "boolean" },
+        dx: { type: "number" }, dy: { type: "number" }, x: { type: "number" }, y: { type: "number" },
+        posicao: { type: "string" },
+      }),
+    fn("criar_cabo", "CRIA um cabo entre dois postes. rede MT ou BT; origem e destino aceitam 'P1'/'1'. Campos opcionais: operacao, condutor, fases, descricao, descricao_remover, metragem.",
+      {
+        rede: { type: "string", enum: ["MT", "BT"] },
+        origem: { type: "string" }, destino: { type: "string" },
+        operacao: { type: "string", enum: ["Instalando", "Removendo", "Existente", "Realocando", "Substituindo"] },
+        condutor: { type: "string" }, fases: { type: "string" }, descricao: { type: "string" },
+        descricao_remover: { type: "string" }, metragem: { type: "number" },
+      }, ["origem", "destino"]),
+    fn("remover_cabos", "REMOVE cabos pelos ids (ex.: ['MT:P1-P2']) ou selecionados=true.",
+      { ids: { type: "array", items: { type: "string" } }, selecionados: { type: "boolean" } }),
+    fn("criar_texto", "CRIA um texto MTEXT no desenho. Sem x/y cria no centro da tela. Opcionais: h (altura), rot (graus), cor (ACI), estilo, halign, valign, largura (caixa m).",
+      {
+        texto: { type: "string" }, x: { type: "number" }, y: { type: "number" },
+        ponto: { type: "array", items: { type: "number" } }, posicao: { type: "string" },
+        h: { type: "number" }, rot: { type: "number" }, cor: { type: "number" }, estilo: { type: "string" },
+        halign: { type: "string", enum: ["left", "center", "right"] },
+        valign: { type: "string", enum: ["top", "middle", "bottom"] }, largura: { type: "number" },
+      }, ["texto"]),
+    fn("listar_textos", "Lista os textos livres (MTEXT) do projeto com índice, posição e conteúdo.",
+      { limite: { type: "integer" } }),
+    fn("atualizar_texto", "ALTERA um texto livre pelo index (número retornado por listar_textos/criar_texto): texto, x, y, h, rot, cor, estilo, halign, valign, largura.",
+      {
+        index: { type: "integer" }, idx: { type: "integer" }, texto: { type: "string" },
+        x: { type: "number" }, y: { type: "number" }, h: { type: "number" }, rot: { type: "number" },
+        cor: { type: "number" }, estilo: { type: "string" }, halign: { type: "string" }, valign: { type: "string" }, largura: { type: "number" },
+      }),
+    fn("remover_textos", "REMOVE textos livres pelos índices (ex.: [0,2]) ou selecionado=true.",
+      { indices: { type: "array", items: { type: "integer" } }, selecionado: { type: "boolean" } }),
+    fn("listar_desenho", "Lista entidades do desenho (DXF importado e criadas) com índice, tipo, camada, bloco e quantidade de primitivas.",
+      { limite: { type: "integer" } }),
+    fn("criar_entidade", "CRIA geometria livre no desenho: tipo linha (a,b ou pontos [p1,p2]), polilinha (pontos), retangulo (a,b ou pontos), circulo (centro e raio), arco (centro, raio, a0, a1). Sem coordenadas usa centro da tela.",
+      {
+        tipo: { type: "string", enum: ["linha", "polilinha", "retangulo", "circulo", "arco"] },
+        pontos: { type: "array", items: { type: "array", items: { type: "number" } }, description: "Lista de pontos [x,y]" },
+        a: { type: "array", items: { type: "number" } }, b: { type: "array", items: { type: "number" } },
+        centro: { type: "array", items: { type: "number" } }, x: { type: "number" }, y: { type: "number" },
+        raio: { type: "number" }, r: { type: "number" }, a0: { type: "number" }, a1: { type: "number" },
+        fechada: { type: "boolean" }, cor: { type: "number" }, largura: { type: "number" }, altura: { type: "number" },
+      }, ["tipo"]),
+    fn("remover_entidades_desenho", "REMOVE entidades do desenho pelos índices retornados por listar_desenho, ou selecionadas=true (entidade selecionada no canvas).",
+      { indices: { type: "array", items: { type: "integer" } }, selecionadas: { type: "boolean" } }),
+    fn("selecionar_cabos", "Seleciona e destaca cabos pelos ids (ex.: ['MT:P1-P2']) ou índices.",
+      { ids: { type: "array", items: { type: "string" } }, indices: { type: "array", items: { type: "integer" } } }),
+    fn("limpar_selecao", "Limpa a seleção atual do desenho."),
+    fn("remover_selecao", "REMOVE os elementos atualmente selecionados no desenho (postes, cabos)."),
+    fn("listar_estruturas", "Lista os códigos de estruturas disponíveis no catálogo (com nome e contexto) para usar em estruturas/estruturas_instalar/etc.",
+      { busca: { type: "string" }, limite: { type: "integer" } }),
+    fn("listar_camadas", "Lista camadas/layers disponíveis do desenho."),
+    fn("calcular_esforco", "Executa o cálculo de esforço no motor Rust. modo='auto' (padrão) calcula o poste selecionado/informado pelo vão dos vizinhos; modo='rede' calcula a rede toda.",
+      { modo: { type: "string", enum: ["auto", "rede"] }, poste: { type: "string" } }),
+    fn("limpar_calculo", "Limpa o resultado e a camada temporária do cálculo de esforço."),
+    fn("padronizar_projeto", "Padroniza o projeto (cabos, estruturas, anotações e/ou blocos) pelo perfil global.",
+      { cabos: { type: "boolean" }, estruturas: { type: "boolean" }, anotacoes: { type: "boolean" }, blocos: { type: "boolean" } }),
+    fn("organizar_anotacoes", "Reorganiza automaticamente as anotações para evitar sobreposição."),
+    fn("enquadrar_desenho", "Enquadra o desenho na tela (zoom fit)."),
+    fn("definir_ferramenta", "Ativa uma ferramenta do editor: select, mover, poste, cabo-mt, cabo-bt, texto, linha, polilinha, retangulo, circulo, arco, dividir, aparar, estender, viewport.",
+      { nome: { type: "string" } }, ["nome"]),
+    fn("desfazer", "Desfaz a última alteração do histórico."),
+    fn("refazer", "Refaz a última alteração desfeita."),
     fn("exportar_dxf", "Gera o DXF final pronto para o CAD.", { caminho: { type: "string" } }),
     fn("salvar_json", "Salva o projeto normalizado em JSON.", { caminho: { type: "string" } }),
   ];
@@ -318,7 +558,7 @@ function renderChatIA() {
   box.scrollTop = box.scrollHeight;
 }
 function boasVindasIA() {
-  return "Olá! Posso analisar o DXF/XLSX do eProject, listar pendências e postes/cabos, trocar estruturas de qualquer poste (ou de vários de uma vez), aplicar sugestões por angulação, usar servidores MCP configurados e gerar DXF/JSON.\n\nExemplos: \"Liste os postes Instalar com estrutura N3\", \"Troque as estruturas dos postes P41, P42 e P50 para N3, N4\", \"Aplique as estruturas sugeridas\", \"Use o MCP para ...\". Use o microfone para ditar.";
+  return "Olá! Sou um agente do NeoCAD: posso analisar o DXF/XLSX do eProject, criar/alterar/remover postes, cabos, textos e geometria livre, trocar estruturas de qualquer poste (ou em lote), calcular esforço, padronizar, organizar anotações, selecionar/mover elementos, usar servidores MCP configurados e gerar DXF/JSON.\n\nExemplos: \"Crie um poste no centro da tela\", \"Crie um cabo MT entre P1 e P2\", \"Remova o poste P10\", \"Desenhe um círculo de raio 5 no centro\", \"Troque as estruturas dos postes P41, P42 e P50 para N3, N4\", \"Calcule o esforço do poste P2\". Use o microfone para ditar.";
 }
 
 function renderStatusMcp(extra) {
@@ -391,11 +631,7 @@ async function chamarIA(mensagens, ferramentas) {
     corpoObj.tool_choice = "auto";
   }
   const url = S.ia.cfg.baseUrl.replace(/\/+$/, "") + "/chat/completions";
-  const r = await postJsonIA(url, {
-    "Content-Type": "application/json; charset=utf-8",
-    Accept: "application/json",
-    Authorization: "Bearer " + S.ia.cfg.apiKey,
-  }, JSON.stringify(corpoObj), 120000);
+  const r = await postJsonIA(url, cabecalhosChatIA(S.ia.cfg.baseUrl, S.ia.cfg.apiKey), JSON.stringify(corpoObj), 120000);
   if (!r.ok) throw new Error(r.status >= 400 ? `HTTP ${r.status}: ${String(r.text || "").slice(0, 300)}` : "falha na API");
   let json;
   try { json = JSON.parse(r.text); } catch (e) { throw new Error("Resposta inválida da API: " + String(r.text).slice(0, 300)); }
@@ -612,6 +848,349 @@ async function iaExecutarFerramenta(nome, args) {
     ctx.selecionarPostes(nums);
     return respIA({ ok: true, selecionados: nums.map((n) => "P" + n) });
   }
+  if (nome === "obter_contexto_tela") {
+    const c = centroTelaIA();
+    const espaco = (S.editor && S.editor.espacoAtivo) || "modelo";
+    const selPostes = ctx.postesSelecionados ? ctx.postesSelecionados() : [];
+    const selCabos = ctx.trechosSelecionados ? ctx.trechosSelecionados() : [];
+    return respIA({
+      ok: true,
+      centro_tela: { x: c[0], y: c[1] },
+      espaco, layout: espaco !== "modelo" ? espaco : null,
+      view: { scale: S.view && S.view.scale, ox: S.view && S.view.ox, oy: S.view && S.view.oy },
+      canvas: { w: S.canvas && S.canvas.w, h: S.canvas && S.canvas.h },
+      selecao: {
+        postes: selPostes, cabos: selCabos,
+        texto: S.editor && S.editor.textoSelecionado != null ? S.editor.textoSelecionado : null,
+        entidade: S.editor && S.editor.dxfSel ? S.editor.dxfSel.entIdx : null,
+      },
+      contagens: { postes: proj.postes.length, trechos: proj.trechos.length, textos: (proj.textos || []).length, desenho: (proj.desenho || []).length },
+      ferramenta: S.editor && S.editor.ferramenta,
+    });
+  }
+  if (nome === "listar_estruturas") {
+    const q = String(args.busca || "").trim().toUpperCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
+    const limite = Math.max(1, Math.min(500, Number(args.limite) || 200));
+    const normalizar = (e) => Array.isArray(e) ? { codigo: String(e[0] || ""), nome: String(e[1] || ""), contexto: String(e[2] || "") } : { codigo: String(e.codigo || e.id || ""), nome: String(e.nome || ""), contexto: String(e.contexto || e.descricao || "") };
+    let itens = (ESTRUTURAS || []).map(normalizar);
+    if (q) itens = itens.filter((e) => (e.codigo + " " + e.nome + " " + e.contexto).toUpperCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").includes(q));
+    return respIA({ ok: true, total: itens.length, itens: itens.slice(0, limite) });
+  }
+  if (nome === "listar_camadas") {
+    let camadas = [];
+    try { camadas = editor.listaLayers ? editor.listaLayers() : []; } catch (e) { camadas = []; }
+    return respIA({ ok: true, camadas: camadas });
+  }
+  if (nome === "criar_poste") {
+    if (ctx.irParaModelo) ctx.irParaModelo();
+    const pos = resolverPontoIA(args || {});
+    let novo = null;
+    editarIA("IA: criar poste", () => {
+      novo = editor.criarPosteEditor(pos[0], pos[1], {});
+      if (novo) {
+        aplicarPropsPosteIA(novo, args || {});
+        revalidarEstruturas(proj);
+      }
+    });
+    if (!novo) return respIA({ ok: false, erro: "Não foi possível criar o poste." });
+    S.selecionado = { tipo: "poste", numero: novo.numero };
+    S.editor.selecionados = new Set([editor.chavePoste(novo.numero)]);
+    if (ctx.selecionarPostes) ctx.selecionarPostes([novo.numero]);
+    else {
+      if (ctx.renderTudo) ctx.renderTudo(); if (ctx.draw) ctx.draw();
+    }
+    return respIA({ ok: true, poste: resumoPosteIA(novo), posicao: { x: novo.x, y: novo.y } });
+  }
+  if (nome === "remover_postes") {
+    const { nums, invalidos } = idsPostesIA(args || {});
+    if (!nums.length) return respIA({ ok: false, erro: "Informe os ids dos postes a remover (ex.: ['P10']) ou selecionados=true." });
+    const set = new Set(nums);
+    const existentes = proj.postes.filter((p) => set.has(p.numero)).map((p) => "P" + p.numero);
+    if (!existentes.length) return respIA({ ok: false, erro: "Nenhum poste encontrado: " + nums.map((n) => "P" + n).join(", ") });
+    let removidos = 0, cabosRemovidos = 0;
+    editarIA("IA: remover postes " + existentes.slice(0, 8).join(", "), () => {
+      const antesT = proj.trechos.length;
+      proj.trechos = proj.trechos.filter((t) => !set.has(t.origem) && !set.has(t.destino));
+      cabosRemovidos = antesT - proj.trechos.length;
+      const antesP = proj.postes.length;
+      proj.postes = proj.postes.filter((p) => !set.has(p.numero));
+      removidos = antesP - proj.postes.length;
+      revalidarEstruturas(proj);
+    });
+    return respIA({ ok: true, removidos, ids: existentes, cabos_removidos: cabosRemovidos, nao_encontrados: invalidos });
+  }
+  if (nome === "mover_postes") {
+    const { nums, invalidos } = idsPostesIA(args || {});
+    if (!nums.length) return respIA({ ok: false, erro: "Informe os ids dos postes a mover." });
+    const alvos = proj.postes.filter((p) => nums.includes(p.numero));
+    if (!alvos.length) return respIA({ ok: false, erro: "Nenhum poste encontrado: " + nums.map((n) => "P" + n).join(", ") });
+    let dx, dy;
+    if (args.dx != null || args.dy != null) { dx = Number(args.dx) || 0; dy = Number(args.dy) || 0; }
+    else if (args.x != null || args.y != null) {
+      const cx = alvos.reduce((s, p) => s + p.x, 0) / alvos.length;
+      const cy = alvos.reduce((s, p) => s + p.y, 0) / alvos.length;
+      dx = (args.x != null ? Number(args.x) : cx) - cx;
+      dy = (args.y != null ? Number(args.y) : cy) - cy;
+    } else if (args.posicao && /centro|meio|tela/i.test(String(args.posicao))) {
+      const c = centroTelaIA();
+      const cx = alvos.reduce((s, p) => s + p.x, 0) / alvos.length;
+      const cy = alvos.reduce((s, p) => s + p.y, 0) / alvos.length;
+      dx = c[0] - cx; dy = c[1] - cy;
+    } else return respIA({ ok: false, erro: "Informe dx/dy, x/y ou posicao='centro_tela'." });
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return respIA({ ok: false, erro: "Deslocamento inválido." });
+    const set = new Set(nums);
+    editarIA("IA: mover postes " + alvos.map((p) => p.id).slice(0, 8).join(", "), () => {
+      for (const p of alvos) {
+        p.x += dx; p.y += dy;
+        if (Array.isArray(p.anotacaoPos)) p.anotacaoPos = [p.anotacaoPos[0] + dx, p.anotacaoPos[1] + dy];
+        if (Array.isArray(p.anotacaoOffset)) p.anotacaoOffset = [p.anotacaoOffset[0] + dx, p.anotacaoOffset[1] + dy];
+      }
+      for (const t of proj.trechos) {
+        const toca = set.has(t.origem) || set.has(t.destino);
+        if (!toca) continue;
+        if (set.has(t.origem)) {
+          if (Array.isArray(t.inicio)) t.inicio = [t.inicio[0] + dx, t.inicio[1] + dy];
+          else { const a = acharPoste(t.origem); if (a) t.inicio = [a.x, a.y]; }
+        }
+        if (set.has(t.destino)) {
+          if (Array.isArray(t.fim)) t.fim = [t.fim[0] + dx, t.fim[1] + dy];
+          else { const b = acharPoste(t.destino); if (b) t.fim = [b.x, b.y]; }
+        }
+        if (Array.isArray(t.anotacaoPos)) t.anotacaoPos = [t.anotacaoPos[0] + dx, t.anotacaoPos[1] + dy];
+        if (Array.isArray(t.anotacaoOffset)) t.anotacaoOffset = [t.anotacaoOffset[0] + dx, t.anotacaoOffset[1] + dy];
+      }
+      sincronizarAncoragensBT(proj);
+      for (const t of proj.trechos) {
+        const toca = set.has(t.origem) || set.has(t.destino);
+        if (toca) editor.recalcularMetragem(t);
+      }
+      revalidarEstruturas(proj);
+    });
+    return respIA({ ok: true, movidos: alvos.length, delta: { dx, dy }, postes: alvos.map((p) => ({ id: p.id, x: p.x, y: p.y })), nao_encontrados: invalidos });
+  }
+  if (nome === "criar_cabo") {
+    const rede = String(args.rede || "MT").toUpperCase() === "BT" ? "BT" : "MT";
+    let aNum = normalizarIdPosteIA(args.origem), bNum = normalizarIdPosteIA(args.destino);
+    if ((!Number.isInteger(aNum) || !Number.isInteger(bNum)) && ctx.postesSelecionados) {
+      const sel = ctx.postesSelecionados();
+      if (sel.length === 2) { aNum = sel[0]; bNum = sel[1]; }
+    }
+    if (!Number.isInteger(aNum) || !Number.isInteger(bNum)) return respIA({ ok: false, erro: "Informe origem e destino (ex.: 'P1' e 'P2')." });
+    if (aNum === bNum) return respIA({ ok: false, erro: "Origem e destino precisam ser postes diferentes." });
+    const pA = acharPoste(aNum), pB = acharPoste(bNum);
+    if (!pA || !pB) return respIA({ ok: false, erro: "Poste não encontrado: " + [!pA ? "P" + aNum : "", !pB ? "P" + bNum : ""].filter(Boolean).join(", ") });
+    let novo = null;
+    editarIA("IA: criar cabo " + rede + " P" + aNum + "-P" + bNum, () => {
+      novo = editor.criarCaboEditor(rede, aNum, bNum);
+      if (novo) {
+        aplicarPropsCaboIA(novo, args || {});
+        revalidarEstruturas(proj);
+      }
+    });
+    if (!novo) return respIA({ ok: false, erro: "Não foi possível criar o cabo." });
+    return respIA({ ok: true, cabo: resumoTrechoIA(novo) });
+  }
+  if (nome === "remover_cabos") {
+    const alvos = new Set();
+    const ids = Array.isArray(args.ids) ? args.ids : (args.id != null ? [args.id] : []);
+    for (const id of ids) {
+      const t = proj.trechoPorId ? proj.trechoPorId(String(id)) : proj.trechos.find((x) => x.id === String(id));
+      if (t) alvos.add(t);
+    }
+    if (args.selecionados && ctx.trechosSelecionados) {
+      for (const idx of ctx.trechosSelecionados()) if (proj.trechos[idx]) alvos.add(proj.trechos[idx]);
+    }
+    if (!alvos.size) return respIA({ ok: false, erro: "Nenhum cabo encontrado para remover." });
+    const idsRem = Array.from(alvos).map((t) => t.id);
+    editarIA("IA: remover cabos " + idsRem.slice(0, 6).join(", "), () => {
+      proj.trechos = proj.trechos.filter((t) => !alvos.has(t));
+      revalidarEstruturas(proj);
+    });
+    return respIA({ ok: true, removidos: idsRem.length, ids: idsRem });
+  }
+  if (nome === "criar_texto") {
+    const texto = String(args.texto == null ? "" : args.texto);
+    if (!texto.trim()) return respIA({ ok: false, erro: "Informe o texto a criar." });
+    const pos = resolverPontoIA(args || {});
+    let novo = null;
+    editarIA("IA: criar texto MTEXT", () => {
+      novo = editor.adicionarTextoEditor({
+        texto, x: pos[0], y: pos[1], h: args.h, rot: args.rot, cor: args.cor,
+        estilo: args.estilo, halign: args.halign, valign: args.valign, largura: args.largura,
+      });
+      if (novo) {
+        S.editor.selecionados = new Set();
+        S.selecionado = null;
+        S.editor.dxfSel = null;
+        S.editor.textoSelecionado = proj.textos.length - 1;
+      }
+    });
+    if (!novo) return respIA({ ok: false, erro: "Não foi possível criar o texto." });
+    if (ctx.renderTudo) ctx.renderTudo(); if (ctx.draw) ctx.draw();
+    return respIA({ ok: true, texto: resumoTextoIA(novo, proj.textos.length - 1) });
+  }
+  if (nome === "listar_textos") {
+    const limite = Math.max(1, Math.min(500, Number(args.limite) || 200));
+    const lista = (proj.textos || []).map((t, i) => resumoTextoIA(t, i));
+    return respIA({ ok: true, total: lista.length, itens: lista.slice(0, limite) });
+  }
+  if (nome === "atualizar_texto") {
+    const idx = Number(args.index != null ? args.index : args.idx);
+    if (!Number.isInteger(idx) || !(proj.textos || [])[idx]) return respIA({ ok: false, erro: "Informe o index válido de um texto (use listar_textos)." });
+    let atualizado = null;
+    editarIA("IA: atualizar texto " + idx, () => {
+      const dados = {};
+      for (const k of ["texto", "x", "y", "h", "rot", "cor", "estilo", "halign", "valign", "largura"]) if (args[k] !== undefined) dados[k] = args[k];
+      atualizado = editor.atualizarTextoEditor(idx, dados);
+    });
+    return respIA({ ok: !!atualizado, texto: atualizado ? resumoTextoIA(atualizado, idx) : null });
+  }
+  if (nome === "remover_textos") {
+    const idxs = new Set();
+    if (Array.isArray(args.indices)) for (const v of args.indices) { const n = Number(v); if (Number.isInteger(n)) idxs.add(n); }
+    if (args.selecionado && S.editor && S.editor.textoSelecionado != null) idxs.add(Number(S.editor.textoSelecionado));
+    const validos = Array.from(idxs).filter((n) => n >= 0 && n < (proj.textos || []).length).sort((a, b) => b - a);
+    if (!validos.length) return respIA({ ok: false, erro: "Informe os índices dos textos (use listar_textos) ou selecionado=true." });
+    editarIA("IA: remover textos", () => {
+      for (const n of validos) editor.removerTextoEditor(n);
+      if (S.editor && S.editor.textoSelecionado != null && idxs.has(S.editor.textoSelecionado)) S.editor.textoSelecionado = null;
+    });
+    return respIA({ ok: true, removidos: validos.length, indices: validos });
+  }
+  if (nome === "listar_desenho") {
+    const limite = Math.max(1, Math.min(500, Number(args.limite) || 200));
+    const lista = (proj.desenho || []).map((ent, idx) => ({
+      index: idx, tipo: ent.tipo || "", camada: ent.camada || "0", bloco: ent.bloco || "",
+      usuario: !!ent.usuario, prims: (ent.prims || []).length, vinculoProjeto: !!ent.vinculoProjeto,
+      temTexto: (ent.prims || []).some((p) => p && p.t === "text"),
+    }));
+    return respIA({ ok: true, total: lista.length, itens: lista.slice(0, limite) });
+  }
+  if (nome === "criar_entidade") {
+    const tipo = String(args.tipo || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").trim();
+    const cor = Number(args.cor) > 0 ? Number(args.cor) : 7;
+    const centro = centroTelaIA();
+    const pts = Array.isArray(args.pontos) ? args.pontos.map(pontoArrayIA).filter(Boolean) : [];
+    const pA = pontoArrayIA(args.a) || pts[0] || null;
+    const pB = pontoArrayIA(args.b) || pts[1] || null;
+    let ent = null;
+    editarIA("IA: criar " + (tipo || "entidade"), () => {
+      if (tipo === "linha" || tipo === "line") {
+        const a = pA || centro;
+        const b = pB || [a[0] + 10, a[1]];
+        ent = editor.criarEntidadeLinha(a, b, cor);
+      } else if (tipo === "polilinha" || tipo === "polilinha_fechada" || tipo === "polyline") {
+        if (pts.length >= 2) ent = editor.criarEntidadePolilinha(pts, !!args.fechada, cor);
+      } else if (tipo === "retangulo" || tipo === "retângulo" || tipo === "rect") {
+        const a = pA || centro;
+        const b = pB || [a[0] + (Number(args.largura) || 10), a[1] + (Number(args.altura) || 6)];
+        ent = editor.criarEntidadeRetangulo(a, b, cor);
+      } else if (tipo === "circulo" || tipo === "círculo" || tipo === "circle") {
+        const c = pontoArrayIA(args.centro) || pA || (args.x != null && args.y != null ? [Number(args.x), Number(args.y)] : centro);
+        const r = Number(args.raio != null ? args.raio : args.r) || 2;
+        ent = editor.criarEntidadeCirculo(c, r, cor);
+      } else if (tipo === "arco" || tipo === "arc") {
+        const c = pontoArrayIA(args.centro) || pA || (args.x != null && args.y != null ? [Number(args.x), Number(args.y)] : centro);
+        const r = Number(args.raio != null ? args.raio : args.r) || 2;
+        ent = editor.criarEntidadeArco(c, r, Number(args.a0) || 0, args.a1 != null ? Number(args.a1) : 90, cor);
+      }
+      if (ent) {
+        editor.adicionarEntidadeDesenho(ent);
+        S.editor.selecionados = new Set();
+        S.selecionado = null;
+        S.editor.textoSelecionado = null;
+      }
+    });
+    if (!ent) return respIA({ ok: false, erro: "Entidade inválida ou pontos insuficientes para o tipo '" + tipo + "'." });
+    return respIA({ ok: true, entidade: { index: proj.desenho.length - 1, tipo: ent.tipo, camada: ent.camada, prims: (ent.prims || []).length } });
+  }
+  if (nome === "remover_entidades_desenho") {
+    const idxs = new Set();
+    if (Array.isArray(args.indices)) for (const v of args.indices) { const n = Number(v); if (Number.isInteger(n)) idxs.add(n); }
+    if (args.selecionadas && S.editor && S.editor.dxfSel && S.editor.dxfSel.entIdx != null) idxs.add(Number(S.editor.dxfSel.entIdx));
+    const validos = Array.from(idxs).filter((n) => n >= 0 && n < (proj.desenho || []).length).sort((a, b) => b - a);
+    if (!validos.length) return respIA({ ok: false, erro: "Informe os índices das entidades (use listar_desenho) ou selecionadas=true." });
+    editarIA("IA: remover entidades do desenho", () => {
+      const remover = new Set(validos);
+      proj.desenho = proj.desenho.filter((_, i) => !remover.has(i));
+      proj._desenhoRev = (proj._desenhoRev || 0) + 1;
+      if (S.editor && S.editor.dxfSel && remover.has(S.editor.dxfSel.entIdx)) S.editor.dxfSel = null;
+    });
+    return respIA({ ok: true, removidos: validos.length, indices: validos });
+  }
+  if (nome === "selecionar_cabos") {
+    const alvos = new Set();
+    for (const idxRaw of (Array.isArray(args.indices) ? args.indices : [])) {
+      const n = Number(idxRaw); if (Number.isInteger(n) && proj.trechos[n]) alvos.add(n);
+    }
+    for (const id of (Array.isArray(args.ids) ? args.ids : [])) {
+      const t = proj.trechoPorId ? proj.trechoPorId(String(id)) : null;
+      const idx = t ? proj.trechos.indexOf(t) : -1;
+      if (idx >= 0) alvos.add(idx);
+    }
+    if (!alvos.size) return respIA({ ok: false, erro: "Nenhum cabo encontrado." });
+    S.editor.selecionados = new Set(Array.from(alvos).map((i) => editor.chaveTrecho(i)));
+    S.editor.dxfSel = null; S.editor.textoSelecionado = null; S.editor.cercaSel = [];
+    const primeiro = Array.from(alvos)[0];
+    S.selecionado = { tipo: "trecho", idx: primeiro };
+    if (ctx.renderTudo) ctx.renderTudo(); if (ctx.draw) ctx.draw();
+    return respIA({ ok: true, selecionados: Array.from(alvos).map((i) => proj.trechos[i].id) });
+  }
+  if (nome === "limpar_selecao") {
+    S.editor.selecionados = new Set();
+    S.editor.dxfSel = null; S.editor.textoSelecionado = null; S.editor.cercaSel = [];
+    S.selecionado = null;
+    if (ctx.renderTudo) ctx.renderTudo(); if (ctx.draw) ctx.draw();
+    return respIA({ ok: true });
+  }
+  if (nome === "remover_selecao") {
+    const r = editarIA("IA: remover seleção", () => editor.removerSelecionados());
+    return respIA({ ok: true, removidos: r || { postes: 0, trechos: 0 } });
+  }
+  if (nome === "calcular_esforco") {
+    if (!ctx.calcularIA) return respIA({ ok: false, erro: "Cálculo indisponível neste ambiente." });
+    const r = await ctx.calcularIA({ modo: args.modo === "rede" ? "rede" : "auto", poste: args.poste });
+    return respIA(r);
+  }
+  if (nome === "limpar_calculo") {
+    if (ctx.limparCalculoIA) ctx.limparCalculoIA();
+    else if (S.calculo) { S.calculo.resultado = null; S.calculo.erro = null; S.calculo.selecionado = null; if (ctx.draw) ctx.draw(); }
+    return respIA({ ok: true });
+  }
+  if (nome === "padronizar_projeto") {
+    if (!ctx.aplicarPadronizacao) return respIA({ ok: false, erro: "Padronização indisponível." });
+    const opt = {
+      cabos: args.cabos !== false, estruturas: args.estruturas !== false,
+      anotacoes: args.anotacoes !== false, blocos: args.blocos !== false,
+    };
+    const r = ctx.aplicarPadronizacao(opt);
+    return respIA({ ok: !!r, resultado: r || null });
+  }
+  if (nome === "organizar_anotacoes") {
+    const n = editarIA("IA: organizar anotações", () => editor.organizarAnotacoes());
+    return respIA({ ok: true, organizadas: n || 0 });
+  }
+  if (nome === "enquadrar_desenho") {
+    if (ctx.enquadrar) ctx.enquadrar();
+    return respIA({ ok: true });
+  }
+  if (nome === "definir_ferramenta") {
+    const nomeF = String(args.nome || "").trim().toLowerCase();
+    const permitidas = ["select", "mover", "poste", "cabo-mt", "cabo-bt", "texto", "linha", "polilinha", "retangulo", "circulo", "arco", "dividir", "aparar", "estender", "viewport", "cerca", "trim", "dan"];
+    if (!permitidas.includes(nomeF)) return respIA({ ok: false, erro: "Ferramenta inválida. Use: " + permitidas.join(", ") });
+    if (ctx.mudarFerramenta) ctx.mudarFerramenta(nomeF);
+    return respIA({ ok: true, ferramenta: nomeF });
+  }
+  if (nome === "desfazer") {
+    if (ctx.desfazer) ctx.desfazer();
+    else if (editor.desfazer && ctx.editorCtx) editor.desfazer(ctx.editorCtx);
+    return respIA({ ok: true });
+  }
+  if (nome === "refazer") {
+    if (ctx.refazer) ctx.refazer();
+    else if (editor.refazer && ctx.editorCtx) editor.refazer(ctx.editorCtx);
+    return respIA({ ok: true });
+  }
   if (nome === "atualizar_poste" || nome === "atualizar_postes") {
     let ids = [];
     if (Array.isArray(args.ids)) ids = args.ids;
@@ -715,6 +1294,28 @@ async function iaExecutarFerramenta(nome, args) {
 }
 
 /* --------------------------------------------------------- microfone ------ */
+function melhorAlternativaFala(resultado) {
+  if (!resultado) return null;
+  let melhor = resultado[0] || null;
+  for (let k = 1; k < (resultado.length || 0); k++) {
+    const alt = resultado[k];
+    if (!alt) continue;
+    const cAtual = Number(melhor && melhor.confidence) || 0;
+    const cAlt = Number(alt.confidence) || 0;
+    if (!melhor || cAlt > cAtual || (cAlt === cAtual && cAtual === 0)) melhor = alt;
+  }
+  return melhor;
+}
+function montarTextoFala(base, finalAcum, interim) {
+  const b = String(base || "").replace(/\s+$/, "");
+  const f = String(finalAcum || "").trim();
+  const i = String(interim || "").trim();
+  const partes = [];
+  if (b) partes.push(b);
+  if (f) partes.push(f);
+  if (i) partes.push(i);
+  return partes.join(" ");
+}
 function atualizarBotaoMic() {
   const b = $("#epIaMic");
   if (!b) return;
@@ -724,8 +1325,9 @@ function atualizarBotaoMic() {
   b.setAttribute("aria-pressed", S.ia.ouvindo ? "true" : "false");
 }
 function pararMicrofoneIA() {
-  const rec = S.ia.micRec;
   S.ia.ouvindo = false;
+  if (S.ia.micTimer) { clearTimeout(S.ia.micTimer); S.ia.micTimer = null; }
+  const rec = S.ia.micRec;
   S.ia.micRec = null;
   try { if (rec) rec.stop(); } catch (e) { /* */ }
   atualizarBotaoMic();
@@ -740,54 +1342,96 @@ function alternarMicrofoneIA() {
   }
   const ta = $("#epIaInput");
   if (!ta) return;
-  let rec;
-  try { rec = new SR(); } catch (e) { toast.error("Microfone", e.message || String(e)); return; }
-  rec.lang = "pt-BR";
-  rec.continuous = true;
-  rec.interimResults = true;
-  rec.maxAlternatives = 1;
-  S.ia.micRec = rec;
+  const base = ta.value || "";
+  let finalAcum = "";
+  const errosFatais = new Set(["not-allowed", "service-not-allowed", "audio-capture"]);
+  const errosSilenciosos = new Set(["aborted", "no-speech"]);
+  let erroAvisado = {}; // evita repetir o mesmo aviso em cada reinicio automatico
+  let tentativas = 0;
   S.ia.ouvindo = true;
-  const base = ta.value ? (ta.value.replace(/\s+$/, "") + " ") : "";
-  S.ia.micBase = base;
-  let finalAcum = base;
   atualizarBotaoMic();
-  rec.onresult = (ev) => {
-    let interim = "";
-    for (let i = ev.resultIndex; i < ev.results.length; i++) {
-      const res = ev.results[i];
-      if (!res || !res[0]) continue;
-      if (res.isFinal) finalAcum += String(res[0].transcript || "").trim() + " ";
-      else interim += String(res[0].transcript || "");
+  const agendarReinicio = (atraso) => {
+    if (S.ia.micTimer) clearTimeout(S.ia.micTimer);
+    S.ia.micTimer = setTimeout(() => { S.ia.micTimer = null; if (S.ia.ouvindo) iniciarRec(); }, atraso || 350);
+  };
+  const iniciarRec = () => {
+    if (!S.ia.ouvindo) return;
+    let rec;
+    try { rec = new SR(); } catch (e) {
+      S.ia.ouvindo = false; S.ia.micRec = null; atualizarBotaoMic();
+      toast.error("Microfone", e.message || String(e));
+      return;
     }
-    S.ia.micBase = finalAcum;
-    ta.value = (finalAcum + interim).replace(/^\s+/, "");
-    ta.scrollTop = ta.scrollHeight;
-  };
-  rec.onerror = (ev) => {
-    const err = ev && ev.error ? ev.error : "erro";
-    if (err !== "aborted") {
-      const msgs = {
-        "not-allowed": "Permissão de microfone negada.",
-        "service-not-allowed": "Serviço de fala não permitido neste ambiente.",
-        "no-speech": "Nenhuma fala detectada.",
-        "audio-capture": "Microfone não encontrado.",
-        "network": "Serviço de reconhecimento de voz sem conexão.",
-      };
-      toast.warning("Microfone", msgs[err] || ("Falha no reconhecimento de voz (" + err + ")."));
+    S.ia.micRec = rec;
+    rec.lang = "pt-BR";
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.maxAlternatives = 5;
+    rec.onstart = () => { tentativas = 0; };
+    rec.onresult = (ev) => {
+      if (S.ia.micRec !== rec) return;
+      let interim = "";
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const res = ev.results[i];
+        if (!res) continue;
+        const alt = melhorAlternativaFala(res);
+        if (!alt) continue;
+        const txt = String(alt.transcript || "").trim();
+        if (!txt) continue;
+        if (res.isFinal) {
+          if (!finalAcum.toUpperCase().endsWith(txt.toUpperCase())) finalAcum = (finalAcum ? finalAcum + " " : "") + txt;
+        } else if (!interim.toUpperCase().endsWith(txt.toUpperCase())) {
+          interim = (interim ? interim + " " : "") + txt;
+        }
+      }
+      S.ia.micBase = finalAcum;
+      ta.value = montarTextoFala(base, finalAcum, interim);
+      ta.scrollTop = ta.scrollHeight;
+    };
+    rec.onerror = (ev) => {
+      if (S.ia.micRec !== rec) return;
+      const err = ev && ev.error ? ev.error : "erro";
+      if (errosFatais.has(err)) {
+        const msgs = {
+          "not-allowed": "Permissão de microfone negada. Habilite o microfone para o NeoGrid nas configurações do Windows.",
+          "service-not-allowed": "Serviço de reconhecimento de voz não permitido neste ambiente.",
+          "audio-capture": "Microfone não encontrado. Conecte/selecione um microfone padrão no Windows.",
+        };
+        toast.warning("Microfone", msgs[err] || ("Falha no reconhecimento de voz (" + err + ")."));
+        pararMicrofoneIA();
+        return;
+      }
+      if (errosSilenciosos.has(err)) return; // onend agenda o reinicio automatico
+      if (!erroAvisado[err]) {
+        erroAvisado[err] = true;
+        const msgs = {
+          "network": "Serviço de reconhecimento de voz sem conexão — tentando novamente.",
+          "language-not-supported": "Idioma pt-BR não suportado pelo reconhecedor de voz.",
+        };
+        toast.warning("Microfone", msgs[err] || ("Falha no reconhecimento de voz (" + err + ")."));
+      }
+      if (err === "language-not-supported") pararMicrofoneIA();
+    };
+    rec.onend = () => {
+      if (S.ia.micRec === rec) S.ia.micRec = null;
+      if (!S.ia.ouvindo) { atualizarBotaoMic(); return; }
+      tentativas++;
+      agendarReinicio(Math.min(1500, 250 + tentativas * 150));
+    };
+    try {
+      rec.start();
+    } catch (e) {
+      S.ia.micRec = null;
+      if (e && (e.name === "InvalidStateError" || /already started/i.test(String(e.message || "")))) {
+        agendarReinicio(300);
+      } else {
+        S.ia.ouvindo = false; atualizarBotaoMic();
+        toast.error("Microfone", e.message || String(e));
+      }
     }
-    if (S.ia.micRec === rec) { S.ia.ouvindo = false; S.ia.micRec = null; atualizarBotaoMic(); }
   };
-  rec.onend = () => {
-    if (S.ia.micRec === rec) { S.ia.ouvindo = false; S.ia.micRec = null; atualizarBotaoMic(); }
-  };
-  try {
-    rec.start();
-    toast.info("Microfone", "Fale agora — clique no microfone novamente para parar.");
-  } catch (e) {
-    S.ia.ouvindo = false; S.ia.micRec = null; atualizarBotaoMic();
-    toast.error("Microfone", e.message || String(e));
-  }
+  iniciarRec();
+  toast.info("Microfone", "Fale agora — a escuta continua ativa mesmo com pausas; clique no microfone novamente para parar.");
 }
 
 async function enviarIA() {
@@ -814,7 +1458,7 @@ async function enviarIA() {
       if (m.role === "user" || m.role === "assistant") historico.push({ role: m.role, content: m.text });
     }
     const ferramentas = ferramentasIA().concat(Array.isArray(S.ia.mcpFerramentas) ? S.ia.mcpFerramentas : []);
-    for (let passo = 0; passo < 12; passo++) {
+    for (let passo = 0; passo < 24; passo++) {
       const msg = await chamarIA(historico, ferramentas);
       const toolCalls = msg.tool_calls || [];
       let conteudo = msg.content;
@@ -839,7 +1483,7 @@ async function enviarIA() {
         } catch (e) {
           resultado = respIA({ ok: false, erro: e.message || String(e) });
         }
-        msgIA("tool", "⚙ " + nome + ": " + String(resultado).slice(0, 600));
+        msgIA("tool", "⚙ " + nome + ": " + String(resultado).slice(0, 1000));
         historico.push({ role: "tool", tool_call_id: tc.id || "", name: nome, content: String(resultado) });
       }
     }
@@ -886,5 +1530,5 @@ function iniciarIA() {
   });
 }
 
-return { iniciarIA, renderChatIA, enviarIA };
+return { iniciarIA, renderChatIA, enviarIA, executarFerramenta: iaExecutarFerramenta };
 }

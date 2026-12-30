@@ -9,7 +9,7 @@ import { toast } from "../../ui/toast.js";
 import { escreverDxf, corAciAdaptativa } from "./dxf.js";
 import { lerDxfAsync } from "./dxf-async.js";
 import { lerXlsx } from "./xlsx.js";
-import { analisar, revalidarEstruturas, resumo, projetoParaJson } from "./analise.js";
+import { analisar, revalidarEstruturas, resumo, projetoParaJson, projetoDeJson } from "./analise.js";
 import { desenharMapa, CacheTiles } from "./mapa.js";
 import {
   S, LS, escapeHtml, baseName, mostrarLoading, ocultarLoading, b64ParaBuffer, criarEditorEstado,
@@ -18,9 +18,10 @@ import {
 import { criarModais } from "./modais.js";
 import { criarIA } from "./ia.js";
 import { carregarBaseFundo } from "./base.js";
+import { sincronizarAncoragensBT, pontosTrechoProjeto, ancorasMundoPoste, blocoEfetivoPoste, ancoraMaisProxima } from "./ancoragem.js";
 import { linhasAnotacaoPoste, anotacaoPoste, ANOT, bboxAnotacao, anotacaoCabo, contextoAnotacoesCabos, ANOT_CABO, medirAnguloEntreSegmentos } from "./anotacao.js";
 import { extrairArruamento } from "./arruamento.js";
-import { carregarAtalhos, acaoDoEvento, ACOES_ATALHO } from "./atalhos.js";
+import { carregarAtalhos, acaoDoEvento, atalhoDe, ACOES_ATALHO } from "./atalhos.js";
 import { iniciarCommandLine } from "./cmdline.js";
 import * as editor from "./editor.js";
 import { descricaoFinal } from "./catalogo.js";
@@ -29,7 +30,9 @@ import { estiloTexto, caixaTexto, mundoParaLocal, localParaMundo, ESTILOS_TEXTO,
 import { geoConfig, temGeo, definirGeo, detectarGeo, utmDeDesenho, desenhoDeUtm, bboxDesenho } from "./geo.js";
 import { abrirColorPicker, atualizarBotaoCor, htmlBotaoCor, normalizarCor, cssDaCor, rotuloCor } from "./cores.js";
 import { obterDisplayListDxf } from "./display-list.js";
-import { padronizarProjeto } from "./padronizacao.js";
+import { padronizarProjeto, OPCOES_PADRONIZACAO_PADRAO } from "./padronizacao.js";
+import { perfilAtivo, registrarOuvintePerfil, atualizarPerfil, exportarCodigoPerfil, perfilEmbutido } from "./perfil.js";
+import { ACOES_BARRA, barraAcoesIds, carregarBarraAcoes, salvarBarraAcoes, restaurarBarraAcoesPadrao, carregarPosicaoBarra, posicaoBarraAtual } from "./barra-acoes.js";
 import {
   resolverBlocoPoste, blocosEstruturaPoste, normalizarEscalaBloco,
   carregarBlocosUsuario, registrarOuvinteBlocos, mapaBlocosEfetivo, codigosEstruturasUsuario,
@@ -152,8 +155,9 @@ function estadoCalculoInicial() {
     resultado: null, carregando: false, erro: null,
     mostrarVisual: atual.mostrarVisual !== false,
     mostrarAngulos: atual.mostrarAngulos !== false,
+    mostrarVetor: atual.mostrarVetor !== false,
     area: atual.area === "rural" ? "rural" : "urbana",
-    filtro: "todos", selecionado: null, desatualizado: false, porPoste: null,
+    filtro: "todos", selecionado: null, desatualizado: false, porPoste: null, offsets: {},
   };
 }
 function abaAtiva() {
@@ -170,8 +174,11 @@ function salvarEstadoProjetoAtivo() {
   tab.selecaoCabos = S.selecaoCabos;
 }
 function selecionarAbaSidebar(nome) {
-  if (nome === "calculo") nome = "detalhes";
-  S.tab = nome || "detalhes";
+  let tab = nome || "detalhes";
+  // Abas Pendências/Postes/Cabos foram retiradas; qualquer chamada antiga
+  // redireciona para o card contextual em Detalhes.
+  if (tab === "pendencias" || tab === "postes" || tab === "cabos" || tab === "calculo") tab = "detalhes";
+  S.tab = tab;
   $$("#epTabs .ep-tab").forEach((b) => b.classList.toggle("active", b.dataset.epTab === S.tab));
   $$(".ep-panel").forEach((p) => p.classList.toggle("active", p.id === "epPanel" + S.tab[0].toUpperCase() + S.tab.slice(1)));
   aplicarSidebarUI();
@@ -396,7 +403,7 @@ function fecharProjeto(id) {
 }
 function nomeProjetoSugerido(dxf, xlsx) {
   const bruto = (dxf && (dxf.name || dxf.path)) || (xlsx && (xlsx.name || xlsx.path)) || "";
-  let nome = baseName(bruto).replace(/\.(dxf|dwg|xlsx)$/i, "").replace(/_DXF$/i, "").replace(/_PROJETO$/i, "");
+  let nome = baseName(bruto).replace(/\.(dxf|dwg|xlsx|json)$/i, "").replace(/_DXF$/i, "").replace(/_PROJETO$/i, "");
   if (!nome) nome = "Projeto " + (seqProjeto + 1);
   const usados = new Set((S.projetos || []).map((t) => t.nome));
   let final = nome, n = 2;
@@ -450,7 +457,7 @@ function lerArquivoEscolhidoProjeto(kind) {
     }
     const inp = document.createElement("input");
     inp.type = "file";
-    inp.accept = kind === "xlsx" ? ".xlsx" : ".dxf,.dwg";
+    inp.accept = kind === "xlsx" ? ".xlsx" : (kind === "json" ? ".json,application/json" : ".dxf,.dwg");
     inp.style.display = "none";
     document.body.appendChild(inp);
     inp.onchange = async () => {
@@ -492,11 +499,21 @@ async function lerArquivoBlocosDxf() {
 }
 
 async function escolherArquivoProjeto(kind) {
-  if (!S.importPendente) S.importPendente = { dxf: null, xlsx: null };
+  if (!S.importPendente) S.importPendente = { dxf: null, xlsx: null, json: null };
   try {
     const r = await lerArquivoEscolhidoProjeto(kind);
     if (!r || r.canceled) return { canceled: true };
     if (r.error) throw new Error(r.error);
+    if (kind === "json") {
+      const buffer = r.buffer instanceof ArrayBuffer ? r.buffer : new Uint8Array(r.base64 ? b64ParaBuffer(r.base64) : []).buffer;
+      const texto = new TextDecoder("utf-8").decode(buffer);
+      S.importPendente.json = { name: r.name || "projeto.json", path: r.path || "", texto };
+      S.importPendente.dxf = null;
+      S.importPendente.xlsx = null;
+      toast.success("JSON selecionado", S.importPendente.json.name);
+      return { ok: true, name: S.importPendente.json.name };
+    }
+    S.importPendente.json = null;
     if (kind === "xlsx") {
       const buffer = r.buffer instanceof ArrayBuffer ? r.buffer : new Uint8Array(r.base64 ? b64ParaBuffer(r.base64) : []).buffer;
       S.importPendente.xlsx = { name: r.name || "planilha.xlsx", path: r.path || "", buffer };
@@ -529,9 +546,21 @@ async function escolherArquivoProjeto(kind) {
 }
 async function finalizarImportacao() {
   const pend = S.importPendente;
-  if (!pend || !(pend.dxf || pend.xlsx)) throw new Error("Escolha ao menos um DXF/DWG ou XLSX.");
+  if (!pend || !(pend.dxf || pend.xlsx || pend.json)) throw new Error("Escolha ao menos um JSON, DXF/DWG ou XLSX.");
   mostrarLoading("Pré-processando o projeto…");
   try {
+    if (pend.json) {
+      await new Promise((r) => setTimeout(r, 20));
+      const projeto = projetoDeJson(pend.json.texto);
+      const tab = criarAbaProjeto({
+        nome: nomeProjetoSugerido({ name: pend.json.name, path: pend.json.path }, null),
+        projeto, dxf: null, xlsx: null, xlsRes: null, dxfRes: null, dwgInfo: null,
+      });
+      S.importPendente = { dxf: null, xlsx: null, json: null };
+      const r = resumo(projeto);
+      toast.success("Projeto reconstruído do JSON", `${tab.nome} · ${r.postes} postes · ${r.trechos} trechos · ${(projeto.desenho || []).length} elemento(s) de desenho`);
+      return tab;
+    }
     await new Promise((r) => setTimeout(r, 20));
     const dxfRes = pend.dxf ? await lerDxfAsync(pend.dxf.text, { toleranciaPoste: S.opcoes.toleranciaPoste }) : null;
     if (dxfRes) dxfRes.caminho = pend.dxf.path || pend.dxf.name;
@@ -544,7 +573,7 @@ async function finalizarImportacao() {
       nome: nomeProjetoSugerido(pend.dxf, pend.xlsx), projeto,
       dxf: dxfObj, xlsx: xlsxObj, xlsRes, dxfRes, dwgInfo: pend.dxf && pend.dxf.dwgInfo ? pend.dxf.dwgInfo : null,
     });
-    S.importPendente = { dxf: null, xlsx: null };
+    S.importPendente = { dxf: null, xlsx: null, json: null };
     const r = resumo(projeto);
     toast.success("Projeto aberto", `${tab.nome} · ${r.postes} postes · ${r.trechos} trechos · ${r.convertidos} convertidos · ${r.originais} anotação original`);
     return tab;
@@ -777,6 +806,7 @@ async function salvarJson(caminhoDireto) {
 
 /* ------------------------------------------------------ render lateral ---- */
 function renderTudo() {
+  if (S.projeto) sincronizarAncoragensBT(S.projeto);
   renderLayoutTabs();
   $("#epEmptyState")?.classList.toggle("hidden", !!S.projeto);
   renderBadges();
@@ -1488,11 +1518,11 @@ const CABO_OP_DESC = {
   Substituindo: "Substituição: instala o novo condutor e retira o antigo.",
 };
 const ESTRUTURA_GRUPOS = [
-  { campo: "estruturasManter", classe: "manter", titulo: "Manter", dica: "existentes que permanecem", addId: "epDetPostManterAdd", suggId: "epDetPostManterAddSugg", placeholder: "Adicionar estrutura existente…" },
-  { campo: "estruturasInstalar", classe: "instalar", titulo: "Instalar", dica: "novas neste poste", addId: "epDetPostInstalarAdd", suggId: "epDetPostInstalarAddSugg", placeholder: "Adicionar estrutura nova…" },
-  { campo: "estruturasRemover", classe: "remover", titulo: "Remover", dica: "retiradas do poste", addId: "epDetPostRemoverAdd", suggId: "epDetPostRemoverAddSugg", placeholder: "Adicionar estrutura a retirar…" },
-  { campo: "estruturasRealoca", classe: "realoca", titulo: "Realocar", dica: "recebe estruturas realocadas", flag: "realocar", flagTitulo: "Realocar estrutura neste poste", addId: "epDetPostRealocaAdd", suggId: "epDetPostRealocaAddSugg", placeholder: "Ex.: LD" },
-  { campo: "estruturasRealocarRemover", classe: "realoca-rem", titulo: "Realocar a retirar", dica: "realocadas retiradas (riscadas)", flag: "realocarRemover", flagTitulo: "Realocar a retirar neste poste", addId: "epDetPostRealocaRemAdd", suggId: "epDetPostRealocaRemAddSugg", placeholder: "Ex.: LD" },
+  { campo: "estruturasManter", classe: "manter", titulo: "Estrutura mantendo", dica: "existentes", addId: "epDetPostManterAdd", suggId: "epDetPostManterAddSugg", placeholder: "Adicionar estrutura mantendo (ex.: N3)…" },
+  { campo: "estruturasInstalar", classe: "instalar", titulo: "Estrutura instalando", dica: "novas", addId: "epDetPostInstalarAdd", suggId: "epDetPostInstalarAddSugg", placeholder: "Adicionar estrutura instalando (ex.: N3, N4)…" },
+  { campo: "estruturasRemover", classe: "remover", titulo: "Estrutura removendo", dica: "retiradas", addId: "epDetPostRemoverAdd", suggId: "epDetPostRemoverAddSugg", placeholder: "Adicionar estrutura removendo (ex.: N3)…" },
+  { campo: "estruturasRealoca", classe: "realoca", titulo: "Realocar estrutura", dica: "recebidas", flag: "realocar", flagTitulo: "Realocar estrutura neste poste", addId: "epDetPostRealocaAdd", suggId: "epDetPostRealocaAddSugg", placeholder: "Adicionar estrutura realocando (ex.: N3)…" },
+  { campo: "estruturasRealocarRemover", classe: "realoca-rem", titulo: "Realocar a retirar", dica: "retiradas", flag: "realocarRemover", flagTitulo: "Realocar a retirar neste poste", addId: "epDetPostRealocaRemAdd", suggId: "epDetPostRealocaRemAddSugg", placeholder: "Adicionar estrutura realocando a retirar…" },
 ];
 let _mapaEstruturasInfo = null;
 function infoEstruturaCodigo(codigo) {
@@ -1513,22 +1543,42 @@ const GRUPOS_ESTRUTURA_POR_OP = {
 function renderEstruturasPoste(p) {
   const op = POSTE_OPS.some(([o]) => o === p.operacao) ? p.operacao : "Instalar";
   const permitidos = GRUPOS_ESTRUTURA_POR_OP[op] || GRUPOS_ESTRUTURA_POR_OP.Instalar;
-  return ESTRUTURA_GRUPOS.filter((g) => permitidos.includes(g.campo)).map((g) => {
+  const grupos = ESTRUTURA_GRUPOS.filter((g) => permitidos.includes(g.campo));
+  const presentes = new Set(grupos.map((g) => g.campo));
+  const porCampo = new Map(grupos.map((g) => [g.campo, g]));
+  const paiRealoca = presentes.has("estruturasRealoca")
+    ? (presentes.has("estruturasInstalar") ? "estruturasInstalar"
+      : presentes.has("estruturasRemover") ? "estruturasRemover"
+      : presentes.has("estruturasManter") ? "estruturasManter" : null)
+    : null;
+  const filhos = new Map();
+  if (paiRealoca) filhos.set(paiRealoca, ["estruturasRealoca"]);
+  if (presentes.has("estruturasRealocarRemover") && presentes.has("estruturasRealoca")) {
+    const arr = filhos.get("estruturasRealoca") || [];
+    arr.push("estruturasRealocarRemover");
+    filhos.set("estruturasRealoca", arr);
+  }
+  const ehFilho = (campo) => {
+    if (campo === "estruturasRealoca" && paiRealoca) return true;
+    if (campo === "estruturasRealocarRemover" && presentes.has("estruturasRealoca")) return true;
+    return false;
+  };
+  const renderGrupo = (g, nivel) => {
+    if (!g) return "";
     const lista = Array.isArray(p[g.campo]) ? p[g.campo] : [];
     const ligado = !g.flag || !!p[g.flag] || lista.length > 0;
-    const titulo = ((op === "Instalar" && g.campo === "estruturasInstalar") || (op === "Remover" && g.campo === "estruturasRemover"))
-      ? "Estruturas" : g.titulo;
-    const dica = (titulo === "Estruturas") ? "do poste" : g.dica;
+    const titulo = g.titulo;
     const chips = lista.map((cod) => {
       const info = infoEstruturaCodigo(cod);
       const title = info ? `${info.codigo} — ${info.nome}${info.familia ? " · " + info.familia : ""}` : String(cod);
       return `<span class="ep-struct-chip" title="${escapeHtml(title)}"><span class="ep-struct-cod">${escapeHtml(cod)}</span><button type="button" class="ep-struct-x" data-struct-remove="${g.campo}" data-cod="${escapeHtml(cod)}" aria-label="Remover ${escapeHtml(cod)}" title="Remover ${escapeHtml(cod)}">×</button></span>`;
     }).join("");
-    return `<div class="ep-struct ${g.classe}${ligado ? "" : " off"}" data-struct-group="${g.campo}">
+    const sub = (filhos.get(g.campo) || []).map((campoFilho) => renderGrupo(porCampo.get(campoFilho), nivel + 1)).join("");
+    return `<div class="ep-struct ${g.classe}${ligado ? "" : " off"}${nivel > 0 ? " ep-struct-sub" : ""}" data-struct-group="${g.campo}">
       <div class="ep-struct-head">
         <span class="ep-struct-dot"></span>
         <span class="ep-struct-name">${escapeHtml(titulo)}</span>
-        <span class="ep-struct-desc" title="${escapeHtml(dica)}">${escapeHtml(dica)}</span>
+        <span class="ep-struct-desc" title="${escapeHtml(g.placeholder || titulo)}">${escapeHtml(g.dica || "")}</span>
         <span class="ep-struct-count${lista.length ? " has" : ""}">${lista.length}</span>
         ${g.flag ? `<label class="ep-switch" title="${escapeHtml(g.flagTitulo)}"><input type="checkbox" data-struct-flag="${g.flag}" ${ligado ? "checked" : ""} aria-label="${escapeHtml(g.flagTitulo)}"><span></span></label>` : ""}
       </div>
@@ -1536,14 +1586,16 @@ function renderEstruturasPoste(p) {
         ${lista.length ? `<div class="ep-struct-chips">${chips}</div>` : ""}
         <div class="ep-struct-add">
           <div class="ep-struct-addrow">
-            <input type="text" id="${g.addId}" data-struct-add="${g.campo}" autocomplete="off" spellcheck="false" placeholder="${escapeHtml(g.placeholder || "Adicionar estrutura…")}" aria-label="Adicionar estrutura em ${escapeHtml(titulo)}">
-            <button type="button" class="ep-struct-addbtn" data-struct-addbtn="${g.campo}" title="Adicionar estrutura" aria-label="Adicionar estrutura em ${escapeHtml(titulo)}">+</button>
+            <input type="text" id="${g.addId}" data-struct-add="${g.campo}" autocomplete="off" spellcheck="false" placeholder="${escapeHtml(g.placeholder || "Adicionar estrutura…")}" aria-label="Adicionar em ${escapeHtml(titulo)}">
+            <button type="button" class="ep-struct-addbtn" data-struct-addbtn="${g.campo}" title="Adicionar ${escapeHtml(titulo)}" aria-label="Adicionar em ${escapeHtml(titulo)}">+</button>
           </div>
           <div class="ep-struct-sugg" id="${g.suggId}" role="listbox" aria-label="Sugestões de estruturas"></div>
         </div>
+        ${sub}
       </div>
     </div>`;
-  }).join("");
+  };
+  return grupos.filter((g) => !ehFilho(g.campo)).map((g) => renderGrupo(g, 0)).join("");
 }
 function aplicarCampoDetalhe(campo, el, valorForcado) {
   if (!S.projeto || !S.selecionado) return;
@@ -1581,6 +1633,12 @@ function aplicarCampoDetalhe(campo, el, valorForcado) {
       else if (campo === "escalaAnotacao") { const v = parseFloat(String(valor).replace(",", ".")); if (Number.isFinite(v)) p.escalaAnotacao = Math.max(0.25, Math.min(4, v)); }
       else if (campo === "baterramento") p.baterramento = String(valor || "").trim();
       else if (campo === "ramais") p.ramais = String(valor || "").replace(/\r/g, "").trim();
+      else if (campo.indexOf("extra:") === 0) {
+        const chave = campo.slice(6);
+        if (!p.extras || typeof p.extras !== "object") p.extras = {};
+        p.extras[chave] = valor;
+        return;
+      }
       else return;
       p.semDados = false;
       if (campo !== "escalaAnotacao" && campo !== "baterramento" && campo !== "ramais") p.anotacaoOriginal = false;
@@ -1597,6 +1655,12 @@ function aplicarCampoDetalhe(campo, el, valorForcado) {
       else if (campo === "escalaAnotacao") { const v = parseFloat(String(valor).replace(",", ".")); if (Number.isFinite(v)) t.escalaAnotacao = Math.max(0.25, Math.min(4, v)); }
       else if (campo === "descricao") t.descricao = String(valor || "").trim() || t.condutor || "";
       else if (campo === "descricaoRemover") t.descricaoRemover = String(valor || "").trim();
+      else if (campo.indexOf("extra:") === 0) {
+        const chave = campo.slice(6);
+        if (!t.extras || typeof t.extras !== "object") t.extras = {};
+        t.extras[chave] = valor;
+        return;
+      }
       else return;
       if (campo === "operacao" || campo === "metragem" || campo === "metragemRemover") t.anotacaoOriginal = false;
       if (campo === "condutor" || campo === "fases" || campo === "descricao") {
@@ -1765,6 +1829,61 @@ function ligarEstruturasPoste(box) {
     btnAdd?.addEventListener("click", adicionarTexto);
   });
 }
+function renderDiagramaEsforcoSvg(pc) {
+  if (!pc) return "";
+  const R = Number(pc.r) || 0;
+  const cx = 180, cy = 105;
+  const forcas = Array.isArray(pc.forcas) ? pc.forcas.filter((f) => f && Number(f.forca) > 0) : [];
+  if (!(R > 0) && !forcas.length) {
+    return `<div class="ep-calc-vazio">Sem resultante para desenhar. Confira direções, cabos e vãos.</div>`;
+  }
+  const maxF = Math.max(1, ...forcas.map((f) => Number(f.forca) || 0));
+  const circ = /circular|circ/i.test(String(pc.tipoPoste || ""));
+  const eixo = Number(pc.eixoMaior) || 0;
+  const rumo = Number(pc.rumo) || 0;
+  const arrow = (angDeg, len, cor, marker) => {
+    const a = (Number(angDeg) || 0) * Math.PI / 180;
+    const dx = Math.cos(a), dy = -Math.sin(a);
+    const x1 = cx + dx * 20, y1 = cy + dy * 20, x2 = cx + dx * len, y2 = cy + dy * len;
+    return { x1, y1, x2, y2, dx, dy, cor, marker };
+  };
+  const arrowsF = forcas.map((f, i) => {
+    const len = 24 + 42 * ((Number(f.forca) || 0) / maxF);
+    return Object.assign({ nome: f.nome || ("F" + (i + 1)), desc: f.descricao || "", forca: Number(f.forca) || 0 }, arrow(f.angulo, len, "#2563eb", "epArrowAzul"));
+  });
+  const arrowsR = R > 0 ? [arrow(rumo, 44 + 28 * Math.min(1, R / Math.max(1, maxF)), "#dc2626", "epArrowVermelho")] : [];
+  const svgForcas = arrowsF.map((a) => `<g><line x1="${a.x1.toFixed(1)}" y1="${a.y1.toFixed(1)}" x2="${a.x2.toFixed(1)}" y2="${a.y2.toFixed(1)}" stroke="${a.cor}" stroke-width="1.8" marker-end="url(#${a.marker})"><title>${escapeHtml(a.nome)} · ${escapeHtml(fmtCalc(a.forca))} daN${a.desc ? " · " + escapeHtml(a.desc) : ""}</title></line><text x="${(a.x2 + a.dx * 10).toFixed(1)}" y="${(a.y2 + a.dy * 10 + 3).toFixed(1)}" text-anchor="middle" font-size="9" fill="${a.cor}">${escapeHtml(a.nome)}</text></g>`).join("");
+  const svgR = arrowsR.map((a) => `<g><line x1="${a.x1.toFixed(1)}" y1="${a.y1.toFixed(1)}" x2="${a.x2.toFixed(1)}" y2="${a.y2.toFixed(1)}" stroke="${a.cor}" stroke-width="2.6" marker-end="url(#${a.marker})"><title>R ${escapeHtml(fmtCalc(R))} daN · rumo ${escapeHtml(fmtCalc(rumo, 1))}°</title></line><text x="${(a.x2 + a.dx * 14).toFixed(1)}" y="${(a.y2 + a.dy * 14 + 3).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="${a.cor}">R</text></g>`).join("");
+  const simbolo = circ
+    ? `<circle cx="${cx}" cy="${cy}" r="18" fill="rgba(100,116,139,.12)" stroke="#475569" stroke-width="1.8"/><circle cx="${cx}" cy="${cy}" r="2" fill="#475569"/>`
+    : `<g transform="rotate(${-eixo} ${cx} ${cy})">
+        <line x1="${cx - 56}" y1="${cy}" x2="${cx + 56}" y2="${cy}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="4 3"/>
+        <line x1="${cx}" y1="${cy - 46}" x2="${cx}" y2="${cy + 46}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="4 3"/>
+        <rect x="${cx - 30}" y="${cy - 27}" width="7" height="54" rx="1" fill="rgba(100,116,139,.18)" stroke="#475569" stroke-width="1.5"/>
+        <rect x="${cx - 23}" y="${cy - 6}" width="46" height="12" fill="rgba(100,116,139,.12)" stroke="#475569" stroke-width="1.5"/>
+        <rect x="${cx + 23}" y="${cy - 27}" width="7" height="54" rx="1" fill="rgba(100,116,139,.18)" stroke="#475569" stroke-width="1.5"/>
+      </g>`;
+  const legendaForcas = forcas.slice(0, 4).map((f, i) => `<span><i style="background:#2563eb"></i>${escapeHtml(f.nome || ("F" + (i + 1)))} ${escapeHtml(fmtCalc(f.forca))} daN${f.angulo != null ? " · " + escapeHtml(fmtCalc(f.angulo, 1)) + "°" : ""}</span>`).join("");
+  return `<div class="ep-calc-diagram-wrap">
+    <svg class="ep-calc-svg" viewBox="0 0 360 210" role="img" aria-label="Diagrama vetorial do esforço no poste">
+      <defs>
+        <marker id="epArrowAzul" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2563eb"/></marker>
+        <marker id="epArrowVermelho" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#dc2626"/></marker>
+      </defs>
+      ${simbolo}
+      ${svgForcas}
+      ${svgR}
+    </svg>
+    <div class="ep-calc-legenda">
+      ${R > 0 ? `<span><i style="background:#dc2626"></i>R ${escapeHtml(fmtCalc(R))} daN · rumo ${escapeHtml(fmtCalc(rumo, 1))}°</span>` : ""}
+      ${pc.deq != null ? `<span>Deq ${escapeHtml(fmtCalc(pc.deq))} daN</span>` : ""}
+      ${pc.phi != null ? `<span>φ ${escapeHtml(fmtCalc(pc.phi, 1))}°</span>` : ""}
+      ${pc.zona ? `<span>Zona ${escapeHtml(pc.zona)}</span>` : ""}
+      ${legendaForcas}
+    </div>
+  </div>`;
+}
+
 function renderCalculoPosteSecao(p) {
   const idPoste = "P" + p.numero;
   const calc = S.calculo || {};
@@ -1788,47 +1907,157 @@ function renderCalculoPosteSecao(p) {
     const tramoTxt = tr ? (tr.nome || tr.id) : (Array.isArray(pc.tramos) && pc.tramos.length ? pc.tramos.join(", ") : "—");
     const divs = Array.isArray(pc.divergencias) ? pc.divergencias : [];
     const avisos = Array.isArray(pc.avisos) ? pc.avisos : [];
-    resHtml += `<div class="ep-calc-poste-res">
-      <div class="cell"><span>Papel</span><b>${escapeHtml(pc.papel || "—")}${pc.calculado ? "" : " (não calculado)"}</b></div>
-      <div class="cell${pc.normaOk ? " ok" : " warn"}"><span>Norma / estrutura</span><b>${escapeHtml(normaTxt)} · ${escapeHtml(estTxt)}</b></div>
-      <div class="cell ok"><span>Resultante R</span><b>${escapeHtml(fmtCalc(pc.r))} daN</b></div>
-      <div class="cell${Number(pc.deq) > 0 ? " ok" : " warn"}"><span>Esforço Deq</span><b>${escapeHtml(fmtCalc(pc.deq))} daN</b></div>
-      <div class="cell"><span>Vão regulador (VR5)</span><b>${escapeHtml(vr5Txt)}</b></div>
-      <div class="cell full"><span>Tramo / vão</span><b>${escapeHtml(tramoTxt)}${tr && Array.isArray(tr.postes) && tr.postes.length ? " · " + escapeHtml(tr.postes.join(" → ")) : ""}</b></div>
+    resHtml += renderDiagramaEsforcoSvg(pc);
+    resHtml += `<div class="ep-calc-mini">
+      <div><span>R</span><b>${escapeHtml(fmtCalc(pc.r))} daN</b></div>
+      <div><span>Deq</span><b>${escapeHtml(fmtCalc(pc.deq))} daN</b></div>
+      <div><span>Rumo</span><b>${escapeHtml(fmtCalc(pc.rumo, 1))}°</b></div>
+      <div><span>Norma / estrutura</span><b>${escapeHtml(normaTxt)}${estTxt ? " · " + escapeHtml(estTxt) : ""}</b></div>
+      <div><span>Vão regulador (VR5)</span><b>${escapeHtml(vr5Txt)}</b></div>
+      <div><span>Tramo</span><b>${escapeHtml(tramoTxt)}${tr && Array.isArray(tr.postes) && tr.postes.length ? " · " + escapeHtml(tr.postes.join(" → ")) : ""}</b></div>
     </div>`;
     if (divs.length) resHtml += `<div class="ep-calc-poste-div">${divs.slice(0, 4).map((d) => "• " + escapeHtml(d)).join("<br>")}</div>`;
     if (avisos.length) resHtml += `<div class="ep-calc-poste-aviso">${avisos.slice(0, 2).map((a) => "• " + escapeHtml(a)).join("<br>")}</div>`;
   } else if (r) {
-    resHtml += '<div class="ep-det-sub">O resultado atual não inclui este poste. Use <b>Calcular esforço</b> ou <b>Vão regulador por poste</b> neste poste.</div>';
+    resHtml += '<div class="ep-det-sub">O resultado atual não inclui este poste. Use <b>Calcular automaticamente</b> ou <b>Escolher vão manualmente</b>.</div>';
   } else if (!ppNeste) {
-    resHtml += '<div class="ep-det-sub">Clique em <b>Calcular esforço</b> para calcular a rede e ver o resultado deste poste, ou use <b>Vão regulador por poste</b> e clique nos postes do vão.</div>';
+    resHtml += '<div class="ep-det-sub">Use <b>Calcular automaticamente</b> para calcular a rede e mostrar o resultado vetorial deste poste, ou <b>Escolher vão manualmente</b>.</div>';
   }
   const ppHtml = ppNeste
-    ? `<div class="ep-info-box"><b>Vão regulador por poste</b> · alvo <b>P${p.numero}</b><br>` +
+    ? `<div class="ep-info-box"><b>Vão regulador manual</b> · alvo <b>P${p.numero}</b><br>` +
       `${(pp.postes || []).length ? "<b>Postes do vão:</b> " + escapeHtml(pp.postes.map((n) => "P" + n).join(", ")) : "Clique no desenho nos postes que formam o vão regulador."}` +
       `<br><small>Enter conclui · Esc cancela · Backspace/Delete remove o último</small></div>`
     : "";
-  return `<section class="ep-prop-sec ep-calc-poste" id="epDetCalcSec">
-    <div class="ep-sec-head"><div class="ep-prop-title">Cálculo de esforço</div><span class="ep-sec-hint">${estadoCarregando ? "calculando…" : "Rust · paridade CadSuite"}</span></div>
-    <div class="ep-calc-poste-opts">
-      <label>Área <select data-calc-area><option value="urbana"${area === "urbana" ? " selected" : ""}>Urbana</option><option value="rural"${area === "rural" ? " selected" : ""}>Rural</option></select></label>
-      <label><input type="checkbox" data-calc-visual ${calc.mostrarVisual !== false ? "checked" : ""}> Visualização</label>
-      <label><input type="checkbox" data-calc-angulos ${calc.mostrarAngulos !== false ? "checked" : ""}> Ângulos</label>
+  return `<section class="ep-prop-sec ep-calc-poste ep-min" id="epDetCalcSec">
+    <div class="ep-sec-head"><div class="ep-prop-title">Cálculo de esforço</div><span class="ep-sec-hint">${estadoCarregando ? "calculando…" : "Rust · CadSuite"}</span></div>
+    <div class="ep-calc-fluxo">
+      <button type="button" class="ep-btn small primary" data-det-acao="calcAuto" ${estadoCarregando ? "disabled" : ""}>${estadoCarregando ? "Calculando…" : "Calcular automaticamente"}</button>
+      <button type="button" class="ep-btn small${ppNeste ? " active" : ""}" data-det-acao="calcPorPoste">${ppNeste ? "Cancelar vão" : "Escolher vão manualmente"}</button>
     </div>
+    ${ppNeste && (pp.postes || []).length ? '<div class="ep-det-actions"><button type="button" class="ep-btn small primary" data-det-acao="calcConcluir">Concluir vão</button></div>' : ""}
     ${ppHtml}
     ${resHtml}
-    <div class="ep-det-actions">
-      <button type="button" class="ep-btn small primary" data-det-acao="calcRodar" ${estadoCarregando ? "disabled" : ""}>${estadoCarregando ? "Calculando…" : "Calcular esforço"}</button>
-      <button type="button" class="ep-btn small${ppNeste ? " active" : ""}" data-det-acao="calcPorPoste">${ppNeste ? "Cancelar vão" : "Vão regulador por poste"}</button>
-      ${ppNeste && (pp.postes || []).length ? '<button type="button" class="ep-btn small" data-det-acao="calcConcluir">Concluir</button>' : ""}
-      <button type="button" class="ep-btn small" data-det-acao="calcExportar" title="Exportar JSON do cálculo">JSON</button>
-      <button type="button" class="ep-btn small" data-det-acao="calcLimpar" title="Limpar resultado e visualização">Limpar</button>
-    </div>
+    <div class="ep-calc-dica">Arraste os rótulos da camada de cálculo no desenho para afastá-los das anotações; ela é temporária e não vai para o DXF.</div>
+    <details class="ep-calc-avancado" ${ppNeste ? "open" : ""}>
+      <summary>Opções e ações avançadas</summary>
+      <div class="ep-calc-poste-opts">
+        <label>Área <select data-calc-area><option value="urbana"${area === "urbana" ? " selected" : ""}>Urbana</option><option value="rural"${area === "rural" ? " selected" : ""}>Rural</option></select></label>
+        <label><input type="checkbox" data-calc-visual ${calc.mostrarVisual !== false ? "checked" : ""}> Visualização</label>
+        <label><input type="checkbox" data-calc-angulos ${calc.mostrarAngulos !== false ? "checked" : ""}> Ângulos</label>
+        <label><input type="checkbox" data-calc-vetor ${calc.mostrarVetor !== false ? "checked" : ""}> Vetor no desenho</label>
+      </div>
+      <div class="ep-det-actions">
+        <button type="button" class="ep-btn small" data-det-acao="calcRodar" ${estadoCarregando ? "disabled" : ""}>Rede toda</button>
+        <button type="button" class="ep-btn small" data-det-acao="calcExportar" title="Exportar JSON do cálculo">JSON</button>
+        <button type="button" class="ep-btn small" data-det-acao="calcLimpar" title="Limpar resultado e visualização">Limpar</button>
+      </div>
+    </details>
   </section>`;
 }
+function cardPerfilCfg(tipo) {
+  const p = perfilAtivo();
+  const base = { minimalista: true, campos: [], acoes: [], ocultarCampos: [] };
+  const c = p && p.cards && p.cards[tipo] ? p.cards[tipo] : null;
+  if (!c) return base;
+  return {
+    minimalista: c.minimalista !== false,
+    campos: Array.isArray(c.campos) ? c.campos : [],
+    acoes: Array.isArray(c.acoes) ? c.acoes : [],
+    ocultarCampos: Array.isArray(c.ocultarCampos) ? c.ocultarCampos : [],
+  };
+}
+function opsCardInclui(lista, opAtual) {
+  if (!Array.isArray(lista) || !lista.length) return true;
+  const norm = (s) => String(s == null ? "" : s).toUpperCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").trim();
+  const alvo = norm(opAtual);
+  return lista.some((o) => norm(o) === alvo);
+}
+function renderPerfilCardExtras(tipo, alvo, opAtual) {
+  const cfg = cardPerfilCfg(tipo);
+  const campos = cfg.campos.filter((f) => f && f.chave && opsCardInclui(f.operacoes, opAtual));
+  const acoes = cfg.acoes.filter((a) => a && opsCardInclui(a.operacoes, opAtual));
+  if (!campos.length && !acoes.length) return "";
+  const ex = alvo && alvo.extras && typeof alvo.extras === "object" ? alvo.extras : {};
+  let html = "";
+  if (campos.length) {
+    const itens = campos.map((f) => {
+      const chave = String(f.chave || "").trim();
+      const rotulo = escapeHtml(f.rotulo || chave);
+      const temVal = Object.prototype.hasOwnProperty.call(ex, chave);
+      const valor = temVal ? ex[chave] : (f.padrao != null ? f.padrao : "");
+      const tipoCampo = String(f.tipo || "texto").toLowerCase();
+      const attrs = `data-det-campo="extra:${escapeHtml(chave)}" id="epDetExtra_${escapeHtml(tipo)}_${escapeHtml(chave)}"`;
+      if (tipoCampo === "checkbox") {
+        const marcado = valor === true || valor === "true" || valor === 1 || valor === "1";
+        return `<label class="ep-field ep-check-line"><input type="checkbox" ${attrs} ${marcado ? "checked" : ""}> ${rotulo}</label>`;
+      }
+      if (tipoCampo === "select") {
+        const opts = (Array.isArray(f.opcoes) ? f.opcoes : []).map((o) => {
+          const v = String(o);
+          return `<option value="${escapeHtml(v)}"${v === String(valor) ? " selected" : ""}>${escapeHtml(v)}</option>`;
+        }).join("");
+        return `<label class="ep-field"><span>${rotulo}</span><select ${attrs}>${opts}</select></label>`;
+      }
+      if (tipoCampo === "numero") {
+        return `<label class="ep-field"><span>${rotulo}</span><input type="number" step="any" ${attrs} value="${escapeHtml(valor == null ? "" : String(valor))}"></label>`;
+      }
+      return `<label class="ep-field"><span>${rotulo}</span><input type="text" ${attrs} value="${escapeHtml(valor == null ? "" : String(valor))}"></label>`;
+    }).join("");
+    html += `<div class="ep-prop-sec ep-perfil-card-extra"><div class="ep-sec-head"><div class="ep-prop-title">Campos do perfil</div><span class="ep-sec-hint">${escapeHtml((perfilAtivo().nome || "Perfil"))}</span></div><div class="ep-form-grid ep-det-grid">${itens}</div></div>`;
+  }
+  if (acoes.length) {
+    const botoes = acoes.map((a) => {
+      const rot = escapeHtml(a.rotulo || a.acao || a.id || "Ação");
+      return `<button type="button" class="ep-btn small" data-perfil-acao="${escapeHtml(a.id || "")}" title="Ação do perfil ${escapeHtml(perfilAtivo().nome || "")}">${rot}</button>`;
+    }).join("");
+    html += `<div class="ep-det-actions ep-perfil-card-acoes">${botoes}</div>`;
+  }
+  return html;
+}
+function aplicarOcultarCamposCard(box, tipo, cfg) {
+  const lista = (cfg.ocultarCampos || []).map((s) => String(s || "").trim().toLowerCase()).filter(Boolean);
+  if (!lista.length) return;
+  const esconder = (el) => { if (el) { el.style.display = "none"; el.classList.add("ep-campo-oculto"); } };
+  const acharCampo = (campo) => {
+    const el = box.querySelector(`[data-det-campo="${campo}"]`);
+    if (!el) return null;
+    return el.closest(".ep-field") || el.closest("label") || el;
+  };
+  for (const campo of lista) {
+    if (tipo === "poste") {
+      if (campo === "operacao") esconder(box.querySelector("[data-post-op]")?.closest(".ep-prop-sec"));
+      else if (campo === "tipo") esconder(acharCampo("tipo") || box.querySelector("[data-post-tipo]")?.closest(".ep-field"));
+      else if (campo === "sugestao") esconder(box.querySelector(".ep-sug-card"));
+      else if (campo === "estruturas") esconder(box.querySelector(".ep-struct-body")?.closest(".ep-prop-sec"));
+      else if (campo === "anotacao") esconder(box.querySelector('[data-det-acao="resetAnot"]')?.closest(".ep-prop-sec"));
+      else if (campo === "calculo") esconder(box.querySelector("#epDetCalcSec"));
+      else if (campo === "meta" || campo === "coordenadas") esconder(box.querySelector(".ep-det-meta"));
+      else esconder(acharCampo(campo));
+    } else {
+      if (campo === "detalhes") esconder(box.querySelector(".ep-cabo-detalhes"));
+      else if (campo === "retirada") esconder(box.querySelector('[data-det-campo="metragemRemover"]')?.closest(".ep-prop-sec"));
+      else if (campo === "meta") esconder(box.querySelector(".ep-det-meta"));
+      else esconder(acharCampo(campo));
+    }
+  }
+}
+function enxugarCardMinimalista(box, tipo) {
+  box.classList.toggle("ep-card-min", tipo === "poste" || tipo === "cabo");
+  if (tipo !== "poste") return;
+  const sec = box.querySelector('[data-det-acao="resetAnot"]')?.closest("section");
+  if (!sec || sec.parentElement?.tagName === "DETAILS") return;
+  const det = document.createElement("details");
+  det.className = "ep-prop-sec ep-card-fold";
+  det.innerHTML = "<summary>Anotação e cadastro</summary>";
+  sec.parentNode.insertBefore(det, sec);
+  sec.classList.remove("ep-prop-sec");
+  det.appendChild(sec);
+}
+
 function renderDetalhes(focoId) {
   const box = $("#epDetalhesBox");
   if (!box) return;
+  box.classList.remove("ep-card-min");
   const ed = S.editor;
   if (temSelecaoParaCard()) S.sidebarManual = false;
   aplicarSidebarUI();
@@ -1867,22 +2096,14 @@ function renderDetalhes(focoId) {
       : "";
     box.innerHTML = `
       <div class="ep-det-head">
-        <div><span class="ep-det-eyebrow">Poste</span><h3>${escapeHtml(p.id)}</h3></div>
+        <div><span class="ep-det-eyebrow">Poste</span><div class="ep-det-title-row"><h3>${escapeHtml(p.id)}</h3><button type="button" class="ep-btn small ep-det-edit-btn" data-det-acao="renumerar" title="Editar o número deste ponto" aria-label="Editar número do poste">Editar</button></div></div>
         <span class="ep-det-badge ${escapeHtml(String(p.operacao).toLowerCase())}">${escapeHtml(p.operacao)}</span>
       </div>
-      <div class="ep-det-meta">
-        <span class="ep-meta-pill">Código <b>${escapeHtml(p.codigoDescricao)}</b></span>
-        <span class="ep-meta-pill">${escapeHtml(p.tipo)} · ${fmtProp(p.altura, 0)} m</span>
-        <span class="ep-meta-pill">${escapeHtml(p.esforcoTxt)} daN</span>
-        <span class="ep-meta-pill">X ${fmtProp(p.x, 2)} · Y ${fmtProp(p.y, 2)}</span>
-      </div>
-      <div class="ep-det-sub">Bloco DXF <b>${escapeHtml(p.blocoDxf || "—")}</b> · ${p.encontradoNoDxf ? "localizado no DXF" : "fora do DXF"}${p.semDados ? " · sem dados no eProject" : ""}</div>
-      <section class="ep-prop-sec">
-        <div class="ep-sec-head"><div class="ep-prop-title">Operação</div><span class="ep-sec-hint">Ação prevista para o poste</span></div>
+      <section class="ep-prop-sec ep-op-min">
+        <div class="ep-sec-head"><div class="ep-prop-title">Operação</div></div>
         <div class="ep-seg" role="group" aria-label="Operação do poste">
           ${POSTE_OPS.map(([o, d]) => `<button type="button" class="ep-seg-btn${o === opAtual ? " active" : ""}" data-post-op="${escapeHtml(o)}" aria-pressed="${o === opAtual ? "true" : "false"}" title="${escapeHtml(d)}"><i class="ep-seg-dot ${o.toLowerCase()}"></i>${escapeHtml(o)}</button>`).join("")}
         </div>
-        <div class="ep-seg-hint">${escapeHtml(POSTE_OP_DESC[opAtual] || "")}</div>
       </section>
       ${sug}
       <section class="ep-prop-sec">
@@ -1894,21 +2115,18 @@ function renderDetalhes(focoId) {
             <div class="ep-seg" role="group" aria-label="Tipo de poste">
               ${POSTE_TIPOS.map(([t, d]) => `<button type="button" class="ep-seg-btn${t === tipoAtual ? " active" : ""}" data-post-tipo="${escapeHtml(t)}" aria-pressed="${t === tipoAtual ? "true" : "false"}" title="${escapeHtml(d)}">${escapeHtml(t)}</button>`).join("")}
             </div>
-            <div class="ep-seg-hint">${escapeHtml(POSTE_TIPO_DESC[tipoAtual] || "")}</div>
           </div>
-          <div class="ep-field full"><span>Rotação do bloco <small>graus, anti-horário</small></span>
-            <div class="ep-rot-control">
-              <button type="button" class="ep-btn small" data-det-rot="-90" title="Girar 90° no sentido horário">−90°</button>
+          <div class="ep-field full ep-rot-field"><span>Rotação do bloco <small>graus</small></span>
+            <div class="ep-rot-control ep-rot-compact">
               <button type="button" class="ep-btn small" data-det-rot="-15" title="Girar 15° no sentido horário">−15°</button>
               <input type="number" id="epDetPostRot" step="1" value="${rot}" data-det-campo="rotacao" aria-label="Rotação em graus">
               <button type="button" class="ep-btn small" data-det-rot="15" title="Girar 15° no sentido anti-horário">+15°</button>
-              <button type="button" class="ep-btn small" data-det-rot="90" title="Girar 90° no sentido anti-horário">+90°</button>
             </div>
           </div>
         </div>
       </section>
-      <section class="ep-prop-sec">
-        <div class="ep-sec-head"><div class="ep-prop-title">Estruturas</div><span class="ep-sec-hint">Digite e pressione Enter</span></div>
+      <section class="ep-prop-sec ep-struct-sec">
+        <div class="ep-sec-head"><div class="ep-prop-title">Estruturas</div></div>
         ${renderEstruturasPoste(p)}
       </section>
       <section class="ep-prop-sec">
@@ -1928,6 +2146,7 @@ function renderDetalhes(focoId) {
           <button type="button" class="ep-btn small" data-det-acao="centrar" title="Centralizar este poste no desenho">Centralizar no desenho</button>
         </div>
       </section>
+      ${renderPerfilCardExtras("poste", p, opAtual)}
       ${renderCalculoPosteSecao(p)}`;
   } else if (sel.tipo === "trecho") {
     const t = acharTrecho(sel.idx);
@@ -1981,7 +2200,13 @@ function renderDetalhes(focoId) {
           <label class="ep-field"><span>Fases</span><input id="epDetCaboFases" type="text" value="${escapeHtml(t.fases || "")}" data-det-campo="fases"></label>
         </div>
         <div class="ep-cabo-meta">Mapeamento: <b>${escapeHtml(mapaTxt)}</b>${t.textoOriginal ? `<br>Anotação original: <span class="ep-mono">${escapeHtml(t.textoOriginal)}</span>` : ""}</div>
-      </details>`;
+      </details>
+      ${renderPerfilCardExtras("cabo", t, opCaboAtual)}`;
+  }
+  if (S.projeto && (sel.tipo === "poste" || sel.tipo === "trecho")) {
+    const cfgCard = cardPerfilCfg(sel.tipo === "poste" ? "poste" : "cabo");
+    aplicarOcultarCamposCard(box, sel.tipo === "poste" ? "poste" : "cabo", cfgCard);
+    if (cfgCard.minimalista !== false) enxugarCardMinimalista(box, sel.tipo === "poste" ? "poste" : "cabo");
   }
   box.dataset.selKey = chaveSel;
   if (mesmaSelecao) box.scrollTop = scrollAnterior;
@@ -2034,6 +2259,15 @@ function ligarEventosDetalhes(box, sel) {
       aplicarCampoDetalhe("rotacao", inp);
     });
   });
+  box.querySelectorAll("[data-perfil-acao]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!btn.isConnected || !S.selecionado) return;
+      const s = S.selecionado;
+      const tipoAlvo = s.tipo === "poste" ? "poste" : "trecho";
+      const refAlvo = s.tipo === "poste" ? s.numero : s.idx;
+      executarAcaoCardPerfil(btn.dataset.perfilAcao, tipoAlvo, refAlvo);
+    });
+  });
   box.querySelectorAll("[data-det-acao]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const acao = btn.dataset.detAcao;
@@ -2062,6 +2296,11 @@ function ligarEventosDetalhes(box, sel) {
             if (S.selecionado) renderDetalhes();
           }
         }
+      } else if (acao === "renumerar") {
+        if (sel.tipo === "poste") modaisApi?.abrirModalRenumerarPoste(sel.numero);
+      } else if (acao === "calcAuto") {
+        if (sel.tipo === "poste") autoCalcularPoste(sel.numero);
+        else autoCalcularPoste();
       } else if (acao === "calcRodar") {
         rodarCalculo();
       } else if (acao === "calcPorPoste") {
@@ -2094,6 +2333,9 @@ function ligarEventosDetalhes(box, sel) {
     });
     box.querySelector("[data-calc-angulos]")?.addEventListener("change", (ev) => {
       S.calculo.mostrarAngulos = !!ev.target.checked; salvarPreferenciasCalculo(); draw();
+    });
+    box.querySelector("[data-calc-vetor]")?.addEventListener("change", (ev) => {
+      S.calculo.mostrarVetor = !!ev.target.checked; salvarPreferenciasCalculo(); draw();
     });
     ligarEstruturasPoste(box);
   }
@@ -2166,6 +2408,28 @@ function inicializarPainelTexto() {
       const v = sel ? parseInt(sel.value, 10) : 256;
       aplicarCorParcialInline(Number.isFinite(v) && v !== 256 ? v : null);
     });
+    try {
+      const wSalva = Number(localStorage.getItem("neogrid_eproject_textprops_width"));
+      if (Number.isFinite(wSalva) && wSalva >= 280 && wSalva <= 760) box.style.width = wSalva + "px";
+    } catch (e) { /* */ }
+    const alcaResize = $("#epTextoPropsResize");
+    if (alcaResize) {
+      alcaResize.addEventListener("mousedown", (ev) => {
+        ev.preventDefault(); ev.stopPropagation();
+        const r = box.getBoundingClientRect();
+        const wrap = box.parentElement.getBoundingClientRect();
+        box.style.left = (r.left - wrap.left) + "px";
+        box.style.right = "auto";
+        const mover = (e2) => {
+          const maxW = Math.min(760, wrap.width - 24);
+          const w = Math.max(280, Math.min(Math.max(280, maxW), e2.clientX - r.left));
+          box.style.width = w + "px";
+          try { localStorage.setItem("neogrid_eproject_textprops_width", String(Math.round(w))); } catch (e) { /* */ }
+        };
+        const soltar = () => { window.removeEventListener("mousemove", mover); window.removeEventListener("mouseup", soltar); };
+        window.addEventListener("mousemove", mover); window.addEventListener("mouseup", soltar);
+      });
+    }
     const head = $("#epTextoPropsHead");
     if (head) {
       head.addEventListener("mousedown", (ev) => {
@@ -2609,7 +2873,27 @@ function aplicarCorParcialInline(aci) {
   el.focus();
 }
 
+function atualizarBadgeEditando() {
+  const el = $("#epEditandoBadge");
+  if (!el) return;
+  let num = null;
+  if (!layoutAtivo()) {
+    if (S.selecionado && S.selecionado.tipo === "poste" && acharPoste(S.selecionado.numero)) {
+      num = S.selecionado.numero;
+    } else if (S.calculo && S.calculo.selecionado) {
+      const m = /^P(\d+)$/i.exec(String(S.calculo.selecionado));
+      const n = m ? Number(m[1]) : 0;
+      if (n && acharPoste(n)) num = n;
+    }
+  }
+  if (!num) { el.classList.add("hidden"); return; }
+  const txt = $("#epEditandoTexto");
+  if (txt) txt.textContent = "Editando P" + num;
+  el.classList.remove("hidden");
+}
+
 function renderSelectionBar() {
+  atualizarBadgeEditando();
   const bar = $("#epSelectionBar");
   if (!bar) return;
   const sel = S.selecionado;
@@ -2778,6 +3062,7 @@ function salvarPreferenciasCalculo() {
   try {
     localStorage.setItem(LS.calculo, JSON.stringify({
       area: S.calculo.area, mostrarVisual: !!S.calculo.mostrarVisual, mostrarAngulos: !!S.calculo.mostrarAngulos,
+      mostrarVetor: S.calculo.mostrarVetor !== false,
     }));
   } catch (e) { /* */ }
 }
@@ -2912,6 +3197,96 @@ function clicarPosteCalculoPorPoste(numero) {
     renderCalculo(); renderSelectionBar(); if (S.tab === "detalhes") renderDetalhes(); draw();
   }
 }
+function postesVizinhosPoste(numero) {
+  if (!S.projeto) return [];
+  const n = Number(numero);
+  const vistos = new Map();
+  for (const t of S.projeto.trechos || []) {
+    if (!t) continue;
+    const a = Number(t.origem), b = Number(t.destino);
+    let viz = null;
+    if (a === n && b !== n) viz = b;
+    else if (b === n && a !== n) viz = a;
+    if (!viz || !acharPoste(viz)) continue;
+    const peso = String(t.rede || "").toUpperCase() === "BT" ? 2 : 1;
+    if (!vistos.has(viz) || vistos.get(viz) > peso) vistos.set(viz, peso);
+  }
+  return Array.from(vistos.entries()).sort((x, y) => x[1] - y[1] || x[0] - y[0]).map((x) => x[0]);
+}
+
+/* Calculo quase automatico: usa o poste selecionado (ou informado) e monta o vao
+   regulador com os postes vizinhos ligados por cabos no projeto. */
+async function autoCalcularPoste(alvoInicial) {
+  if (!S.projeto) { toast.warning("Cálculo automático", "Analise o projeto antes de calcular."); return; }
+  if (layoutAtivo()) { toast.info("Cálculo automático", "Selecione a aba Modelo para calcular."); return; }
+  if (S.calculo.carregando) return;
+  if (!window.desktop?.eprojectCalcular) {
+    toast.warning("Cálculo automático", "Disponível apenas no app desktop (Tauri).");
+    return;
+  }
+  const selPoste = S.selecionado && S.selecionado.tipo === "poste" ? S.selecionado.numero : null;
+  let alvo = Number(alvoInicial);
+  if (!Number.isInteger(alvo) || alvo <= 0 || !acharPoste(alvo)) {
+    alvo = selPoste && acharPoste(selPoste) ? selPoste : (S.projeto.postes && S.projeto.postes.length ? S.projeto.postes[0].numero : null);
+  }
+  if (!alvo) { toast.info("Cálculo automático", "Nenhum poste encontrado no projeto."); return; }
+  const vizinhos = postesVizinhosPoste(alvo);
+  if (!vizinhos.length) {
+    toast.warning("Cálculo automático", `O poste P${alvo} não tem postes vizinhos ligados por cabos. Use "Escolher vão manualmente".`);
+    return;
+  }
+  const doVao = vizinhos.slice(0, 6);
+  if (S.calculo.porPoste) { S.calculo.porPoste = null; seqCalculoPorPoste++; }
+  const seq = ++seqCalculoPorPoste;
+  S.calculo.carregando = true;
+  S.calculo.erro = null;
+  S.calculo.selecionado = "P" + alvo;
+  S.selecionado = { tipo: "poste", numero: alvo };
+  S.editor.selecionados = new Set([editor.chavePoste(alvo)]);
+  S.editor.dxfSel = null; S.editor.textoSelecionado = null; S.editor.cercaSel = [];
+  S.sidebarManual = false;
+  atualizarSelecaoListas();
+  renderCalculo();
+  renderSelectionBar();
+  if (S.tab === "detalhes" && !detalhesTemFoco()) renderDetalhes();
+  draw();
+  try {
+    const payload = payloadCalculo({ porPoste: { alvo: "P" + alvo, postes: doVao.map((n) => "P" + n) } });
+    const r = await window.desktop.eprojectCalcular(JSON.stringify(payload));
+    if (seq !== seqCalculoPorPoste) return;
+    if (!r || r.ok === false) throw new Error((r && r.error) || "Falha ao calcular");
+    S.calculo.resultado = r;
+    S.calculo.desatualizado = false;
+    S.calculo.carregando = false;
+    const pc = Array.isArray(r.postes) ? r.postes.find((x) => String(x.id || "").toUpperCase() === "P" + alvo) : null;
+    if (pc) {
+      S.calculo.selecionado = "P" + alvo;
+      const partes = [`P${alvo}`, `vão ${doVao.map((n) => "P" + n).join(", ")}`];
+      if (Number.isFinite(Number(pc.r))) partes.push(`R ${fmtCalc(pc.r)} daN`);
+      if (pc.estruturaRecomendada || pc.estruturaSugerida) partes.push(String(pc.estruturaRecomendada || pc.estruturaSugerida));
+      toast.success("Cálculo automático", partes.join(" · "));
+      if (pc.precisaRotacionar && pc.anguloSugerido != null) {
+        toast.info("Rotação sugerida", `P${alvo}: girar ${fmtCalc(pc.anguloSugerido, 1)}°${pc.rotacaoAproveita ? " (aproveita o poste)" : ""}`);
+      }
+    } else {
+      toast.info("Cálculo automático", `Cálculo concluído, mas o poste P${alvo} não retornou resultado.`);
+    }
+  } catch (e) {
+    if (seq !== seqCalculoPorPoste) return;
+    S.calculo.erro = (e && e.message) ? e.message : String(e);
+    S.calculo.resultado = null;
+    toast.error("Cálculo automático", S.calculo.erro);
+  } finally {
+    if (seq === seqCalculoPorPoste) {
+      S.calculo.carregando = false;
+      renderCalculo();
+      renderSelectionBar();
+      if (S.tab === "detalhes" && !detalhesTemFoco()) renderDetalhes();
+      draw();
+    }
+  }
+}
+
 async function rodarCalculo() {
   if (!S.projeto) { toast.warning("Cálculo", "Analise o projeto antes de calcular."); return; }
   if (S.calculo.porPoste) cancelarCalculoPorPoste();
@@ -2956,6 +3331,7 @@ function limparCalculo() {
   S.calculo.desatualizado = false;
   S.calculo.porPoste = null;
   S.calculo.carregando = false;
+  S.calculo.offsets = {};
   renderCalculo();
   renderSelectionBar();
   if (S.tab === "detalhes") renderDetalhes();
@@ -2988,6 +3364,7 @@ function fmtCalc(v, dec) {
   return dec ? n.toFixed(dec) : String(Math.round(n));
 }
 function renderCalculo() {
+  atualizarBadgeEditando();
   const badge = $("#epBadgeCalc");
   const resumoBox = $("#epCalcResumo");
   const lista = $("#epListCalc");
@@ -3289,10 +3666,7 @@ function selecionarTrecho(idx, focar, ev, semDetalhes) {
 
 /* ------------------------------------------------------------- canvas ----- */
 function pontosTrecho(t) {
-  const a = acharPoste(t.origem), b = acharPoste(t.destino);
-  const ini = t.inicio || (a ? [a.x, a.y] : null);
-  const fim = t.fim || (b ? [b.x, b.y] : null);
-  return ini && fim ? [ini, fim] : null;
+  return pontosTrechoProjeto(t, S.projeto);
 }
 function w2s(x, y) { return [S.view.ox + x * S.view.scale, S.view.oy - y * S.view.scale]; }
 function s2w(sx, sy) { return [(sx - S.view.ox) / S.view.scale, (S.view.oy - sy) / S.view.scale]; }
@@ -3519,6 +3893,9 @@ function niceStep(bruto) {
 
 function fundoClaro() { return !!S.mapa.fundoClaro; }
 function corAdaptativa(aci) { return corAciAdaptativa(aci, fundoClaro()); }
+/* Paleta de destaque do NeoCAD alinhada ao tema neutro do NeoGrid. */
+function corDestaqueCanvas() { return fundoClaro() ? "#1f1f23" : "#d9d9de"; }
+function corFundoCanvas(cl) { return (cl != null ? cl : fundoClaro()) ? "#f3f3f4" : "#0b0b0d"; }
 function corPrim(pr, corHl) {
   if (corHl) return corHl;
   if (pr && pr.aci != null && pr.aci !== 256) return corAdaptativa(pr.aci);
@@ -4749,8 +5126,8 @@ function desenharGrips(ctx) {
   ctx.save();
   ctx.lineWidth = 1.2;
   for (const g of grips) {
-    ctx.fillStyle = g.kind === "mid" ? "#38bdf8" : (g.kind === "radius" || g.kind === "center" ? "#4ade80" : "#ffe066");
-    ctx.strokeStyle = "#0b1220";
+    ctx.fillStyle = g.kind === "mid" ? corDestaqueCanvas() : (g.kind === "radius" || g.kind === "center" ? "#34d399" : "#fbbf24");
+    ctx.strokeStyle = corFundoCanvas(fundoClaro());
     ctx.beginPath();
     ctx.rect(g.x - 4.5, g.y - 4.5, 9, 9);
     ctx.fill();
@@ -4763,7 +5140,7 @@ function desenharCaixaTextoLivre(ctx, idx, t, box) {
   const corners = [[box.x0, box.y0], [box.x1, box.y0], [box.x1, box.y1], [box.x0, box.y1]]
     .map(([lx, ly]) => { const w = localParaMundo(t, lx, ly); return w2s(w[0], w[1]); });
   ctx.save();
-  ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 1.2; ctx.setLineDash([5, 3]);
+  ctx.strokeStyle = corDestaqueCanvas(); ctx.lineWidth = 1.2; ctx.setLineDash([5, 3]);
   ctx.beginPath();
   corners.forEach((p, k) => { if (k === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]); });
   ctx.closePath(); ctx.stroke();
@@ -4772,7 +5149,7 @@ function desenharCaixaTextoLivre(ctx, idx, t, box) {
   const yr = box.y1 + off;
   const wL = localParaMundo(t, box.x0, yr), wR = localParaMundo(t, box.x1, yr);
   const pL = w2s(wL[0], wL[1]), pR = w2s(wR[0], wR[1]);
-  ctx.strokeStyle = "#7dd3fc"; ctx.lineWidth = 1.2;
+  ctx.strokeStyle = corDestaqueCanvas(); ctx.lineWidth = 1.2;
   ctx.beginPath(); ctx.moveTo(pL[0], pL[1]); ctx.lineTo(pR[0], pR[1]); ctx.stroke();
   for (let k = 0; k <= 4; k++) {
     const lx = box.x0 + (box.x1 - box.x0) * (k / 4);
@@ -4786,7 +5163,7 @@ function desenharCaixaTextoLivre(ctx, idx, t, box) {
     const wpt = localParaMundo(t, lx, yr);
     const scr = w2s(wpt[0], wpt[1]);
     const active = edge === "left" ? box.ha !== "left" : box.ha !== "right";
-    ctx.fillStyle = active ? "#38bdf8" : "#64748b";
+    ctx.fillStyle = active ? corDestaqueCanvas() : "#8b8b93";
     ctx.strokeStyle = "#0b1220"; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.rect(scr[0] - 4.5, scr[1] - 4.5, 9, 9); ctx.fill(); ctx.stroke();
     if (S.picks && S.picks.textoHandles) S.picks.textoHandles.push({ idx, edge, x: scr[0], y: scr[1] });
@@ -4847,7 +5224,7 @@ function desenharReguaTextoDxf(ctx, entIdx, primIdx, pr) {
   ctx.setLineDash([]);
   const yR = yTop + off;
   const pL = pw(x0, yR), pR = pw(x1, yR);
-  ctx.strokeStyle = "#7dd3fc"; ctx.lineWidth = 1.2;
+  ctx.strokeStyle = corDestaqueCanvas(); ctx.lineWidth = 1.2;
   ctx.beginPath(); ctx.moveTo(pL[0], pL[1]); ctx.lineTo(pR[0], pR[1]); ctx.stroke();
   for (let k = 0; k <= 4; k++) {
     const lx = x0 + (x1 - x0) * (k / 4);
@@ -4855,7 +5232,7 @@ function desenharReguaTextoDxf(ctx, entIdx, primIdx, pr) {
     ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
   }
   const add = (edge, p) => {
-    ctx.fillStyle = "#38bdf8"; ctx.strokeStyle = "#0b1220"; ctx.lineWidth = 1;
+    ctx.fillStyle = corDestaqueCanvas(); ctx.strokeStyle = corFundoCanvas(fundoClaro()); ctx.lineWidth = 1;
     ctx.beginPath(); ctx.rect(p[0] - 4.5, p[1] - 4.5, 9, 9); ctx.fill(); ctx.stroke();
     if (S.picks && S.picks.textoHandles) {
       S.picks.textoHandles.push({ escopo: "dxf", entIdx, primIdx, edge, x: p[0], y: p[1] });
@@ -4923,7 +5300,7 @@ function assinaturaFundo() {
 function desenharFundo(bctx, cl) {
   const c = S.canvas;
   const layout = layoutAtivo();
-  bctx.fillStyle = cl ? "#f3f4f2" : "#080d14";
+  bctx.fillStyle = corFundoCanvas(cl);
   bctx.fillRect(0, 0, c.w, c.h);
   if (S.projeto && !layout) desenharMapa(bctx, S.projeto, S.view, c.w, c.h, S.mapa, S.tiles);
   if (!layout) desenharBaseFundo(bctx);
@@ -4973,6 +5350,32 @@ function desenharFundo(bctx, cl) {
   desenharArruamento(bctx);
 }
 
+/* Cache offscreen por viewport: evita redesenhar o Model inteiro para cada
+   viewport a cada frame. Layouts com varios viewports reutilizam o bitmap
+   enquanto viewport/modelo/escala nao mudam. */
+const VP_CACHE = new Map();
+const VP_CACHE_MAX = 18;
+function chaveCacheViewport(vp, rw, rh, cl) {
+  const ed = S.editor || {};
+  return [
+    S._projToken || 0, S.projeto ? (S.projeto._desenhoRev || 0) : 0,
+    S.projeto ? (S.projeto._blocosRev || 0) : 0,
+    ed ? (ed.histIdx || 0) : 0, ed && ed.historico ? ed.historico.length : 0,
+    S.calculo && S.calculo.resultado ? 1 : 0,
+    S.calculo && S.calculo.mostrarVetor !== false ? 1 : 0,
+    S.calculo && S.calculo.offsets ? JSON.stringify(S.calculo.offsets) : "",
+    Math.round(rw * 100) / 100, Math.round(rh * 100) / 100,
+    Math.round((Number(S.view.scale) || 0) * 100000) / 100000,
+    Math.round((Number(vp.w) || 0) * 1000) / 1000, Math.round((Number(vp.h) || 0) * 1000) / 1000,
+    Math.round((Number(vp.cx) || 0) * 10000) / 10000, Math.round((Number(vp.cy) || 0) * 10000) / 10000,
+    Math.round((Number(vp.alturaModelo) || 0) * 10000) / 10000,
+    cl ? 1 : 0, ed.mostrarDesenho !== false ? 1 : 0,
+    Array.from(ed.layersOcultas || []).sort().join(","),
+    JSON.stringify(ed.filtros || {}),
+    (ed.desenhoExtra || []).length,
+    S.canvas ? S.canvas.dpr : 1,
+  ].join("|");
+}
 function desenharConteudoModeloEmViewport(ctx, vp, cl) {
   if (!S.projeto || !vp || vp.ligado === false) return;
   const w = Number(vp.w), h = Number(vp.h);
@@ -4985,72 +5388,87 @@ function desenharConteudoModeloEmViewport(ctx, vp, cl) {
   const rw = Math.abs(p2[0] - p1[0]), rh = Math.abs(p2[1] - p1[1]);
   if (rw < 1 || rh < 1) return;
   if (x1 > c.w || y1 > c.h || x1 + rw < 0 || y1 + rh < 0) return;
-  const escala = h / altura; // unidades de papel por unidade do Model
-  const scale = S.view.scale * escala;
-  const centro = w2s(vp.x, vp.y);
-  const view = {
-    scale,
-    ox: centro[0] - (Number(vp.cx) || 0) * scale,
-    oy: centro[1] + (Number(vp.cy) || 0) * scale,
-  };
-  const viewOrig = S.view;
-  const picksOrig = S.picks;
+  const dpr = Math.min(2, Number(c.dpr) || 1);
+  const chave = chaveCacheViewport(vp, rw, rh, cl);
+  let cache = VP_CACHE.get(chave);
+  if (!cache) {
+    const cv = document.createElement("canvas");
+    cv.width = Math.max(1, Math.round(rw * dpr));
+    cv.height = Math.max(1, Math.round(rh * dpr));
+    const vctx = cv.getContext("2d");
+    vctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const escala = h / altura;
+    const scale = S.view.scale * escala;
+    const view = { scale, ox: rw / 2 - (Number(vp.cx) || 0) * scale, oy: rh / 2 + (Number(vp.cy) || 0) * scale };
+    const viewOrig = S.view;
+    const picksOrig = S.picks;
+    S.view = view;
+    S.picks = { postes: [], removidos: [], cabos: [], anotacoes: [], anotCabo: [], anotDxf: [], grips: [], textos: [], textoHandles: [], entidades: [] };
+    try {
+      vctx.fillStyle = corFundoCanvas(cl);
+      vctx.fillRect(0, 0, rw, rh);
+      if (S.editor.mostrarDesenho !== false) {
+        desenharEntidadesDxf(vctx, S.projeto.desenho, false, "fundo", false);
+      }
+      for (const bg of S.editor.desenhoExtra || []) {
+        desenharEntidadesDxf(vctx, bg.desenho || [], false, "fundo", false);
+      }
+      desenharArruamento(vctx);
+      if (S.editor.mostrarDesenho !== false) {
+        desenharEntidadesDxf(vctx, S.projeto.desenho, false, "overlay");
+      }
+      desenharCalculoOverlay(vctx, cl);
+      const infoCabos = contextoAnotacoesCabos(S.projeto.trechos);
+      for (let ti = 0; ti < S.projeto.trechos.length; ti++) {
+        const t = S.projeto.trechos[ti];
+        const pts = pontosTrecho(t);
+        if (!pts) continue;
+        const infoCabo = infoCabos.get(t) || { indice: 0, totalMt: 0, totalBt: 0, mostrarMetragem: true };
+        const dxw = pts[1][0] - pts[0][0], dyw = pts[1][1] - pts[0][1];
+        const compw = Math.hypot(dxw, dyw) || 1;
+        const idxLinha = Number(infoCabo.indice) || 0;
+        const desloc = idxLinha * 0.35;
+        const nxw = t.rede === "MT" ? -dyw / compw : dyw / compw;
+        const nyw = t.rede === "MT" ? dxw / compw : -dxw / compw;
+        const wA = [pts[0][0] + nxw * desloc, pts[0][1] + nyw * desloc];
+        const wB = [pts[1][0] + nxw * desloc, pts[1][1] + nyw * desloc];
+        const a = w2s(wA[0], wA[1]), b = w2s(wB[0], wB[1]);
+        let cor = t.rede === "MT" ? corAciAdaptativa(1, cl) : corAciAdaptativa(3, cl);
+        const instalando = t.operacao === "Instalando" || t.operacao === "Substituindo" || t.operacao === "Realocando";
+        vctx.save();
+        vctx.lineCap = "round";
+        vctx.strokeStyle = cor;
+        vctx.lineWidth = 2;
+        vctx.setLineDash(instalando ? [7, 5] : []);
+        vctx.beginPath();
+        vctx.moveTo(a[0], a[1]); vctx.lineTo(b[0], b[1]); vctx.stroke();
+        vctx.restore();
+        if (!t.anotacaoOriginal) {
+          desenharAnotacaoCabo(vctx, t, pts[0], pts[1], false, false, infoCabo, ti);
+        }
+      }
+      for (const p of S.projeto.postes) desenharPoste(vctx, p);
+      desenharTextosLivres(vctx);
+    } finally {
+      S.view = viewOrig;
+      S.picks = picksOrig;
+    }
+    cache = cv;
+    VP_CACHE.set(chave, cache);
+    if (VP_CACHE.size > VP_CACHE_MAX) {
+      const primeira = VP_CACHE.keys().next().value;
+      VP_CACHE.delete(primeira);
+    }
+  } else {
+    // LRU simples: renova a posicao da entrada usada.
+    VP_CACHE.delete(chave); VP_CACHE.set(chave, cache);
+  }
   ctx.save();
   ctx.beginPath();
   ctx.rect(x1, y1, rw, rh);
   ctx.clip();
-  ctx.fillStyle = cl ? "#ffffff" : "#0a1019";
-  ctx.fillRect(x1, y1, rw, rh);
-  S.view = view;
-  S.picks = { postes: [], removidos: [], cabos: [], anotacoes: [], anotCabo: [], anotDxf: [], grips: [], textos: [], textoHandles: [], entidades: [] };
-  try {
-    if (S.editor.mostrarDesenho !== false) {
-      desenharEntidadesDxf(ctx, S.projeto.desenho, false, "fundo", false);
-    }
-    for (const bg of S.editor.desenhoExtra || []) {
-      desenharEntidadesDxf(ctx, bg.desenho || [], false, "fundo", false);
-    }
-    desenharArruamento(ctx);
-    if (S.editor.mostrarDesenho !== false) {
-      desenharEntidadesDxf(ctx, S.projeto.desenho, false, "overlay");
-    }
-    const infoCabos = contextoAnotacoesCabos(S.projeto.trechos);
-    for (let ti = 0; ti < S.projeto.trechos.length; ti++) {
-      const t = S.projeto.trechos[ti];
-      const pts = pontosTrecho(t);
-      if (!pts) continue;
-      const infoCabo = infoCabos.get(t) || { indice: 0, totalMt: 0, totalBt: 0, mostrarMetragem: true };
-      const dxw = pts[1][0] - pts[0][0], dyw = pts[1][1] - pts[0][1];
-      const compw = Math.hypot(dxw, dyw) || 1;
-      const idxLinha = Number(infoCabo.indice) || 0;
-      const desloc = idxLinha * 0.35;
-      const nxw = t.rede === "MT" ? -dyw / compw : dyw / compw;
-      const nyw = t.rede === "MT" ? dxw / compw : -dxw / compw;
-      const wA = [pts[0][0] + nxw * desloc, pts[0][1] + nyw * desloc];
-      const wB = [pts[1][0] + nxw * desloc, pts[1][1] + nyw * desloc];
-      const a = w2s(wA[0], wA[1]), b = w2s(wB[0], wB[1]);
-      let cor = t.rede === "MT" ? corAciAdaptativa(1, cl) : corAciAdaptativa(3, cl);
-      const instalando = t.operacao === "Instalando" || t.operacao === "Substituindo" || t.operacao === "Realocando";
-      ctx.save();
-      ctx.lineCap = "round";
-      ctx.strokeStyle = cor;
-      ctx.lineWidth = 2;
-      ctx.setLineDash(instalando ? [7, 5] : []);
-      ctx.beginPath();
-      ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
-      ctx.restore();
-      if (!t.anotacaoOriginal) {
-        desenharAnotacaoCabo(ctx, t, pts[0], pts[1], false, false, infoCabo, ti);
-      }
-    }
-    for (const p of S.projeto.postes) desenharPoste(ctx, p);
-    desenharTextosLivres(ctx);
-    desenharCalculoOverlay(ctx, cl);
-  } finally {
-    S.view = viewOrig;
-    S.picks = picksOrig;
-    ctx.restore();
-  }
+  ctx.drawImage(cache, x1, y1, rw, rh);
+  ctx.restore();
 }
 
 /* ------------------------------------------- visualizacao do calculo ------ */
@@ -5116,13 +5534,67 @@ function desenharSelecaoCalculoPorPoste(ctx, cl) {
     ctx.fillText(rotulo, sp[0] + 15, sp[1] - 13);
   };
   if (pp.alvo) marcar(pp.alvo, cl ? "#b45309" : "#fbbf24", `Alvo P${pp.alvo}`);
-  (pp.postes || []).forEach((n, i) => marcar(n, cl ? "#0369a1" : "#38bdf8", `${i + 1}º P${n}`));
+  (pp.postes || []).forEach((n, i) => marcar(n, corDestaqueCanvas(), `${i + 1}º P${n}`));
   ctx.restore();
 }
+function offsetRotuloCalculo(key) {
+  const o = S.calculo && S.calculo.offsets && S.calculo.offsets[key];
+  return Array.isArray(o) ? [Number(o[0]) || 0, Number(o[1]) || 0] : [0, 0];
+}
+function pickRotuloCalculo(sx, sy) {
+  const lista = (S.picks && S.picks.calculoLabels) || [];
+  for (let i = lista.length - 1; i >= 0; i--) {
+    const r = lista[i];
+    if (!r) continue;
+    if (sx >= r.x1 && sx <= r.x2 && sy >= r.y1 && sy <= r.y2) return r;
+  }
+  return null;
+}
+/* Rotulos do calculo ficam abaixo das anotacoes no desenho: se o clique cair
+   sobre uma anotacao/texto do projeto, ele pertence a anotacao, nao ao calculo. */
+function bloqueiaRotuloCalculo(sx, sy) {
+  if (pickTextoAt(sx, sy) || pickAnotacaoDxfAt(sx, sy) || pickAnotCaboAt(sx, sy)) return true;
+  const anots = (S.picks && S.picks.anotacoes) || [];
+  for (const a of anots) {
+    if (a && sx >= a.x1 && sx <= a.x2 && sy >= a.y1 && sy <= a.y2) return true;
+  }
+  return false;
+}
+
 function desenharCalculoOverlay(ctx, cl) {
   const calc = S.calculo;
   const r = calc && calc.resultado;
   if (!r || !Array.isArray(r.postes) || !r.postes.length || !S.projeto) return;
+  calc.offsets = calc.offsets || {};
+  const rotuloCalc = (key, texto, x, y, h, cor, opts) => {
+    if (texto == null || texto === "") return;
+    const off = offsetRotuloCalculo(key);
+    const px = x + off[0], py = y + off[1];
+    desenharTextoMundo(ctx, texto, px, py, h, cor, opts);
+    const capPx = Math.abs(h) * S.view.scale;
+    if (!(capPx >= 3.0 && capPx <= 380) || !S.picks) return;
+    const o = opts || {};
+    const linhas = o.linhas || String(texto).split(/\r?\n/);
+    if (!linhas.length) return;
+    const fontPx = Math.max(6, capPx / FATOR_CAP_ARIAL);
+    const peso = o.weight || (o.bold ? "700" : "600");
+    ctx.save();
+    ctx.font = peso + " " + fontPx.toFixed(1) + "px " + (o.family || FONT_UI);
+    let maxW = 0;
+    for (const ln of linhas) maxW = Math.max(maxW, ctx.measureText(ln).width);
+    ctx.restore();
+    const lh = o.lhPx != null ? o.lhPx : capPx * 1.35;
+    const totalH = Math.max(capPx, (linhas.length - 1) * lh + capPx);
+    const haRaw = String(o.halign || "left").toLowerCase();
+    const ha = haRaw === "center" || haRaw === "middle" ? "center" : haRaw === "right" ? "right" : "left";
+    const vaRaw = String(o.valign || "alphabetic").toLowerCase();
+    const va = vaRaw === "top" ? "top" : (vaRaw === "middle" || vaRaw === "center") ? "middle" : vaRaw === "bottom" ? "bottom" : "alphabetic";
+    const [sx, sy] = w2s(px, py);
+    let x1 = sx; if (ha === "center") x1 = sx - maxW / 2; else if (ha === "right") x1 = sx - maxW;
+    let y1 = sy; if (va === "top") y1 = sy; else if (va === "middle") y1 = sy - totalH / 2; else if (va === "bottom") y1 = sy - totalH; else y1 = sy - capPx;
+    if (!S.picks.calculoLabels) S.picks.calculoLabels = [];
+    S.picks.calculoLabels.push({ key, x1: x1 - 4, y1: y1 - 3, x2: x1 + maxW + 4, y2: y1 + totalH + 3 });
+  };
   const porId = new Map();
   for (const p of S.projeto.postes) porId.set("P" + p.numero, p);
   const posDe = (id) => {
@@ -5153,6 +5625,8 @@ function desenharCalculoOverlay(ctx, cl) {
   const tramoIdx = new Map();
   (r.tramos || []).forEach((t, i) => tramoIdx.set(t.id, i));
   const tramoPorId = new Map((r.tramos || []).map((t) => [t.id, t]));
+  let selPosteId = calc.selecionado ? String(calc.selecionado).toUpperCase() : "";
+  if (!selPosteId && S.selecionado && S.selecionado.tipo === "poste") selPosteId = "P" + S.selecionado.numero;
 
   if (calc.mostrarVisual !== false) {
     // Linhas dos vaos (CS_CALCULO_VISUAL)
@@ -5191,16 +5665,16 @@ function desenharCalculoOverlay(ctx, cl) {
         ctx.lineWidth = Math.max(1.3, Math.min(4.5, Math.min(0.04 * escala, 0.08) * S.view.scale + 0.8));
         ctx.lineCap = "round";
         ctx.beginPath(); ctx.moveTo(sa[0], sa[1]); ctx.lineTo(sb[0], sb[1]); ctx.stroke();
-        const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2 + Math.min(0.4 * escala, 0.8);
-        desenharTextoMundo(ctx, rotulo, mx, my, Math.min(0.7 * escala, 1.5), cor, { halign: "center", valign: "bottom" });
+        const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2 + Math.min(0.25 * escala, 0.5);
+        rotuloCalc("vao:" + key, rotulo, mx, my, Math.min(0.4 * escala, 0.9), cor, { halign: "center", valign: "bottom" });
       }
     }
     // Circulos/textos dos postes (CS_CALCULO_VISUAL)
-    const raio = Math.min(0.7 * escala, 2.0);
-    const altPoste = Math.min(0.9 * escala, 2.0);
-    const altDet = Math.min(0.7 * escala, 1.5);
-    const gapAc = Math.min(0.4 * escala, 0.8);
-    const gapAb = Math.min(0.2 * escala, 0.5);
+    const raio = Math.min(0.55 * escala, 1.5);
+    const altPoste = Math.min(0.5 * escala, 1.05);
+    const altDet = Math.min(0.38 * escala, 0.8);
+    const gapAc = Math.min(0.28 * escala, 0.55);
+    const gapAb = Math.min(0.14 * escala, 0.35);
     for (const pc of r.postes) {
       const p = posDe(pc.id);
       if (!p) continue;
@@ -5208,25 +5682,99 @@ function desenharCalculoOverlay(ctx, cl) {
       const corAci = Number(viz.cor) || 2;
       const cor = calcCorAci(corAci, cl);
       const arc = w2s(p[0], p[1]);
-      const rp = Math.max(3.5, raio * S.view.scale);
+      const rp = Math.max(3, raio * S.view.scale);
+      const ehAlvo = String(pc.id || "").toUpperCase() === selPosteId;
       ctx.strokeStyle = cor;
-      ctx.lineWidth = 1.4;
+      ctx.lineWidth = ehAlvo ? 1.7 : 1.15;
       ctx.beginPath(); ctx.arc(arc[0], arc[1], rp, 0, Math.PI * 2); ctx.stroke();
-      if (calc.selecionado && String(calc.selecionado).toUpperCase() === String(pc.id).toUpperCase()) {
+      if (ehAlvo) {
         ctx.strokeStyle = calcCorAci(7, cl);
-        ctx.lineWidth = 1.6;
-        ctx.beginPath(); ctx.arc(arc[0], arc[1], rp * 1.7, 0, Math.PI * 2); ctx.stroke();
+        ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.arc(arc[0], arc[1], rp * 1.55, 0, Math.PI * 2); ctx.stroke();
       }
-      if (viz.texto) desenharTextoMundo(ctx, viz.texto, p[0], p[1] + raio + gapAc, altPoste, cor, { halign: "center", valign: "bottom" });
-      if (viz.detalhe) desenharTextoMundo(ctx, viz.detalhe, p[0], p[1] - raio - gapAb, altDet, calcCorAci(Number(viz.corDetalhe) || corAci, cl), { halign: "center", valign: "top" });
+      // Enquanto ha um poste selecionado, so ele mostra texto/detalhe no
+      // desenho; os demais ficam compactos (anel colorido) para nao poluir.
+      if (!selPosteId || ehAlvo) {
+        const gapBaixo = Math.max(raio + gapAc, 18 / Math.max(1e-6, S.view.scale));
+        const gapCima = Math.max(raio + gapAb, 15 / Math.max(1e-6, S.view.scale));
+        if (viz.texto) rotuloCalc("poste:" + pc.id + ":texto", viz.texto, p[0], p[1] + gapBaixo, ehAlvo ? altPoste * 1.15 : altPoste, cor, { halign: "center", valign: "bottom" });
+        if (viz.detalhe) rotuloCalc("poste:" + pc.id + ":detalhe", viz.detalhe, p[0], p[1] - gapCima, ehAlvo ? altDet * 1.15 : altDet, calcCorAci(Number(viz.corDetalhe) || corAci, cl), { halign: "center", valign: "top" });
+      }
     }
     ctx.restore();
   }
 
-  // Marca do poste selecionado / angulos (CS_POSTE_EDITANDO)
+  // Diagrama vetorial no desenho (forcas dos cabos + resultante R).
+  if (calc.mostrarVetor !== false) {
+    let selVetor = calc.selecionado ? String(calc.selecionado).toUpperCase() : "";
+    if (!selVetor && S.selecionado && S.selecionado.tipo === "poste") selVetor = "P" + S.selecionado.numero;
+    const alvosVetor = [];
+    if (selVetor) {
+      const pcSel = r.postes.find((x) => String(x.id || "").toUpperCase() === selVetor);
+      if (pcSel && Array.isArray(pcSel.forcas) && pcSel.forcas.length) alvosVetor.push(pcSel);
+    }
+    if (!alvosVetor.length) {
+      for (const pc of r.postes) if (Array.isArray(pc.forcas) && pc.forcas.length) alvosVetor.push(pc);
+    }
+    ctx.save();
+    for (const pc of alvosVetor) {
+      const centro = posDe(pc.id);
+      if (!centro) continue;
+      const sp = w2s(centro[0], centro[1]);
+      const forcasV = (pc.forcas || []).filter((f) => f && Number(f.forca) > 0);
+      if (!forcasV.length) continue;
+      const maxF = Math.max(1, ...forcasV.map((f) => Number(f.forca) || 0));
+      const basePx = Math.max(18, Math.min(30, S.view.scale * 3));
+      const spanPx = Math.max(26, Math.min(54, S.view.scale * 6));
+      const seta = (angDeg, lenPx, cor, largura) => {
+        const rad = (Number(angDeg) || 0) * Math.PI / 180;
+        const dx = Math.cos(rad), dy = -Math.sin(rad);
+        const x1 = sp[0] + dx * 4, y1 = sp[1] + dy * 4;
+        const x2 = sp[0] + dx * lenPx, y2 = sp[1] + dy * lenPx;
+        const nx = -dy, ny = dx;
+        const cab = Math.min(9, Math.max(5, largura * 3));
+        ctx.strokeStyle = cor;
+        ctx.fillStyle = cor;
+        ctx.lineWidth = largura;
+        ctx.lineCap = "round";
+        ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(x2 - dx * cab + nx * cab * 0.45, y2 - dy * cab + ny * cab * 0.45);
+        ctx.lineTo(x2 - dx * cab - nx * cab * 0.45, y2 - dy * cab - ny * cab * 0.45);
+        ctx.closePath(); ctx.fill();
+        return [x2, y2, dx, dy];
+      };
+      const corForca = cl ? "#1d4ed8" : "#38bdf8";
+      const corR = cl ? "#b91c1c" : "#f87171";
+      for (const f of forcasV) {
+        const len = basePx + spanPx * Math.min(1.25, (Number(f.forca) || 0) / maxF);
+        const tip = seta(f.angulo, len, corForca, 1.8);
+        if (S.view.scale > 0.08 || selVetor) {
+          ctx.font = "700 10px " + FONT_UI;
+          ctx.textAlign = "center"; ctx.textBaseline = "middle";
+          ctx.fillStyle = corForca;
+          ctx.fillText(String(f.nome || "F"), tip[0] + tip[2] * 10, tip[1] + tip[3] * 10);
+        }
+      }
+      if (Number(pc.r) > 0) {
+        const lenR = basePx + spanPx * Math.min(1.4, (Number(pc.r) || 0) / maxF);
+        const tip = seta(pc.rumo, lenR, corR, 2.5);
+        if (S.view.scale > 0.08 || selVetor) {
+          ctx.font = "800 11px " + FONT_UI;
+          ctx.textAlign = "center"; ctx.textBaseline = "middle";
+          ctx.fillStyle = corR;
+          ctx.fillText("R", tip[0] + tip[2] * 11, tip[1] + tip[3] * 11);
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  // Angulos e direcoes do poste selecionado/calculado (CS_POSTE_EDITANDO).
+  // O indicador "Editando Px" fica no badge do topo do canvas, nao no desenho.
   if (calc.mostrarAngulos !== false) {
-    let selId = calc.selecionado ? String(calc.selecionado).toUpperCase() : "";
-    if (!selId && S.selecionado && S.selecionado.tipo === "poste") selId = "P" + S.selecionado.numero;
+    const selId = selPosteId;
     if (!selId) return;
     const pc = r.postes.find((x) => String(x.id).toUpperCase() === selId);
     if (!pc) return;
@@ -5239,15 +5787,7 @@ function desenharCalculoOverlay(ctx, cl) {
       const bb = bl && bl.bbox;
       if (bb) raioPoste = Math.max(1.2, Math.min(4.0, Math.max(bb[2] - bb[0], bb[3] - bb[1]) / 2));
     }
-    const cMag = corAciAdaptativa(6, cl);
-    const sc = w2s(centro[0], centro[1]);
-    ctx.save();
-    ctx.strokeStyle = cMag;
-    ctx.lineWidth = 1.6;
-    ctx.beginPath(); ctx.arc(sc[0], sc[1], Math.max(5, raioPoste * S.view.scale), 0, Math.PI * 2); ctx.stroke();
-    const hEdit = Math.max(1.2, Math.min(raioPoste * 0.35, 2.2));
-    desenharTextoMundo(ctx, "EDITANDO " + selId, centro[0], centro[1] + raioPoste * 1.15, hEdit, cMag, { halign: "center", valign: "bottom" });
-    const hDir = Math.max(1.0, Math.min(raioPoste * 0.22, 1.4));
+    const hDir = Math.max(0.7, Math.min(raioPoste * 0.16, 1.0));
     const dirsAtivas = (pc.dirs || []).filter((d) => d.vizinho && (d.cabos || []).length > 0);
     for (let i = 0; i < dirsAtivas.length; i++) {
       const d = dirsAtivas[i];
@@ -5269,8 +5809,8 @@ function desenharCalculoOverlay(ctx, cl) {
       const desloc = hDir * 0.75;
       const lx = centro[0] + dx * distLab - dy * desloc;
       const ly = centro[1] + dy * distLab + dx * desloc;
-      const rot = "F" + (i + 1) + " -> " + vizId + " -> " + calcNum(d.ang, 1) + "° -> " + calcNum(Number(d.vaoOriginal) > 0 ? d.vaoOriginal : d.vao) + " m";
-      desenharTextoMundo(ctx, rot, lx, ly, hDir, cor, { halign: "left", valign: "middle" });
+      const rot = "F" + (i + 1) + " → " + vizId + " · " + calcNum(d.ang, 1) + "° · " + calcNum(Number(d.vaoOriginal) > 0 ? d.vaoOriginal : d.vao) + " m";
+      rotuloCalc("dir:" + selId + ":" + i, rot, lx, ly, hDir, cor, { halign: "left", valign: "middle" });
     }
     if (dirsAtivas.length >= 2) {
       const a1 = ((Number(dirsAtivas[0].ang) || 0) % 360 + 360) % 360;
@@ -5297,7 +5837,7 @@ function desenharCalculoOverlay(ctx, cl) {
         const lx = centro[0] + Math.cos(mid) * (rArc + hDir * 1.1);
         const ly = centro[1] + Math.sin(mid) * (rArc + hDir * 1.1);
         const texto = "ângulo " + calcNum(interno, 1) + "° · deflexão " + calcNum(180 - interno, 1) + "°";
-        desenharTextoMundo(ctx, texto, lx, ly, hDir, cAmarelo, { halign: "center", valign: "middle" });
+        rotuloCalc("ang:" + selId, texto, lx, ly, hDir, cAmarelo, { halign: "center", valign: "middle" });
       }
     }
     ctx.restore();
@@ -5477,7 +6017,7 @@ function desenharPreviaCerca(ctx, cl) {
     const seq = pts.concat([pt]);
     const sp = seq.map((q) => w2s(q[0], q[1]));
     ctx.save();
-    ctx.strokeStyle = "#38bdf8";
+    ctx.strokeStyle = corDestaqueCanvas();
     ctx.lineWidth = 1.8;
     ctx.setLineDash([7, 4]);
     ctx.beginPath();
@@ -5486,7 +6026,7 @@ function desenharPreviaCerca(ctx, cl) {
     ctx.setLineDash([]);
     for (let i = 0; i < pts.length; i++) {
       const q = sp[i];
-      ctx.fillStyle = i === pts.length - 1 ? "#ffe066" : "#38bdf8";
+      ctx.fillStyle = i === pts.length - 1 ? "#fbbf24" : corDestaqueCanvas();
       ctx.strokeStyle = "#0b1220"; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.arc(q[0], q[1], 3.4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     }
@@ -5513,7 +6053,7 @@ function desenharPreviaCerca(ctx, cl) {
     ctx.save();
     const janela = cm.x2 >= cm.x1;
     ctx.fillStyle = janela ? "rgba(56,189,248,0.10)" : "rgba(74,222,128,0.10)";
-    ctx.strokeStyle = janela ? "#38bdf8" : "#4ade80";
+    ctx.strokeStyle = janela ? corDestaqueCanvas() : "#34d399";
     ctx.lineWidth = 1; ctx.setLineDash(janela ? [] : [5, 4]);
     ctx.fillRect(x, y, w, h); ctx.strokeRect(x + 0.5, y + 0.5, w, h);
     ctx.restore();
@@ -5546,7 +6086,7 @@ function desenharPreviaDesenho(ctx, cl) {
   const sp = (p) => w2s(p[0], p[1]);
   let info = "";
   ctx.save();
-  ctx.strokeStyle = "#38bdf8";
+  ctx.strokeStyle = corDestaqueCanvas();
   ctx.lineWidth = 1.6;
   ctx.setLineDash([6, 4]);
   ctx.beginPath();
@@ -5651,7 +6191,7 @@ function desenharDANOverlay(ctx, cl) {
     if (!s || !s.a || !s.b) continue;
     const a = w2s(s.a[0], s.a[1]), b = w2s(s.b[0], s.b[1]);
     ctx.save();
-    ctx.strokeStyle = cl ? "#0369a1" : "#38bdf8";
+    ctx.strokeStyle = corDestaqueCanvas();
     ctx.lineWidth = 2.2;
     ctx.setLineDash([6, 4]);
     ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
@@ -5719,7 +6259,7 @@ function desenharAncorasBlocos(ctx, cl) {
     const [sx, sy] = w2s(ent.insercao[0], ent.insercao[1]);
     if (sx < -20 || sx > S.canvas.w + 20 || sy < -20 || sy > S.canvas.h + 20) continue;
     ctx.strokeStyle = "#22d3ee";
-    ctx.fillStyle = cl ? "#ffffff" : "#0b1220";
+    ctx.fillStyle = cl ? "#f3f3f4" : "#0b0b0d";
     ctx.lineWidth = 1.2;
     ctx.beginPath(); ctx.arc(sx, sy, 4.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     ctx.beginPath();
@@ -5761,7 +6301,7 @@ function desenharViewportAtivoOverlay(ctx) {
   const r = retanguloViewportTela(info.pr);
   const cl = fundoClaro();
   ctx.save();
-  ctx.strokeStyle = cl ? "#0369a1" : "#38bdf8";
+  ctx.strokeStyle = corDestaqueCanvas();
   ctx.lineWidth = 2.4;
   ctx.setLineDash([8, 4]);
   ctx.strokeRect(r.x1 + 1, r.y1 + 1, Math.max(1, r.x2 - r.x1 - 2), Math.max(1, r.y2 - r.y1 - 2));
@@ -5793,6 +6333,7 @@ function desenharOverlay(ctx, cl) {
   S.picks.grips = [];
   S.picks.textos = [];
   S.picks.textoHandles = [];
+  S.picks.calculoLabels = [];
   if (S._picksFundo) {
     S.picks.entidades = (S._picksFundo.entidades || []).slice();
     S.picks.grips = (S._picksFundo.grips || []).slice();
@@ -5809,7 +6350,7 @@ function desenharOverlay(ctx, cl) {
       const rx = Math.min(a[0], b[0]), ry = Math.min(a[1], b[1]);
       const rw = Math.abs(b[0] - a[0]), rh = Math.abs(b[1] - a[1]);
       ctx.save();
-      ctx.fillStyle = "rgba(56,189,248,0.10)"; ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 1.2;
+      ctx.fillStyle = "rgba(56,189,248,0.10)"; ctx.strokeStyle = corDestaqueCanvas(); ctx.lineWidth = 1.2;
       ctx.setLineDash([6, 4]);
       ctx.fillRect(rx, ry, rw, rh); ctx.strokeRect(rx + 0.5, ry + 0.5, rw, rh);
       ctx.restore();
@@ -5822,7 +6363,7 @@ function desenharOverlay(ctx, cl) {
       const x = Math.min(mqL.x1, mqL.x2), y = Math.min(mqL.y1, mqL.y2);
       const w = Math.abs(mqL.x2 - mqL.x1), h = Math.abs(mqL.y2 - mqL.y1);
       ctx.save();
-      ctx.fillStyle = "rgba(56,189,248,0.12)"; ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 1;
+      ctx.fillStyle = "rgba(56,189,248,0.12)"; ctx.strokeStyle = corDestaqueCanvas(); ctx.lineWidth = 1;
       ctx.fillRect(x, y, w, h); ctx.strokeRect(x + 0.5, y + 0.5, w, h);
       ctx.restore();
     }
@@ -5832,6 +6373,10 @@ function desenharOverlay(ctx, cl) {
   if (S.editor.mostrarDesenho !== false) {
     desenharEntidadesDxf(ctx, S.projeto.desenho, true, "overlay");
   }
+
+  // Camada temporaria do calculo abaixo das anotacoes/postes do projeto:
+  // evita cobrir textos e mantem os rotulos arrastaveis (fora do DXF).
+  desenharCalculoOverlay(ctx, cl);
 
   const infoCabos = contextoAnotacoesCabos(S.projeto.trechos);
   for (let ti = 0; ti < S.projeto.trechos.length; ti++) {
@@ -5884,7 +6429,12 @@ function desenharOverlay(ctx, cl) {
   const pend = S.editor.pendenteCabo;
   if (pend && S.editor.mouseMundo) {
     const p0 = acharPoste(pend.numero);
-    const pp = p0 ? w2s(p0.x, p0.y) : null;
+    let inicioPend = p0 ? [p0.x, p0.y] : null;
+    if (p0 && pend.rede === "BT") {
+      const ancorasP0 = ancorasMundoPoste(p0, blocoEfetivoPoste(p0, S.projeto));
+      inicioPend = ancoraMaisProxima(ancorasP0, pend.ponto || [p0.x, p0.y]) || inicioPend;
+    }
+    const pp = inicioPend ? w2s(inicioPend[0], inicioPend[1]) : null;
     const pm = w2s(S.editor.mouseMundo[0], S.editor.mouseMundo[1]);
     if (pp) {
       ctx.save();
@@ -5905,7 +6455,6 @@ function desenharOverlay(ctx, cl) {
     }
   }
 
-  desenharCalculoOverlay(ctx, cl);
   desenharSelecaoCalculoPorPoste(ctx, cl);
 
   desenharDestaquesDxf(ctx);
@@ -5920,7 +6469,7 @@ function desenharOverlay(ctx, cl) {
     const w = Math.abs(mq.x2 - mq.x1), h = Math.abs(mq.y2 - mq.y1);
     ctx.save();
     ctx.fillStyle = mq.x2 >= mq.x1 ? "rgba(56,189,248,0.12)" : "rgba(74,222,128,0.12)";
-    ctx.strokeStyle = mq.x2 >= mq.x1 ? "#38bdf8" : "#4ade80";
+    ctx.strokeStyle = mq.x2 >= mq.x1 ? corDestaqueCanvas() : "#34d399";
     ctx.lineWidth = 1;
     ctx.setLineDash(mq.x2 >= mq.x1 ? [] : [5, 4]);
     ctx.fillRect(x, y, w, h);
@@ -6595,6 +7144,15 @@ function ligarCanvas() {
     if (!S.projeto) return;
     const ed = S.editor;
     const mundo = s2w(mx, my);
+    if (S.calculo && S.calculo.resultado && (ed.ferramenta === "select" || ed.ferramenta === "mover")) {
+      const hitLab = !bloqueiaRotuloCalculo(mx, my) ? pickRotuloCalculo(mx, my) : null;
+      if (hitLab) {
+        ed.arrastandoCalc = { key: hitLab.key, mx, my, off0: offsetRotuloCalculo(hitLab.key), moveu: false };
+        cv.style.cursor = "grabbing";
+        ev.preventDefault();
+        return;
+      }
+    }
     if (ed.viewportAtivo) {
       const vpInfo = viewportAtivoEm(mx, my);
       if (vpInfo && (ed.ferramenta === "select" || ed.ferramenta === "mover")) {
@@ -6613,6 +7171,19 @@ function ligarCanvas() {
         ed.viewportAtivo = null; ed.arrastandoVp = null;
         cv.style.cursor = cursorFerramenta();
       }
+    }
+    if (S.geoPick && S.geoPick.ativo) {
+      const hitGeo = pick(mx, my);
+      if (hitGeo && hitGeo.tipo === "poste") {
+        const num = hitGeo.numero;
+        S.geoPick = null;
+        cv.style.cursor = cursorFerramenta();
+        draw();
+        modaisApi?.abrirModalGeo({ poste: num });
+      } else {
+        toast.info("Georreferenciar", "Clique em um poste do desenho (Esc cancela).");
+      }
+      return;
     }
     if (S.calculo && S.calculo.porPoste) {
       const hitCalc = pick(mx, my);
@@ -6968,16 +7539,17 @@ function ligarCanvas() {
       if (!hit || hit.tipo !== "poste") { toast.info("Cabo", "Clique em um poste para iniciar."); return; }
       const rede = f === "cabo-mt" ? "MT" : "BT";
       if (!ed.pendenteCabo) {
-        ed.pendenteCabo = { rede, numero: hit.numero };
+        ed.pendenteCabo = { rede, numero: hit.numero, ponto: [mundo[0], mundo[1]] };
         if ($("#epHud")) $("#epHud").textContent = `Cabo ${rede}: P${hit.numero} → clique no poste de destino (Esc cancela)`;
         draw();
         return;
       }
       const prim = ed.pendenteCabo.numero;
+      const refIni = ed.pendenteCabo.ponto;
       ed.pendenteCabo = null;
       if (prim === hit.numero) { toast.info("Cabo", "Escolha outro poste."); draw(); return; }
       editor.executar(`Criar cabo ${rede} P${prim}-P${hit.numero}`, () => {
-        const t = editor.criarCaboEditor(rede, prim, hit.numero);
+        const t = editor.criarCaboEditor(rede, prim, hit.numero, { inicioRef: refIni, fimRef: [mundo[0], mundo[1]] });
         if (t) {
           const idx = S.projeto.trechos.length - 1;
           ed.selecionados = new Set([editor.chaveTrecho(idx)]);
@@ -7124,6 +7696,19 @@ function ligarCanvas() {
     S.editor.mouseMundo = [mundo[0], mundo[1]];
     S.editor.mouseScreen = [mx, my];
     atualizarStatusCoord(mundo);
+    if (S.editor.arrastandoCalc) {
+      const a = S.editor.arrastandoCalc;
+      const dxPx = mx - a.mx, dyPx = my - a.my;
+      if (Math.abs(dxPx) > 1 || Math.abs(dyPx) > 1) a.moveu = true;
+      S.calculo.offsets = S.calculo.offsets || {};
+      S.calculo.offsets[a.key] = [
+        a.off0[0] + dxPx / Math.max(1e-9, S.view.scale),
+        a.off0[1] - dyPx / Math.max(1e-9, S.view.scale),
+      ];
+      if ($("#epHud")) $("#epHud").textContent = "Rótulo do cálculo movido · camada temporária (não vai para o DXF)";
+      agendarDraw();
+      return;
+    }
     if (S.editor.arrastandoView) {
       const d = S.editor.arrastandoView;
       const dx = mx - d.mx, dy = my - d.my;
@@ -7353,6 +7938,15 @@ function ligarCanvas() {
       return;
     }
     const h = pick(mx, my);
+    if (S.calculo && S.calculo.resultado && !bloqueiaRotuloCalculo(mx, my)) {
+      const hitLab = pickRotuloCalculo(mx, my);
+      if (hitLab) {
+        S.hover = null;
+        cv.style.cursor = "move";
+        if ($("#epHud")) $("#epHud").textContent = "Rótulo do cálculo · arraste para mover na camada temporária";
+        return;
+      }
+    }
     const mudou = (h && (!S.hover || h.tipo !== S.hover.tipo || h.numero !== S.hover.numero || h.idx !== S.hover.idx)) || (!h && S.hover);
     // texto livre: pick() ja retorna tipo "texto" (pickTextoAt e o primeiro)
     const txtHover = (h && h.tipo === "texto") ? { idx: h.idx } : (!h ? pickTextoAt(mx, my) : null);
@@ -7413,6 +8007,13 @@ function ligarCanvas() {
 
   cv.addEventListener("mouseup", (ev) => {
     cv.classList.remove("grabbing");
+    if (S.editor.arrastandoCalc) {
+      const a = S.editor.arrastandoCalc;
+      S.editor.arrastandoCalc = null;
+      cv.style.cursor = cursorFerramenta();
+      if (a.moveu) { draw(); }
+      return;
+    }
     if (S.editor.cercaMarquee) {
       const cm = S.editor.cercaMarquee;
       S.editor.cercaMarquee = null;
@@ -7906,7 +8507,6 @@ function bboxListaEntidades(ents) {
 function inserirLayoutNoProjeto(layout, arquivo) {
   if (!S.projeto) return;
   const ents = (layout && layout.desenho) || [];
-  if (!ents.length) { toast.info("Layout", "Este layout não tem entidades."); return; }
   const lista = layoutsProjeto();
   const baseNome = String(layout.nome || "Layout").trim() || "Layout";
   const usados = new Set(lista.map((l) => l.nome));
@@ -7925,7 +8525,7 @@ function inserirLayoutNoProjeto(layout, arquivo) {
 function layoutsPapel(lista) {
   const out = [];
   for (const l of lista || []) {
-    if (!l || !Array.isArray(l.desenho) || !l.desenho.length) continue;
+    if (!l || !Array.isArray(l.desenho)) continue;
     const nome = String(l.nome || "").trim();
     const bloco = String(l.bloco || "").trim();
     if (bloco === "*Model_Space" || /^(model|modelo)$/i.test(nome)) continue;
@@ -7942,7 +8542,7 @@ async function escolherLayoutExterno() {
     const parsed = await lerDxfAsync(res.texto, { toleranciaPoste: S.opcoes.toleranciaPoste });
     const layouts = layoutsPapel(parsed.layouts);
     if (!layouts.length) {
-      toast.info("Layout", "Nenhum layout (espaço de papel) com entidades nesse arquivo. Para importar a geometria do Model, use o comando FUNDO.");
+      toast.info("Layout", "Nenhum layout (espaço de papel) encontrado nesse arquivo. Para importar a geometria do Model, use o comando FUNDO.");
       return;
     }
     ocultarLoading();
@@ -8473,7 +9073,7 @@ function alternarSidebar() {
   } else {
     S.sidebarOculta = false;
     S.sidebarManual = true;
-    if (!temSelecaoParaCard() && S.tab === "detalhes") selecionarAbaSidebar("pendencias");
+    if (!temSelecaoParaCard() && S.tab === "detalhes") selecionarAbaSidebar("detalhes");
   }
   aplicarSidebarUI();
   requestAnimationFrame(() => { try { resizeCanvas(); draw(); } catch (e) { /* */ } });
@@ -8483,6 +9083,7 @@ function alternarSidebar() {
 /* --------------------------------------------------------------- eventos -- */
 const ABAS_RIBBON = ["projeto", "desenho", "cerca", "editar", "visualizar", "ferramentas"];
 function selecionarAbaRibbon(nome) {
+  if (nome === "perfil") nome = "projeto";
   const alvo = ABAS_RIBBON.includes(nome) ? nome : "desenho";
   $$("#epRibbonTabs .ep-ribbon-tab").forEach((b) => {
     const on = b.dataset.ribbon === alvo;
@@ -8494,8 +9095,9 @@ function selecionarAbaRibbon(nome) {
 }
 
 function ligarEventos() {
+  const cv = $("#epCanvas");
   const abrirModalNovo = () => {
-    S.importPendente = { dxf: null, xlsx: null };
+    S.importPendente = { dxf: null, xlsx: null, json: null };
     modaisApi?.abrirModalNovoProjeto();
   };
   $$("#epRibbonTabs .ep-ribbon-tab").forEach((btn) => {
@@ -8587,10 +9189,20 @@ function ligarEventos() {
     atualizarToolbarEditor(); draw();
     toast.info("DAN", "Clique em duas linhas ou cabos para ver o arco com o ângulo");
   });
-  $("#epBtnGeo")?.addEventListener("click", () => modaisApi?.abrirModalGeo());
+  $("#epBtnGeo")?.addEventListener("click", () => iniciarGeoPorPoste());
   $("#epBtnBlocos")?.addEventListener("click", () => modaisApi?.abrirModalBlocos());
   $("#epBtnPadronizar")?.addEventListener("click", () => modaisApi?.abrirModalPadronizar());
+  $("#epBtnSubstituirCabos")?.addEventListener("click", () => modaisApi?.abrirModalSubstituirCabosEmLote());
   $("#epBtnExplodir")?.addEventListener("click", () => explodirSelecaoAtual());
+  $("#epBtnPerfilEditar")?.addEventListener("click", () => modaisApi?.abrirModalPerfil());
+  $("#epBtnPerfilExportar")?.addEventListener("click", async () => {
+    const cod = exportarCodigoPerfil();
+    if (typeof salvarTexto !== "function") return;
+    try {
+      const r = await salvarTexto({ titulo: "Exportar perfil (código JS)", nomePadrao: cod.nomeArquivo, filtros: [{ name: "Módulo JS", extensions: ["js"] }], conteudo: cod.conteudo });
+      if (r && r.salvo) toast.success("Perfil exportado", r.caminho || cod.nomeArquivo);
+    } catch (e) { toast.error("Exportar perfil", e.message || String(e)); }
+  });
   $("#epBtnLayout")?.addEventListener("click", () => inserirLayoutExterno());
   $("#epBtnCercaPadrao")?.addEventListener("click", () => modaisApi?.abrirModalCerca("padrao"));
   $("#epBtnOffset")?.addEventListener("click", () => modaisApi?.abrirModalOffset());
@@ -8622,6 +9234,9 @@ function ligarEventos() {
   });
   $("#epCalcAngulos")?.addEventListener("change", (ev) => {
     S.calculo.mostrarAngulos = !!ev.target.checked; salvarPreferenciasCalculo(); draw();
+  });
+  $("#epCalcVetor")?.addEventListener("change", (ev) => {
+    S.calculo.mostrarVetor = !!ev.target.checked; salvarPreferenciasCalculo(); draw();
   });
   $$("#epChipsCalc .ep-chip").forEach((ch) => {
     ch.addEventListener("click", () => {
@@ -8889,6 +9504,7 @@ function ligarEventos() {
     if (k === "Escape") {
       ev.preventDefault();
       const ed = S.editor;
+      if (S.geoPick && S.geoPick.ativo) { S.geoPick = null; cv.style.cursor = cursorFerramenta(); draw(); return; }
       if (S.calculo && S.calculo.porPoste) { cancelarCalculoPorPoste(); return; }
       if (ed.arrastandoVp) { ed.arrastandoVp = null; cv.style.cursor = ed.viewportAtivo ? "grab" : cursorFerramenta(); return; }
       if (ed.arrastandoMulti) { ed.arrastandoMulti = null; editor.cancelarTransacao(editorCtx); return; }
@@ -8915,56 +9531,7 @@ function ligarEventos() {
     const acao = acaoDoEvento(ev);
     if (!acao) return;
     ev.preventDefault();
-    switch (acao) {
-      case "selecionar": mudarFerramenta("select"); break;
-      case "mover": mudarFerramenta("mover"); break;
-      case "poste": mudarFerramenta("poste"); break;
-      case "cabo-mt": mudarFerramenta("cabo-mt"); break;
-      case "cabo-bt": mudarFerramenta("cabo-bt"); break;
-      case "dividir": mudarFerramenta("dividir"); break;
-      case "aparar": mudarFerramenta("aparar"); break;
-      case "estender": mudarFerramenta("estender"); break;
-      case "trim": mudarFerramenta("trim"); break;
-      case "texto": mudarFerramenta("texto"); break;
-      case "linha": mudarFerramenta("linha"); break;
-      case "polilinha": mudarFerramenta("polilinha"); break;
-      case "retangulo": mudarFerramenta("retangulo"); break;
-      case "circulo": mudarFerramenta("circulo"); break;
-      case "arco": mudarFerramenta("arco"); break;
-      case "ajuda": modaisApi?.abrirModalAjuda(); break;
-      case "desfazer": editor.desfazer(editorCtx); break;
-      case "refazer": editor.refazer(editorCtx); break;
-      case "copiar": copiarSelecaoUI(); break;
-      case "colar": colarSelecaoUI(); break;
-      case "selecionarTudo": selecionarTudo(); break;
-      case "excluir":
-        if (S.editor.textoSelecionado != null) {
-          const idx = S.editor.textoSelecionado;
-          S.editor.textoSelecionado = null;
-          editor.executar("Excluir texto", () => editor.removerTextoEditor(idx), editorCtx);
-          toast.success("Texto excluído", "");
-        } else excluirSelecao();
-        break;
-      case "rotacionar": if (!S.modal) iniciarRotacao(); break;
-      case "anotMais": if (!S.modal) ajustarEscalaAnotacao(0.1); break;
-      case "anotMenos": if (!S.modal) ajustarEscalaAnotacao(-0.1); break;
-      case "localizar": modaisApi?.abrirModalFind(); break;
-      case "comando": cmdlineApi?.focar(); break;
-      case "sidebar": alternarSidebar(); break;
-      case "enquadrar": if (S.projeto) { fitView(); draw(); } break;
-      case "snap":
-        S.editor.snapOn = !S.editor.snapOn; atualizarToolbarEditor();
-        toast.info("Snap", S.editor.snapOn ? "Ligado" : "Desligado");
-        break;
-      case "grade":
-        S.editor.gridOn = !S.editor.gridOn; atualizarToolbarEditor();
-        toast.info("Grade", S.editor.gridOn ? "Ligado" : "Desligado");
-        break;
-      case "orto":
-        S.editor.orto = !S.editor.orto; atualizarToolbarEditor();
-        toast.info("Orto", S.editor.orto ? "Ligado" : "Desligado");
-        break;
-    }
+    executarAcaoAtalho(acao);
   });
   document.addEventListener("keyup", (ev) => {
     if (ev.key === " " || ev.code === "Space") S.editor.espaco = false;
@@ -8973,6 +9540,97 @@ function ligarEventos() {
   if (window.ResizeObserver) {
     try { new ResizeObserver(() => { if (isVisible()) resizeCanvas(); }).observe($("#epCanvasWrap")); } catch (e) { /* */ }
   }
+}
+
+function executarAcaoAtalho(acao) {
+  switch (acao) {
+    case "selecionar": mudarFerramenta("select"); break;
+    case "mover": mudarFerramenta("mover"); break;
+    case "poste": mudarFerramenta("poste"); break;
+    case "cabo-mt": mudarFerramenta("cabo-mt"); break;
+    case "cabo-bt": mudarFerramenta("cabo-bt"); break;
+    case "dividir": mudarFerramenta("dividir"); break;
+    case "aparar": mudarFerramenta("aparar"); break;
+    case "estender": mudarFerramenta("estender"); break;
+    case "trim": mudarFerramenta("trim"); break;
+    case "texto": mudarFerramenta("texto"); break;
+    case "linha": mudarFerramenta("linha"); break;
+    case "polilinha": mudarFerramenta("polilinha"); break;
+    case "retangulo": mudarFerramenta("retangulo"); break;
+    case "circulo": mudarFerramenta("circulo"); break;
+    case "arco": mudarFerramenta("arco"); break;
+    case "ajuda": modaisApi?.abrirModalAjuda(); break;
+    case "desfazer": editor.desfazer(editorCtx); break;
+    case "refazer": editor.refazer(editorCtx); break;
+    case "copiar": copiarSelecaoUI(); break;
+    case "colar": colarSelecaoUI(); break;
+    case "selecionarTudo": selecionarTudo(); break;
+    case "excluir":
+      if (S.editor.textoSelecionado != null) {
+        const idx = S.editor.textoSelecionado;
+        S.editor.textoSelecionado = null;
+        editor.executar("Excluir texto", () => editor.removerTextoEditor(idx), editorCtx);
+        toast.success("Texto excluído", "");
+      } else excluirSelecao();
+      break;
+    case "rotacionar": if (!S.modal) iniciarRotacao(); break;
+    case "anotMais": if (!S.modal) ajustarEscalaAnotacao(0.1); break;
+    case "anotMenos": if (!S.modal) ajustarEscalaAnotacao(-0.1); break;
+    case "localizar": modaisApi?.abrirModalFind(); break;
+    case "comando": cmdlineApi?.focar(); break;
+    case "sidebar": alternarSidebar(); break;
+    case "enquadrar": if (S.projeto) { fitView(); draw(); } break;
+    case "snap":
+      S.editor.snapOn = !S.editor.snapOn; atualizarToolbarEditor();
+      toast.info("Snap", S.editor.snapOn ? "Ligado" : "Desligado");
+      break;
+    case "grade":
+      S.editor.gridOn = !S.editor.gridOn; atualizarToolbarEditor();
+      toast.info("Grade", S.editor.gridOn ? "Ligado" : "Desligado");
+      break;
+    case "orto":
+      S.editor.orto = !S.editor.orto; atualizarToolbarEditor();
+      toast.info("Orto", S.editor.orto ? "Ligado" : "Desligado");
+      break;
+  }
+}
+
+function executarAcaoBarra(id) {
+  if (id === "padronizar") { modaisApi?.abrirModalPadronizar(); return; }
+  if (id === "georreferenciar") { iniciarGeoPorPoste(); return; }
+  if (id === "blocos") { modaisApi?.abrirModalBlocos(); return; }
+  if (id === "perfil") { modaisApi?.abrirModalPerfil(); return; }
+  if (id === "organizar") {
+    if (!S.projeto) { toast.warning("Organizar", "Analise o projeto antes."); return; }
+    const n = editor.executar("Organizar anotações", () => editor.organizarAnotacoes(), editorCtx);
+    toast.success("Organizar anotações", `${n || 0} anotação(ões) reposicionada(s).`);
+    return;
+  }
+  executarAcaoAtalho(id);
+}
+
+function renderBarraAcoesUI() {
+  const cont = $("#epBarraAcoes");
+  if (!cont) return;
+  const pos = posicaoBarraAtual();
+  cont.dataset.pos = pos;
+  const wrap = cont.parentElement;
+  if (wrap) wrap.dataset.barraPos = pos;
+  const ids = barraAcoesIds();
+  let html = "";
+  for (const id of ids) {
+    const meta = ACOES_BARRA.find((a) => a.id === id);
+    if (!meta) continue;
+    const atalho = meta.atalhoId ? atalhoDe(meta.atalhoId) : "";
+    const title = meta.titulo + (atalho ? ` (${atalho})` : "");
+    html += `<button type="button" class="ep-barra-btn" data-barra-acao="${escapeHtml(id)}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}"><svg class="icon icon-sm"><use href="#${meta.icone}"/></svg></button>`;
+  }
+  html += `<button type="button" class="ep-barra-btn ep-barra-config" id="epBarraConfig" title="Personalizar barra de ações" aria-label="Personalizar barra de ações"><svg class="icon icon-sm"><use href="#i-settings"/></svg></button>`;
+  cont.innerHTML = html;
+  cont.querySelectorAll("[data-barra-acao]").forEach((btn) => {
+    btn.addEventListener("click", () => executarAcaoBarra(btn.dataset.barraAcao));
+  });
+  cont.querySelector("#epBarraConfig")?.addEventListener("click", () => modaisApi?.abrirModalBarraAcoes?.());
 }
 
 function isVisible() {
@@ -8997,9 +9655,74 @@ function aplicarPadronizacao(opcoes) {
   if (opcoes && opcoes.cabos) partes.push(`${res.cabos || 0} cabo(s)`);
   if (opcoes && opcoes.estruturas) partes.push(`${res.estruturas || 0} poste(s) com estruturas`);
   if (opcoes && opcoes.anotacoes) partes.push(`${res.anotacoes || 0} anotação(ões)${res.organizadas ? ` (${res.organizadas} reposicionadas)` : ""}`);
+  if (opcoes && opcoes.blocos) partes.push(`${res.blocosAlterados || 0} bloco(s) pelo perfil (${res.blocosIgnorados || 0} sem mapeamento mantido(s))`);
   toast.success("Projeto padronizado", partes.join(" · ") || "Padronização aplicada.");
   return res;
 }
+
+function iniciarGeoPorPoste(numero) {
+  if (!S.projeto) { toast.warning("Georreferenciamento", "Abra ou crie um projeto primeiro."); return; }
+  const n = Number(numero);
+  if (Number.isInteger(n) && n > 0 && acharPoste(n)) {
+    S.geoPick = null;
+    modaisApi?.abrirModalGeo({ poste: n });
+    return;
+  }
+  if (layoutAtivo()) trocarEspacoLayout("modelo");
+  if (S.editor.ferramenta !== "select") mudarFerramenta("select");
+  S.geoPick = { ativo: true };
+  const cv = $("#epCanvas"); if (cv) cv.style.cursor = "crosshair";
+  renderSelectionBar();
+  if ($("#epHud")) $("#epHud").textContent = "Georreferenciar: clique em um poste do desenho como âncora (Esc cancela)";
+  toast.info("Georreferenciar", "Clique em um poste do desenho para usar como âncora geodésica.");
+}
+
+function atualizarPerfilUI() {
+  const p = perfilAtivo();
+  const cap = document.querySelector("#epPerfilRibbonCap");
+  if (cap) cap.textContent = `Perfil: ${p.nome || p.id}`;
+}
+
+/* Acoes de card definidas no perfil (botoes extras/funcoes personalizadas). */
+function executarAcaoCardPerfil(acao, alvoTipo, alvoRef) {
+  if (!acao) return;
+  const p = perfilAtivo();
+  const alvo = alvoTipo === "poste" ? acharPoste(alvoRef) : acharTrecho(alvoRef);
+  const cardAcao = p.cards && p.cards[alvoTipo] && Array.isArray(p.cards[alvoTipo].acoes) ? p.cards[alvoTipo].acoes : [];
+  const def = cardAcao.find((a) => a && a.id === acao) || { acao: acao.startsWith("fn:") ? acao : acao };
+  if (def.confirmar && typeof window !== "undefined" && !window.confirm(String(def.rotulo || "Confirmar ação?"))) return;
+  const id = String(def.acao || "");
+  if (id === "calcAuto") { autoCalcularPoste(alvoTipo === "poste" ? alvoRef : null); return; }
+  if (id === "calcManual") { iniciarCalculoPorPoste(alvoTipo === "poste" ? alvoRef : null); return; }
+  if (id === "centrar") {
+    if (alvoTipo === "poste" && alvo) { S.view.ox = S.canvas.w / 2 - alvo.x * S.view.scale; S.view.oy = S.canvas.h / 2 + alvo.y * S.view.scale; draw(); }
+    else if (alvoTipo === "trecho" && alvo) { const pts = pontosTrecho(alvo); if (pts) { const cx = (pts[0][0] + pts[1][0]) / 2, cy = (pts[0][1] + pts[1][1]) / 2; S.view.ox = S.canvas.w / 2 - cx * S.view.scale; S.view.oy = S.canvas.h / 2 + cy * S.view.scale; draw(); } }
+    return;
+  }
+  if (id === "aplicarSugestao") { if (alvoTipo === "poste" && alvo && alvo.estruturaSugerida) aplicarEstruturas([alvo.numero]); return; }
+  if (id === "georreferenciar") { if (alvoTipo === "poste" && alvo) iniciarGeoPorPoste(alvo.numero); else modaisApi?.abrirModalGeo(); return; }
+  if (id === "padronizarPoste") { if (alvoTipo === "poste" && alvo) { aplicarPadronizacao({ cabos: false, estruturas: true, anotacoes: true, blocos: false }); } return; }
+  if (id === "gerarAnotacao") { if (alvoTipo === "poste" && alvo) { editor.executar("Regerar anotação " + alvo.id, () => { alvo.anotacaoPos = null; alvo.anotacaoOriginal = false; }, editorCtx); draw(); } return; }
+  if (id.startsWith("fn:")) {
+    const fid = id.slice(3);
+    const fn = (p.funcoes || []).find((f) => f && f.id === fid);
+    if (!fn) { toast.warning("Perfil", `Função "${fid}" não encontrada no perfil.`); return; }
+    const runners = {
+      toast: (t, m) => toast.success(t || "Perfil", m || ""),
+      info: (t, m) => toast.info(t || "Perfil", m || ""),
+      executarEdicao: (desc, callback) => editor.executar(desc, callback, editorCtx),
+      acharPoste, acharTrecho, desenhar: () => draw(), renderTudo,
+      aplicarPadronizacao, calcularAuto: () => autoCalcularPoste(alvoTipo === "poste" && alvo ? alvo.numero : null),
+    };
+    try {
+      // eslint-disable-next-line no-new-func
+      const f = new Function("ctx", "alvo", "tipo", String(fn.codigo || ""));
+      f(runners, alvo, alvoTipo);
+      if (ctxSafeAfterCard()) draw();
+    } catch (e) { toast.error("Função do perfil", e && e.message ? e.message : String(e)); }
+  }
+}
+function ctxSafeAfterCard() { return true; }
 
 function aplicarEstruturas(numeros) {
   if (!S.projeto) return;
@@ -9056,6 +9779,12 @@ export function initEProject() {
     },
     abrirPropriedades: () => { selecionarAbaSidebar("detalhes"); renderDetalhes(); },
     aplicarPadronizacao,
+    abrirPadronizacaoPersonalizada: () => modaisApi?.abrirModalPadronizacaoPersonalizada(),
+    iniciarGeoPorPoste,
+    renderBarraAcoes: renderBarraAcoesUI,
+    irParaModelo: () => { if (layoutAtivo()) trocarEspacoLayout("modelo"); },
+    enquadrar: () => { if (S.projeto) { fitView(); draw(); } },
+    mudarFerramenta,
     ponteIniciar, ponteParar, ponteStatus,
     gerarArruamento, focarResultado,
     redefinirAnotacao: (numero) => {
@@ -9069,6 +9798,39 @@ export function initEProject() {
     analisarProjeto, exportarDxf, salvarJson, renderTudo,
     draw: () => draw(), nomeBaseSaida,
     executarEdicao: (desc, fn) => editor.executar(desc, fn, editorCtx),
+    irParaModelo: () => { if (layoutAtivo()) trocarEspacoLayout("modelo"); },
+    enquadrar: () => { if (S.projeto) { fitView(); draw(); } },
+    mudarFerramenta,
+    aplicarPadronizacao,
+    limparCalculoIA: () => limparCalculo(),
+    desfazer: () => editor.desfazer(editorCtx),
+    refazer: () => editor.refazer(editorCtx),
+    calcularIA: async (opcoes) => {
+      if (!S.projeto) return { ok: false, erro: "Nenhum projeto analisado ainda." };
+      if (S.calculo.carregando) return { ok: false, erro: "Cálculo em andamento." };
+      if (layoutAtivo()) trocarEspacoLayout("modelo");
+      const opt = opcoes || {};
+      if (opt.modo === "rede") {
+        await rodarCalculo();
+      } else {
+        let num = null;
+        if (opt.poste != null) {
+          const m = String(opt.poste).trim().match(/^P?(\d+)$/i);
+          num = m ? Number(m[1]) : null;
+          if (!num || !acharPoste(num)) return { ok: false, erro: "Poste não encontrado: " + opt.poste };
+        }
+        await autoCalcularPoste(num || undefined);
+      }
+      if (S.calculo.erro) return { ok: false, erro: S.calculo.erro, resumo: S.calculo.resultado && S.calculo.resultado.resumo };
+      const r = S.calculo.resultado;
+      if (!r) return { ok: false, erro: "O cálculo não retornou resultado." };
+      const postes = (r.postes || []).map((pc) => ({
+        id: pc.id, r: pc.r, deq: pc.deq, rumo: pc.rumo, phi: pc.phi,
+        estrutura: pc.normaEstrutura || pc.estruturaRecomendada || pc.estruturaSugerida || "",
+        zona: pc.zona, forcas: Array.isArray(pc.forcas) ? pc.forcas.length : 0,
+      }));
+      return { ok: true, resumo: r.resumo || null, postes: postes.slice(0, 60), selecionado: S.calculo.selecionado || null };
+    },
     selecionarPostes: (numeros) => {
       if (!S.projeto) return false;
       const nums = Array.from(new Set((numeros || []).map(Number).filter((n) => Number.isInteger(n) && n > 0)));
@@ -9087,6 +9849,9 @@ export function initEProject() {
   });
   carregarPreferencias();
   carregarAtalhos();
+  carregarBarraAcoes();
+  carregarPosicaoBarra();
+  renderBarraAcoesUI();
   inicializarPainelTexto();
   // Biblioteca de blocos do usuario: carrega o JSON persistido e redesenha
   // os postes/estruturas quando os blocos mudarem.
@@ -9099,6 +9864,17 @@ export function initEProject() {
     try { draw(); } catch (e) { /* */ }
   });
   carregarBlocosUsuario();
+  registrarOuvintePerfil(() => {
+    atualizarPerfilUI();
+    if (S.projeto) {
+      S.projeto.blocosCadsuite = mapaBlocosEfetivo();
+      S.projeto._blocosRev = (S.projeto._blocosRev || 0) + 1;
+      S.calculo.desatualizado = true;
+    }
+    try { renderTudo(); } catch (e) { /* */ }
+    try { draw(); } catch (e) { /* */ }
+  });
+  atualizarPerfilUI();
   editor.resetarEditor();
   cmdlineApi = iniciarCommandLine(executarComando);
   ligarEventos();
@@ -9151,7 +9927,8 @@ export function initEProject() {
     calcular: rodarCalculo,
     limparCalculo,
     draw: () => draw(),
-    abrirNovoProjeto: () => { S.importPendente = { dxf: null, xlsx: null }; modaisApi?.abrirModalNovoProjeto(); },
+    abrirNovoProjeto: () => { S.importPendente = { dxf: null, xlsx: null, json: null }; modaisApi?.abrirModalNovoProjeto(); },
+    projetoDeJson: (entrada) => projetoDeJson(entrada),
     abrirGeo: () => modaisApi?.abrirModalGeo(),
     inserirLayoutExterno,
     inserirLayoutNoProjeto,

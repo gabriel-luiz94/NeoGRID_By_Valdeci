@@ -12,17 +12,20 @@ import { anotacaoPoste, anotacaoCabo, bboxAnotacao, bboxAnotacaoCabo, contextoAn
 import { normalizarEstilo, normalizarHalign, normalizarValign } from "./texto.js";
 import { normalizarCor, parametrosCor } from "./cores.js";
 import { resolverBlocoPoste } from "./blocos-usuario.js";
+import {
+  pontosTrechoProjeto, sincronizarAncoragensBT, pontosCaboNovo, marcarPontaManual, pontaManual,
+} from "./ancoragem.js";
 
 const CAMPOS_T = ["rede", "origem", "destino", "operacao", "condutor", "fases", "condutorRemover",
   "fasesRemover", "metragem", "metragemRemover", "textoOriginal", "distanciaGps", "distanciaTrena",
   "fonte", "inicio", "fim", "descricao", "descricaoRemover", "mapeamento", "mapeamentoRemover", "avisoCondutor",
-  "guid", "anotacaoOriginal", "anotacaoPos", "anotacaoOffset", "escalaAnotacao", "anotacaoBBox"];
+  "guid", "anotacaoOriginal", "anotacaoPos", "anotacaoOffset", "escalaAnotacao", "anotacaoBBox", "extras"];
 const CAMPOS_P = ["operacao", "tipo", "material", "altura", "esforco", "observacao", "baterramento",
   "estruturasManter", "estruturasInstalar", "estruturasRemover",
   "realocar", "estruturasRealoca", "realocarRemover", "estruturasRealocarRemover",
   "equipamentos", "anguloExterno",
   "situacaoEstrutura", "familiaEstrutura", "estruturaSugerida", "estruturaDeclarada", "anotacaoPos",
-  "blocoRemovidoPos", "ramais", "guid", "anotacaoOriginal", "anotacaoOffset", "escalaAnotacao", "anotacaoBBox"];
+  "blocoRemovidoPos", "ramais", "guid", "anotacaoOriginal", "anotacaoOffset", "escalaAnotacao", "anotacaoBBox", "extras"];
 
 const copiar = (v) => clonarDados(v);
 const horaAgora = () => new Date().toLocaleTimeString("pt-BR", { hour12: false });
@@ -30,12 +33,18 @@ const chavePoste = (n) => "poste:" + n;
 const chaveTrecho = (i) => "trecho:" + i;
 
 export function pontoTrecho(t) {
-  const a = acharPoste(t.origem), b = acharPoste(t.destino);
-  const ini = t.inicio || (a ? [a.x, a.y] : null);
-  const fim = t.fim || (b ? [b.x, b.y] : null);
-  return ini && fim ? [ini, fim] : null;
+  if (!t) return null;
+  return pontosTrechoProjeto(t, S.projeto);
 }
 export function recalcularMetragem(t) {
+  if (!t) return;
+  const a = acharPoste(t.origem), b = acharPoste(t.destino);
+  if (a && b && String(t.rede || "").toUpperCase() === "BT" && !pontaManual(t, "inicio") && !pontaManual(t, "fim")) {
+    // Metragem do vao BT entre os postes (centro a centro), como no CadSuite;
+    // a linha desenhada liga nas ancoras dos blocos.
+    t.metragem = Math.max(1, Math.round(Math.hypot(b.x - a.x, b.y - a.y)));
+    return;
+  }
   const pts = pontoTrecho(t);
   if (!pts) return;
   const d = Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]);
@@ -116,6 +125,7 @@ export function executar(desc, fn, ctx) {
   const ed = S.editor;
   const anterior = ed.historico[ed.histIdx] ? ed.historico[ed.histIdx].snap : null;
   const r = fn();
+  sincronizarAncoragensBT(S.projeto);
   const snap = snapshotEditavel(S.projeto);
   if (anterior && snapshotsIguais(anterior, snap)) return r;
   pushHistorico(desc, snap);
@@ -133,6 +143,7 @@ export function desfazer(ctx) {
   const atual = ed.historico[ed.histIdx];
   ed.histIdx--;
   restaurarEditavel(S.projeto, ed.historico[ed.histIdx].snap);
+  sincronizarAncoragensBT(S.projeto);
   registrar("Desfazer: " + atual.desc);
   ed.pendenteCabo = null; ed.marquee = null; ed.arrastando = null;
   ctx?.after?.();
@@ -147,6 +158,7 @@ export function refazer(ctx) {
   ed.histIdx++;
   const alvo = ed.historico[ed.histIdx];
   restaurarEditavel(S.projeto, alvo.snap);
+  sincronizarAncoragensBT(S.projeto);
   registrar("Refazer: " + alvo.desc);
   ed.pendenteCabo = null; ed.marquee = null; ed.arrastando = null;
   ctx?.after?.();
@@ -166,6 +178,7 @@ export function finalizarTransacao(desc, ctx) {
   const ed = S.editor;
   if (!ed.transacao) return false;
   const t = ed.transacao;
+  sincronizarAncoragensBT(S.projeto);
   const snap = snapshotEditavel(S.projeto);
   ed.transacao = null;
   if (snapshotsIguais(t.antes, snap)) return false;
@@ -252,7 +265,7 @@ function condutorPadraoRede(rede) {
   return melhor;
 }
 
-export function criarCaboEditor(rede, origemNum, destinoNum) {
+export function criarCaboEditor(rede, origemNum, destinoNum, refs = {}) {
   if (!S.projeto) return null;
   const a = acharPoste(origemNum), b = acharPoste(destinoNum);
   if (!a || !b || a.numero === b.numero) return null;
@@ -260,13 +273,15 @@ export function criarCaboEditor(rede, origemNum, destinoNum) {
   if (comp < 0.01) return null;
   const cond = condutorPadraoRede(rede);
   const auto = cond ? descricaoFinal(cond, rede, "") : { descricao: "", mapeamento: "manual" };
+  const pts = pontosCaboNovo(rede, a, b, S.projeto, refs || {}) || [[a.x, a.y], [b.x, b.y]];
   const t = criarTrecho({
     rede, origem: a.numero, destino: b.numero, operacao: "Instalando",
     condutor: cond, fases: "", metragem: Math.max(1, Math.round(comp)),
-    fonte: "EDITOR", inicio: [a.x, a.y], fim: [b.x, b.y],
+    fonte: "EDITOR", inicio: pts[0], fim: pts[1],
     descricao: auto.descricao, mapeamento: auto.mapeamento, avisoCondutor: auto.aviso || "",
   });
   S.projeto.trechos.push(t);
+  sincronizarAncoragensBT(S.projeto);
   revalidarEstruturas(S.projeto);
   return t;
 }
@@ -311,6 +326,7 @@ export function moverPostesComBase(snapBase, numeros, dx, dy) {
     if (set.has(t.destino) && t.fim) t.fim = [t.fim[0] + dx, t.fim[1] + dy];
     recalcularMetragem(t);
   }
+  sincronizarAncoragensBT(S.projeto);
   revalidarEstruturas(S.projeto);
 }
 
@@ -333,6 +349,7 @@ function dadosPoste(p) {
     blocoRemovidoPos: p.blocoRemovidoPos ? copiar(p.blocoRemovidoPos) : null, ramais: p.ramais || "",
     guid: p.guid || "", anotacaoOriginal: !!p.anotacaoOriginal,
     escalaAnotacao: p.escalaAnotacao || 1,
+    extras: p.extras ? copiar(p.extras) : {},
   };
 }
 function dadosTrecho(t) {
@@ -402,6 +419,7 @@ export function colarNaPosicao(mundo) {
     S.projeto.trechos.push(t);
     novosTrechos.push(t);
   }
+  sincronizarAncoragensBT(S.projeto);
   revalidarEstruturas(S.projeto);
   return { postes: novosPostes, trechos: novosTrechos };
 }
@@ -436,6 +454,7 @@ export function dividirTrecho(idx, mundo) {
   t.metragem = Math.max(1, Math.round(total * u));
   t.guid = ""; t.anotacaoOriginal = false;
   S.projeto.trechos.push(t2);
+  sincronizarAncoragensBT(S.projeto);
   revalidarEstruturas(S.projeto);
   return { poste: novo, trechoIdx: S.projeto.trechos.length - 1, t2 };
 }
@@ -469,7 +488,8 @@ export function apararTrecho(idx, mundo) {
     if (!melhor || (pertoIni ? it.t < melhor.t : it.t > melhor.t)) melhor = it;
   }
   if (!melhor) return false;
-  if (pertoIni) t.inicio = melhor.p; else t.fim = melhor.p;
+  if (pertoIni) { t.inicio = melhor.p; marcarPontaManual(t, "inicio"); }
+  else { t.fim = melhor.p; marcarPontaManual(t, "fim"); }
   t.anotacaoOriginal = false;
   recalcularMetragem(t);
   return true;
@@ -516,7 +536,8 @@ export function estenderTrecho(idx, mundo) {
     if (perp <= 0.35) { melhorS = s; alvo = [p.x, p.y]; }
   }
   if (!alvo) return false;
-  if (pontaIni) t.inicio = alvo; else t.fim = alvo;
+  if (pontaIni) { t.inicio = alvo; marcarPontaManual(t, "inicio"); }
+  else { t.fim = alvo; marcarPontaManual(t, "fim"); }
   t.anotacaoOriginal = false;
   recalcularMetragem(t);
   return true;
@@ -542,7 +563,9 @@ export function deslocarParalelo(dist, lado = 1) {
     d.fim = [pts[1][0] + nx, pts[1][1] + ny];
     d.fonte = "EDITOR";
     d.guid = ""; d.anotacaoOriginal = false; d.anotacaoPos = null; d.anotacaoBBox = null;
-    S.projeto.trechos.push(criarTrecho(d));
+    const copia = criarTrecho(d);
+    if (String(copia.rede || "").toUpperCase() === "BT") marcarPontaManual(copia, "ambas");
+    S.projeto.trechos.push(copia);
     criados++;
   }
   if (criados) revalidarEstruturas(S.projeto);

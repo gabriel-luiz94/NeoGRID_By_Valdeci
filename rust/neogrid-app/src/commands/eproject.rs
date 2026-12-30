@@ -10,6 +10,8 @@ pub fn eproject_open_file(kind: Option<String>) -> serde_json::Value {
     let k = kind.unwrap_or_default().to_lowercase();
     let (titulo, nome_filtro, exts): (&str, &str, Vec<&str>) = if k == "xlsx" {
         ("Escolha o XLSX do eProject", "Planilha Excel", vec!["xlsx"])
+    } else if k == "json" {
+        ("Escolha o JSON normalizado do projeto", "Projeto JSON", vec!["json"])
     } else {
         ("Escolha o DXF/DWG do eProject", "Desenho DXF/DWG", vec!["dxf", "dwg"])
     };

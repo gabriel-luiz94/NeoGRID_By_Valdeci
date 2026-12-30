@@ -76,6 +76,20 @@ fn rede_sintetica_tramo_vr5_norma() {
     assert_eq!(p1["resultadoNorma"]["estrutura"], "N3");
     assert_eq!(p2["calculado"], false);
     assert_eq!(p3["calculado"], true);
+    // Diagrama vetorial: forcas dos cabos e campos de rotacao/aproveitamento.
+    for p in [p1, p3] {
+        let forcas = p["forcas"].as_array().expect("poste calculado deve ter lista forcas");
+        assert!(!forcas.is_empty(), "poste {} deve ter forcas dos cabos", p["id"]);
+        for f in forcas {
+            assert!(f["nome"].is_string() && f["descricao"].is_string());
+            assert!(f["angulo"].is_number() && f["forca"].is_number());
+            assert!(f["forca"].as_f64().unwrap() > 0.0);
+        }
+        assert!(p.get("podeRotacionar").is_some());
+        assert!(p.get("anguloSugerido").is_some());
+        assert!(p.get("recDt").is_some());
+        assert!(p.get("alturaUtil").is_some());
+    }
 }
 
 #[test]

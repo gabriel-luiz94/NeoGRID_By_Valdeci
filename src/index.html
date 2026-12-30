@@ -786,6 +786,13 @@
                     </div>
                     <div class="ep-ribbon-cap">Projeto e layout</div>
                   </div>
+                  <div class="ep-ribbon-group">
+                    <div class="ep-ribbon-btns">
+                      <button class="ep-edit-btn" id="epBtnPerfilEditar" type="button" title="Editar o perfil global do NeoCAD (blocos, regras, anotações, cabos, cards)" aria-label="Editar perfil"><svg class="icon"><use href="#i-settings"/></svg><span>Editar perfil</span></button>
+                      <button class="ep-edit-btn" id="epBtnPerfilExportar" type="button" title="Exportar o perfil ativo como código para embutir no NeoGrid" aria-label="Exportar perfil"><svg class="icon"><use href="#i-download"/></svg><span>Exportar código</span></button>
+                    </div>
+                    <div class="ep-ribbon-cap" id="epPerfilRibbonCap">Perfil: Neoenergia</div>
+                  </div>
                 </div>
 
                 <div class="ep-ribbon-panel active" data-ribbon-panel="desenho" role="tabpanel">
@@ -798,6 +805,12 @@
                       <button class="ep-edit-btn ep-tool-bt" data-ep-tool="cabo-bt" type="button" title="Criar cabo BT (B) — clique em dois postes" aria-label="Criar cabo BT"><svg class="icon"><use href="#i-cable-bt"/></svg><span>Cabo BT</span></button>
                     </div>
                     <div class="ep-ribbon-cap">Rede</div>
+                  </div>
+                  <div class="ep-ribbon-group">
+                    <div class="ep-ribbon-btns">
+                      <button class="ep-edit-btn ep-edit-btn-wide" id="epBtnSubstituirCabos" type="button" title="Filtrar os cabos do desenho e substituir em lote pelo catálogo, respeitando o faseamento do DXF" aria-label="Substituir cabos em lote"><svg class="icon"><use href="#i-refresh"/></svg><span>Substituir cabos<br>em lote</span></button>
+                    </div>
+                    <div class="ep-ribbon-cap">Substituição em lote</div>
                   </div>
                   <div class="ep-ribbon-group">
                     <div class="ep-ribbon-btns">
@@ -895,23 +908,7 @@
             <div class="ep-main">
               <section class="ep-canvas-wrap" id="epCanvasWrap">
                 <canvas id="epCanvas"></canvas>
-                <details class="ep-legend">
-                  <summary class="ep-legend-title">Legenda</summary>
-                  <div class="ep-legend-grid">
-                    <span><i class="ep-lg-line mt"></i>Cabo MT (cor 1)</span>
-                    <span><i class="ep-lg-line bt"></i>Cabo BT (cor 3)</span>
-                    <span><i class="ep-lg-line dash"></i>Instalando (tracejado)</span>
-                    <span><i class="ep-lg-line subst"></i>Substituindo</span>
-                    <span><i class="ep-lg-ring"></i>Sem dados / sem tipo</span>
-                    <span><i class="ep-lg-dot base-p"></i>Base: postes</span>
-                    <span><i class="ep-lg-line base-bt"></i>Base: BT</span>
-                    <span><i class="ep-lg-line base-mt"></i>Base: MT</span>
-                    <span><i class="ep-lg-block poste"></i>Poste (bloco oficial)</span>
-                    <span><i class="ep-lg-block risco"></i>X vermelho (remover)</span>
-                    <span class="note">Cores originais do DXF; a cor 7 fica branca no fundo escuro e preta no fundo claro.</span>
-                  </div>
-                </details>
-                <div class="ep-hud" id="epHud">Abra ou crie um projeto</div>
+                <div class="ep-editando-badge hidden" id="epEditandoBadge" aria-live="polite"><span class="ep-editando-dot"></span><span id="epEditandoTexto">Editando</span></div>
                 <div class="ep-text-props hidden" id="epTextoProps" role="dialog" aria-label="Propriedades do MTEXT">
                   <div class="ep-text-props-head" id="epTextoPropsHead">
                     <span>Propriedades do MTEXT</span>
@@ -954,6 +951,7 @@
                       </div>
                     </div>
                   </div>
+                  <div class="ep-text-props-resize" id="epTextoPropsResize" title="Arraste para ajustar a largura da barra" role="separator" aria-orientation="vertical"></div>
                 </div>
                 <div class="ep-map-controls" id="epMapControls">
                   <label title="Ligar mapa"><input type="checkbox" id="epMapOn"><svg class="icon icon-sm"><use href="#i-map"/></svg></label>
@@ -970,6 +968,7 @@
                   <div class="ep-rotate-title" id="epRotateTitle">Girando poste</div>
                   <div class="ep-rotate-text" id="epRotateText"></div>
                 </div>
+                <div class="ep-barra-acoes" id="epBarraAcoes" role="toolbar" aria-label="Barra lateral de ações rápidas"></div>
                 <div class="ep-canvas-tools">
                   <button class="ep-tool-btn" id="epBtnFit" title="Enquadrar (F)" type="button">⤢</button>
                   <button class="ep-tool-btn" id="epBtnZoomIn" title="Ampliar" type="button">+</button>
@@ -993,7 +992,7 @@
                     <button class="ep-cmd-clear" id="epCmdLimpar" type="button" title="Limpar histórico" aria-label="Limpar histórico"><svg class="icon icon-xs"><use href="#i-x"/></svg></button>
                   </div>
                 </div>
-                <div class="ep-selection-bar" id="epSelectionBar">Nenhum item selecionado · arraste para mover · roda do mouse para zoom · duplo clique para editar · Ctrl+E gira o poste selecionado</div>
+                <div class="ep-selection-bar" id="epSelectionBar" hidden aria-hidden="true"></div>
                 <div class="ep-layout-tabs" id="epLayoutTabs" role="tablist" aria-label="Modelo e layouts"></div>
                 <div class="ep-statusbar" id="epStatusBar" role="status" aria-label="Status do desenho">
                   <span class="ep-status-item" id="epStatusTool">Selecionar</span>
@@ -1013,16 +1012,12 @@
 
               <aside class="ep-side">
                 <nav class="ep-tabs" id="epTabs">
-                  <button class="ep-tab active" data-ep-tab="pendencias" type="button" title="Pendências" aria-label="Pendências"><svg class="icon icon-sm"><use href="#i-alert"/></svg><span class="ep-badge" id="epBadgeProb">0</span></button>
-                  <button class="ep-tab" data-ep-tab="detalhes" type="button" title="Propriedades do elemento" aria-label="Propriedades"><svg class="icon icon-sm"><use href="#i-palette"/></svg><span class="ep-badge">P</span></button>
-                  <button class="ep-tab" data-ep-tab="postes" type="button" title="Postes" aria-label="Postes"><svg class="icon icon-sm"><use href="#i-pole"/></svg><span class="ep-badge" id="epBadgePos">0</span></button>
-                  <button class="ep-tab" data-ep-tab="cabos" type="button" title="Cabos" aria-label="Cabos"><svg class="icon icon-sm"><use href="#i-line"/></svg><span class="ep-badge" id="epBadgeCab">0</span></button>
+                  <button class="ep-tab active" data-ep-tab="detalhes" type="button" title="Propriedades do elemento" aria-label="Propriedades"><svg class="icon icon-sm"><use href="#i-palette"/></svg><span class="ep-badge">P</span></button>
                   <button class="ep-tab" data-ep-tab="ia" type="button" title="Assistente IA" aria-label="Assistente IA"><svg class="icon icon-sm"><use href="#i-zap"/></svg><span class="ep-badge">IA</span></button>
-                
                   <button class="ep-tab-collapse" id="epBtnSideFechar" type="button" title="Recolher painel lateral (Ctrl+B)" aria-label="Recolher painel lateral"><svg class="icon icon-sm"><use href="#i-chevron-right"/></svg></button>
                 </nav>
 
-                <section class="ep-panel active" id="epPanelPendencias">
+                <section class="ep-panel" id="epPanelPendencias" hidden>
                   <div class="ep-summary" id="epSummary"></div>
                   <div class="ep-chips" id="epChipsProb">
                     <button class="ep-chip active" data-sev="todos" type="button">Todos</button>
@@ -1033,13 +1028,13 @@
                   <div class="ep-list" id="epListProb"></div>
                 </section>
 
-                <section class="ep-panel" id="epPanelDetalhes">
+                <section class="ep-panel active" id="epPanelDetalhes">
                   <div class="ep-detail-box" id="epDetalhesBox">
                     <div class="ep-empty-list">Clique em um poste ou cabo no desenho para ver e editar os detalhes aqui, sem travar o canvas.</div>
                   </div>
                 </section>
 
-                <section class="ep-panel" id="epPanelPostes">
+                <section class="ep-panel" id="epPanelPostes" hidden>
                   <div class="ep-panel-toolbar">
                     <div class="hint">Selecione um poste para editar.</div>
                     <div class="ep-toolbar-buttons">
@@ -1053,7 +1048,7 @@
                   <div class="ep-list" id="epListPostes"></div>
                 </section>
 
-                <section class="ep-panel" id="epPanelCabos">
+                <section class="ep-panel" id="epPanelCabos" hidden>
                   <div class="ep-chips" id="epChipsCabos">
                     <button class="ep-chip active" data-fcabo="todos" type="button">Todos</button>
                     <button class="ep-chip" data-fcabo="MT" type="button">MT</button>
