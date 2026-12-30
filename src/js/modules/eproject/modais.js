@@ -6,7 +6,7 @@ import { toast } from "../../ui/toast.js";
 import { revalidarEstruturas } from "./analise.js";
 import { descricaoFinal, CABOS_MT, CABOS_BT, numeroFases } from "./catalogo.js";
 import { candidatosBarramento, aplicarBarramento, obterPostesBase } from "./base.js";
-import { listaLayers, deslocarParalelo, adicionarTextoEditor, atualizarTextoEditor, removerTextoEditor } from "./editor.js";
+import { listaLayers, deslocarParalelo, adicionarTextoEditor, atualizarTextoEditor, removerTextoEditor, configCaboPadrao, normalizarConfigCabo } from "./editor.js";
 import { buscarEstruturas, ESTRUTURAS } from "./estruturas-catalogo.js";
 import { ACOES_ATALHO, atalhoDe, definirAtalho, restaurarAtalhosPadrao, comboDoEvento } from "./atalhos.js";
 import {
@@ -32,7 +32,8 @@ import {
   perfilAtivo, perfilEmbutido, perfisEmbutidos, atualizarPerfil, restaurarPerfilEmbutido,
   exportarPerfilJson, exportarCodigoPerfil, perfilTemRascunho,
 } from "./perfil.js";
-import { anotacaoPoste, anotacaoCabo } from "./anotacao.js";
+import { anotacaoPoste, anotacaoCabo, adicionarRamalPoste, removerRamalPoste } from "./anotacao.js";
+import { htmlRamaisControles, ligarControlesRamais } from "./ramais-ui.js";
 
 export function criarModais(ctx) {
 /* ------------------------------------------------------------- modais ----- */
@@ -211,6 +212,7 @@ function abrirModalRenumerarPoste(numero) {
 function abrirModalPoste(numero) {
   const p = acharPoste(numero);
   if (!p) return;
+  const ramaisInicial = String(p.ramais || "").replace(/\r/g, "").trim();
   const ops = ["Instalar", "Manter", "Remover", "Substituir"];
   const opIni = ops.includes(p.operacao) ? p.operacao : "Instalar";
   const optsOp = ops.map((o) => `<option value="${o}"${opIni === o ? " selected" : ""}>${o}</option>`).join("");
@@ -228,6 +230,7 @@ function abrirModalPoste(numero) {
     <h2>Poste ${escapeHtml(p.id)}</h2>
     <div class="ep-modal-sub">Código <b>${escapeHtml(p.codigoDescricao)}</b>${p.semDados ? ' · <span style="color:#fcd34d">sem dados no eProject</span>' : ""} · ${p.encontradoNoDxf ? "localizado no DXF" : "fora do DXF"}</div>
     <div class="ep-form-grid">
+      <label class="ep-field full" id="epFPostBarrWrap"><span>Barramento</span><input type="text" id="epFPostBarr" value="${escapeHtml(p.baterramento || "")}" placeholder="Ex.: H044357"></label>
       <label class="ep-field"><span>Operação</span><select id="epFPostOp">${optsOp}</select></label>
       <label class="ep-field"><span>Tipo</span><select id="epFPostTipo">${optsTipo}</select></label>
       <label class="ep-field"><span>Altura (m)</span><input type="number" id="epFPostAlt" min="4" max="30" step="1" value="${p.altura}"></label>
@@ -255,8 +258,7 @@ function abrirModalPoste(numero) {
         <span class="ep-check-line"><input type="checkbox" id="epFPostRealocaRemFlag" ${p.realocarRemover || (p.estruturasRealocarRemover || []).length ? "checked" : ""}> Realocar a retirar neste poste</span>
         <div class="ep-sugg-wrap" id="epFPostRealocaRemRow"><input type="text" id="epFPostRealocaRem" autocomplete="off" value="${escapeHtml(lista(p.estruturasRealocarRemover))}" placeholder="Ex.: LD"><div class="ep-sugg-list" id="epSugRealocaRemList"></div></div></div>
       <label class="ep-field"><span>Escala da anotação</span><input type="number" id="epFPostEscala" min="0.25" max="4" step="0.05" value="${Math.max(0.25, Math.min(4, Number(p.escalaAnotacao) || 1))}"></label>
-      <label class="ep-field full" id="epFPostBarrWrap"><span>Barramento</span><input type="text" id="epFPostBarr" value="${escapeHtml(p.baterramento || "")}" placeholder="Digite ou use Vincular barramento"></label>
-      <label class="ep-field full" id="epFPostRamaisWrap"><span>Ramais <small>um por linha · ex.: RT 03 AA</small></span><textarea id="epFPostRamais" rows="2" placeholder="RT 03 AA&#10;RM 02 BC">${escapeHtml(p.ramais || "")}</textarea></label>
+      <div class="ep-field full" id="epFPostRamaisWrap"><span>Ramais <small>quantidade e tipo</small></span>${htmlRamaisControles(ramaisInicial, "epFPostRamal", 1)}</div>
     </div>${sug}
     <div class="ep-modal-actions">
       <div class="left">
@@ -267,6 +269,18 @@ function abrirModalPoste(numero) {
     </div>`;
   abrirModal(html, (bg) => {
     const q = (id) => bg.querySelector("#" + id);
+    let ramaisAtual = ramaisInicial;
+    let uiRamais = null;
+    uiRamais = ligarControlesRamais(bg, "epFPostRamal", {
+      aoAdicionar: (tipo, qtd, fase) => {
+        ramaisAtual = adicionarRamalPoste(ramaisAtual, tipo, qtd, fase);
+        if (uiRamais) uiRamais.atualizarLista(ramaisAtual);
+      },
+      aoRemover: (indice) => {
+        ramaisAtual = removerRamalPoste(ramaisAtual, indice);
+        if (uiRamais) uiRamais.atualizarLista(ramaisAtual);
+      },
+    });
     const selOp = q("epFPostOp");
     const main = q("epFPostEstruturas");
     const inst = q("epFPostInstalar");
@@ -384,7 +398,7 @@ function abrirModalPoste(numero) {
         estruturasManter, estruturasInstalar, estruturasRemover,
         realocar, estruturasRealoca, realocarRemover, estruturasRealocarRemover,
         baterramento: op === "Instalar" ? "" : String(q("epFPostBarr").value || "").trim(),
-        ramais: op === "Instalar" ? "" : String(q("epFPostRamais").value || "").replace(/\r/g, "").trim(),
+        ramais: op === "Instalar" ? "" : String(ramaisAtual || "").replace(/\r/g, "").trim(),
         escalaAnotacao: Math.max(0.25, Math.min(4, parseFloat(String(q("epFPostEscala").value || "1").replace(",", ".")) || 1)),
       };
       fecharModal();
@@ -528,6 +542,218 @@ function abrirModalCabo(idx) {
   });
 }
 
+
+function normalizarBuscaCabo(txt) {
+  return String(txt || "").toUpperCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").trim();
+}
+function tagsCaboCatalogo(nome) {
+  const s = String(nome || "");
+  const tags = [];
+  const mf = s.match(/(?:^|[\s(])([123])x/i) || s.match(/([123])x1x/i);
+  if (mf) tags.push(mf[1] + "F");
+  const mv = s.match(/(\d+(?:,\d+)?)\s*kV/i);
+  if (mv) tags.push(mv[1] + " kV");
+  return tags;
+}
+
+function abrirModalNovoCabo(rede) {
+  const r = String(rede || "MT").toUpperCase() === "BT" ? "BT" : "MT";
+  const opsCabo = ["Instalando", "Removendo", "Existente", "Realocando", "Substituindo"];
+  const prefs = S.editor && S.editor.cabosCfg ? S.editor.cabosCfg[r] : null;
+  const cfg = normalizarConfigCabo(r, prefs || configCaboPadrao(r));
+  const opIni = cfg.operacao;
+  const retiraIni = opIni === "Realocando" || opIni === "Substituindo";
+  const optsOp = opsCabo.map((o) =>
+    `<option value="${escapeHtml(o)}"${o === opIni ? " selected" : ""}>${escapeHtml(o)}</option>`).join("");
+  const lista = r === "MT" ? CABOS_MT : CABOS_BT;
+  const opcoes = lista.map((x) => ({ valor: x, busca: normalizarBuscaCabo(x), tags: tagsCaboCatalogo(x) }));
+  let selecionados = [];
+  {
+    const porChave = new Map();
+    for (const d of cfg.descricoes) {
+      const nome = String(d || "").trim();
+      if (!nome) continue;
+      const k = normalizarBuscaCabo(nome);
+      if (porChave.has(k)) porChave.get(k).qtd++;
+      else { const item = { nome, qtd: 1 }; porChave.set(k, item); selecionados.push(item); }
+    }
+  }
+  const totalSelecionados = () => selecionados.reduce((s, it) => s + it.qtd, 0);
+  const html = `
+    <h2>Criar cabo ${escapeHtml(r)}</h2>
+    <div class="ep-modal-sub">Monte a lista de cabos <b>antes de desenhar</b>. Selecione um ou mais cabos do catálogo (ou adicione um personalizado): ao confirmar, clique no poste de origem e depois no destino — todos os cabos selecionados serão lançados no mesmo vão e a ferramenta continuará ativa.</div>
+    <div class="ep-cabo-grid">
+      <div class="ep-field"><span>Rede</span><div class="ep-cabo-rede"><span class="tag">${escapeHtml(r)}</span>${escapeHtml(r === "MT" ? "Média tensão" : "Baixa tensão")}</div></div>
+      <label class="ep-field"><span>Operação</span><select id="epNovoCaboOp">${optsOp}</select></label>
+      <label class="ep-field" id="epNovoCaboRemWrap"${retiraIni ? "" : ' style="display:none"'}><span>Remover</span><input type="text" id="epNovoCaboRem" autocomplete="off" value="${escapeHtml(cfg.descricaoRemover || "")}" placeholder="Cabo a retirar"></label>
+      <label class="ep-field"><span>Escala da anotação</span><input type="number" id="epNovoCaboEscala" min="0.25" max="4" step="0.05" value="${cfg.escalaAnotacao}"></label>
+    </div>
+    <div class="ep-cabo-picker-sec">
+      <div class="ep-cabo-picker-head">
+        <div class="ep-cabo-picker-title"><span>Cabos para instalar</span><span class="ep-cabo-picker-count" id="epNovoCaboCount"></span></div>
+        <div class="ep-cabo-picker-tools">
+          <input type="search" class="ep-input" id="epNovoCaboBusca" placeholder="Buscar cabo no catálogo (ex.: 3xS04, 70, RAMA)..." autocomplete="off">
+          <button type="button" class="ep-btn small" id="epNovoCaboLimpar">Limpar</button>
+        </div>
+      </div>
+      <div class="ep-cabo-chips" id="epNovoCaboSelecionados"></div>
+      <div class="ep-cabo-opts" id="epNovoCaboLista" role="listbox" aria-multiselectable="true"></div>
+    </div>
+    <div class="ep-info-box" id="epNovoCaboAviso">Dica: clique de novo em <b>Cabo ${escapeHtml(r)}</b> (ou no atalho) para trocar a lista antes de desenhar. <b>Esc</b> cancela.</div>
+    <div class="ep-modal-actions">
+      <button class="ep-btn" data-fechar type="button">Cancelar</button>
+      <button class="ep-btn primary" id="epBtnIniciarCabo" type="button">Desenhar cabo</button>
+    </div>`;
+  abrirModal(html, (bg) => {
+    const opSel = bg.querySelector("#epNovoCaboOp");
+    const remWrap = bg.querySelector("#epNovoCaboRemWrap");
+    const buscaInp = bg.querySelector("#epNovoCaboBusca");
+    const listaBox = bg.querySelector("#epNovoCaboLista");
+    const chipsBox = bg.querySelector("#epNovoCaboSelecionados");
+    const countEl = bg.querySelector("#epNovoCaboCount");
+    const aviso = bg.querySelector("#epNovoCaboAviso");
+    const btnDraw = bg.querySelector("#epBtnIniciarCabo");
+    const estadoOriginalAviso = aviso ? aviso.innerHTML : "";
+
+    const renderSelecionados = () => {
+      const total = totalSelecionados();
+      if (chipsBox) {
+        chipsBox.innerHTML = selecionados.length
+          ? selecionados.map((it, i) => `<span class="ep-cabo-chip" title="${escapeHtml(it.nome)}"><span>${escapeHtml(it.nome)}</span><span class="ep-cabo-chip-ctl"><button type="button" data-cabo-menos="${i}" aria-label="Diminuir ${escapeHtml(it.nome)}" title="Diminuir quantidade">−</button><b>${it.qtd}</b><button type="button" data-cabo-mais="${i}" aria-label="Aumentar ${escapeHtml(it.nome)}" title="Aumentar quantidade (outra rede igual)">+</button></span></span>`).join("")
+          : '<span class="ep-cabo-chips-vazio">Nenhum cabo selecionado ainda — marque um ou mais cabos na lista abaixo.</span>';
+      }
+      if (countEl) countEl.textContent = total ? `${total} cabo(s) selecionado(s)` : "nenhum selecionado";
+      if (btnDraw) btnDraw.textContent = total > 1 ? `Desenhar ${total} cabos` : "Desenhar cabo";
+    };
+    const renderLista = () => {
+      if (!listaBox) return;
+      const scroll = listaBox.scrollTop;
+      const q = normalizarBuscaCabo(buscaInp ? buscaInp.value : "");
+      const filtrados = opcoes.filter((o) => !q || o.busca.includes(q));
+      let html = filtrados.map((o) => {
+        const itemSel = selecionados.find((it) => normalizarBuscaCabo(it.nome) === o.busca);
+        const sel = !!itemSel;
+        const tags = (itemSel && itemSel.qtd > 1 ? `<span class="ep-cabo-opt-tag ep-cabo-opt-qtd">${itemSel.qtd}×</span>` : "")
+          + o.tags.map((t) => `<span class="ep-cabo-opt-tag">${escapeHtml(t)}</span>`).join("");
+        return `<button type="button" class="ep-cabo-opt${sel ? " selected" : ""}" data-cabo-opt="${escapeHtml(o.valor)}" role="option" aria-selected="${sel ? "true" : "false"}">
+          <span class="ep-cabo-opt-chk" aria-hidden="true">${sel ? "✓" : ""}</span>
+          <span class="ep-cabo-opt-nome">${escapeHtml(o.valor)}</span>
+          <span class="ep-cabo-opt-tags">${tags}</span>
+        </button>`;
+      }).join("");
+      const texto = String(buscaInp ? buscaInp.value : "").trim();
+      const qTexto = normalizarBuscaCabo(texto);
+      const jaExiste = qTexto && (selecionados.some((it) => normalizarBuscaCabo(it.nome) === qTexto) || opcoes.some((o) => o.busca === qTexto));
+      if (texto && !jaExiste) {
+        html += `<button type="button" class="ep-cabo-opt ep-cabo-opt-custom" data-cabo-custom="${escapeHtml(texto)}">
+          <span class="ep-cabo-opt-chk" aria-hidden="true">+</span>
+          <span class="ep-cabo-opt-nome">Adicionar personalizado: ${escapeHtml(texto)}</span>
+        </button>`;
+      }
+      if (!html) html = '<div class="ep-cabo-opts-vazio">Nenhum cabo do catálogo encontrado. Digite acima para adicionar um cabo personalizado.</div>';
+      listaBox.innerHTML = html;
+      listaBox.scrollTop = scroll;
+    };
+    const renderPicker = () => { renderSelecionados(); renderLista(); };
+    const limparAviso = () => {
+      if (!aviso) return;
+      aviso.classList.remove("warn");
+      aviso.innerHTML = estadoOriginalAviso;
+    };
+
+    opSel?.addEventListener("change", () => {
+      const op = opSel.value;
+      if (remWrap) remWrap.style.display = (op === "Realocando" || op === "Substituindo") ? "" : "none";
+    });
+    buscaInp?.addEventListener("input", () => { limparAviso(); renderLista(); });
+    bg.querySelector("#epNovoCaboLimpar")?.addEventListener("click", () => {
+      selecionados = [];
+      if (buscaInp) buscaInp.value = "";
+      limparAviso();
+      renderPicker();
+      buscaInp?.focus();
+    });
+    chipsBox?.addEventListener("click", (ev) => {
+      const alvo = ev.target;
+      if (!alvo || !alvo.closest) return;
+      const mais = alvo.closest("[data-cabo-mais]");
+      const menos = alvo.closest("[data-cabo-menos]");
+      if (mais) {
+        const i = Number(mais.dataset.caboMais);
+        if (Number.isInteger(i) && selecionados[i]) {
+          selecionados[i].qtd++;
+          limparAviso();
+          renderPicker();
+        }
+        return;
+      }
+      if (menos) {
+        const i = Number(menos.dataset.caboMenos);
+        if (Number.isInteger(i) && selecionados[i]) {
+          selecionados[i].qtd--;
+          if (selecionados[i].qtd <= 0) selecionados.splice(i, 1);
+          limparAviso();
+          renderPicker();
+        }
+      }
+    });
+    listaBox?.addEventListener("click", (ev) => {
+      const alvo = ev.target;
+      if (!alvo || !alvo.closest) return;
+      const custom = alvo.closest("[data-cabo-custom]");
+      if (custom) {
+        const nome = String(custom.dataset.caboCustom || "").trim();
+        const kc = normalizarBuscaCabo(nome);
+        if (nome && !selecionados.some((it) => normalizarBuscaCabo(it.nome) === kc)) selecionados.push({ nome, qtd: 1 });
+        if (buscaInp) { buscaInp.value = ""; buscaInp.focus(); }
+        limparAviso();
+        renderPicker();
+        return;
+      }
+      const opt = alvo.closest("[data-cabo-opt]");
+      if (!opt) return;
+      const nome = String(opt.dataset.caboOpt || "");
+      const k = normalizarBuscaCabo(nome);
+      const pos = selecionados.findIndex((it) => normalizarBuscaCabo(it.nome) === k);
+      if (pos >= 0) selecionados.splice(pos, 1); else selecionados.push({ nome, qtd: 1 });
+      limparAviso();
+      renderPicker();
+    });
+
+    const confirmar = () => {
+      const opVal = opSel ? opSel.value : "Instalando";
+      const remVis = remWrap && remWrap.style.display !== "none";
+      const descricoes = [];
+      for (const it of selecionados) for (let k = 0; k < it.qtd; k++) descricoes.push(it.nome);
+      const config = normalizarConfigCabo(r, {
+        operacao: opVal,
+        descricoes,
+        descricaoRemover: remVis && bg.querySelector("#epNovoCaboRem")
+          ? String(bg.querySelector("#epNovoCaboRem").value || "").trim() : "",
+        escalaAnotacao: parseFloat(String(bg.querySelector("#epNovoCaboEscala")?.value || "1").replace(",", ".")),
+      });
+      if (!config.descricoes.length) {
+        if (aviso) {
+          aviso.classList.add("warn");
+          aviso.textContent = "Selecione pelo menos um cabo na lista (ou adicione um personalizado) antes de desenhar.";
+        }
+        buscaInp?.focus();
+        return;
+      }
+      fecharModal();
+      if (ctx.iniciarCaboComConfig) ctx.iniciarCaboComConfig(r, config);
+      else {
+        S.editor.cabosCfg = S.editor.cabosCfg || { MT: null, BT: null };
+        S.editor.cabosCfg[r] = config;
+        ctx.mudarFerramenta(r === "MT" ? "cabo-mt" : "cabo-bt");
+        S.editor.caboConfig = config;
+      }
+    };
+    btnDraw?.addEventListener("click", confirmar);
+    renderPicker();
+    if (buscaInp) setTimeout(() => { try { buscaInp.focus(); } catch (e) { /* */ } }, 80);
+  });
+}
 
 function abrirModalVincularBarramento(numero) {
   const p = acharPoste(numero);
@@ -1279,7 +1505,9 @@ function abrirModalAjuda() {
         Para começar do zero, use <b>Novo desenho</b>. O DWG é convertido internamente (acadrust), sem instalar CAD.</p>
         <h4>2 · Editar a rede</h4>
         <p>Use <b>Selecionar</b> para arrastar postes, cabos, bolhas e textos. Use as ferramentas <b>Poste</b>, <b>Cabo MT</b>, <b>Cabo BT</b>,
-        <b>Dividir</b>, <b>Aparar</b> e <b>Estender</b> para alterar a rede. Postes e cabos abrem edição com duplo clique.</p>
+        <b>Dividir</b>, <b>Aparar</b> e <b>Estender</b> para alterar a rede. Ao escolher <b>Cabo MT</b> ou <b>Cabo BT</b>, defina a <b>operação</b> e um ou mais <b>cabos</b> no modal <b>antes de desenhar</b> (busque no catálogo, marque vários ou adicione um personalizado); depois clique no poste de origem e no destino e todos os cabos selecionados são lançados no mesmo vão. A ferramenta continua ativa para novos vãos com a mesma lista. Postes e cabos abrem edição com duplo clique.<br>
+        No <b>botão direito</b> sobre um <b>poste</b> ou <b>cabo</b> há <b>Desancorar rede</b>: no poste escolha a ponta do cabo; no cabo escolha de qual poste (P1/P2) soltar a ponta. O próximo clique em outro poste reancora a ponta no ponto do meio do poste (MT/BT); passar o mouse na opção destaca o cabo correspondente. A rede BT ancora sempre no ponto do meio do poste. Em poste com operação <b>Substituir</b>, o menu também traz <b>Trocar poste da coordenada</b>: o ponto de coordenada é sempre o ponto preto no centro do poste; a opção troca o bloco instalando e o removendo de lugar, deixando o que não está na coordenada livre para arrastar. Os cabos <b>Instalando</b>, <b>Realocando</b>, <b>Existente</b> e <b>Substituindo</b> seguem o bloco instalando; somente o cabo <b>Removendo</b> conecta no bloco removendo.<br>
+        As <b>estruturas</b> desenhadas no poste (ex.: <b>ATRINT-EQ</b>, CFU) agora são selecionáveis separadamente: clique no símbolo para selecionar, <b>arraste</b> para deslocar, use <b>Ctrl+E</b> para girar no mouse/roda ou o <b>botão direito</b> para ±15° e restaurar. A rotação própria soma-se à rotação do poste; girar o poste continua girando todas as estruturas juntas.</p>
         <h4>3 · Desenhar no programa</h4>
         <p>As ferramentas <b>Linha</b>, <b>Polilinha</b>, <b>Retângulo</b>, <b>Círculo</b> e <b>Arco</b> criam geometria livre na camada
         <b>DESENHO</b>. Selecione e arraste para mover, use os grips para editar vértices, <b>Ctrl+E</b> para girar,
@@ -1287,6 +1515,7 @@ function abrirModalAjuda() {
         Ao selecionar um MTEXT (livre ou importado), use a caixa flutuante/card (cor, tamanho, estilo, alinhamento) e arraste a <b>régua</b> acima da caixa para aumentar/diminuir a largura do texto (as alças nas pontas mudam a largura; no MTEXT importado altera a largura da caixa 41).
         Clique em um poste ou cabo para ver e editar os detalhes na aba lateral <b>Detalhes</b>.
         Use <b>DAN</b> para ver a angulação, <b>Georreferenciar</b> para ativar mapa/arruamento/base e <b>Layout</b> para inserir layouts de outro DWG/DXF e copiar blocos. No layout, os <b>VIEWPORT</b> existentes mostram o Model recortado; use o comando <b>VIEWPORT</b> ou a ferramenta <b>Viewport</b> (aba Visualizar) para criar uma janela, ajuste a escala/posição nas Propriedades e arraste as alças para redimensionar. Dê <b>duplo clique</b> dentro de um viewport para ativá-lo: arraste para mover a vista do Model, a <b>roda do mouse</b> dá zoom no viewport e duplo clique/Esc sai. Selecione vários postes, cabos, textos, blocos ou elementos do desenho (caixa ou Ctrl+clique) e arraste qualquer um para mover <b>todos juntos</b>.<br>Em <b>Blocos</b> (aba Projeto), importe um DXF, veja o preview de cada bloco, escolha a escala (padrão <b>1:1</b>) e embuta no usuário (salvo em JSON na pasta do app). Códigos de família ganham sufixo por operação (<b>PR_I</b>/<b>PR_E</b>/<b>PR_R</b>) ou funcionam como símbolo solto; use <b>Onde usar</b> para escolher as operações e contextos em que cada bloco aparece (ex.: <b>ATR_I</b> somente em Instalando/Cerca). Selecione um bloco e use <b>Explodir</b> (card/botão da aba Editar ou comando <b>EXPLODIR</b>) para convertê-lo em elementos independentes; os <b>atributos ATTRIB</b> do bloco aparecem editáveis no card. Use <b>Padronizar...</b> (aba Projeto ou comando <b>PADRONIZAR</b>) para normalizar cabos, estruturas e anotações vindas do eProject pelo catálogo/padrão CadSuite.<br>Na aba <b>Cerca</b>, desenhe cercas (<b>Desenhar cerca</b>), converta linhas (<b>Converter linhas</b>) ou abra <b>Padrão...</b> para cercas TR/PL/POR com seccionamentos, aterramentos, porteira e anotação (comandos <b>CERCA</b>, <b>CERCAPADRAO</b> e <b>CERCASELECAO</b>). Arraste qualquer parte da anotação (bolha, textos ou guia) para movê-la: a linha guia acompanha a bolha e mantém a ponta fixa no ponto da cerca.<br>O painel lateral aparece quando um elemento é selecionado (e pode ser aberto pelo botão do canto direito). No card do <b>poste</b> fica o <b>Cálculo de esforço</b> (Rust): use <b>Calcular esforço</b> para a rede ou <b>Vão regulador por poste</b> — clique no poste alvo e depois nos postes do vão regulador; o VR/VR5 é calculado a cada clique e <b>Enter</b> conclui / <b>Esc</b> cancela. Use a <b>busca</b> no topo para localizar poste (P12), barramento, cabo ou estrutura e dar zoom ao clicar na recomendação. O comando <b>LAYOUT</b> lista os layouts do projeto/arquivo para abrir em aba ou escolher um DXF/DWG externo (<b>LAYOUT nome</b> troca de aba).<br>Use <b>TRIM</b> para cortar linhas dentro de um contorno fechado e <b>DAN</b> para selecionar duas linhas e ver o arco com o ângulo. O <b>arruamento</b> gerado fica editável na camada ARRUAMENTO. Arraste anotações, textos e elementos com <b>Selecionar</b> ou <b>Mover (Ctrl+D)</b>.<br>Na aba <b>IA</b>, configure a API do OpenCode e servidores <b>MCP</b> (remoto por URL ou local por comando no app desktop) e use o <b>microfone</b> para ditar mensagens.</p>
+        <p><b>Base do mapa operacional:</b> no Mapa, marque a área (Projeto → Retângulo/Polígono) e clique em <b>Enviar para o NeoCAD</b>; a área entra como fundo capturado. No desenho, use <b>Mover base</b> (arraste; Enter/Esc encerra) e <b>Atribuir poste</b> (clique em um poste da base e no poste do desenho correspondente: 1 par desloca; 2 ou mais giram e escalam a base). Comandos: <b>MOVERBASE</b>, <b>ATRIBUIRPOSTE</b> e <b>REMOVERBASE</b>.</p>
       </section>
       <section class="ep-help-card">
         <h4>Atalhos essenciais</h4>
@@ -2336,7 +2565,7 @@ function abrirModalPerfil() {
         const aliases = p.blocos.aliasesPadronizacao || [];
         body.innerHTML = `
           <div class="ep-perfil-section-title">Regras de chamada por nome da estrutura</div>
-          <div class="ep-perfil-hint">A chamada usa o nome/código da estrutura, não o nome do bloco. Ex.: <b>ATRINT-EQ</b> contém <b>ATRINT</b> → família <b>ATR</b>; a operação escolhe <b>ATR_I / ATR_E / ATR_R / ATR_S</b>.</div>
+          <div class="ep-perfil-hint">A chamada usa o nome/código da estrutura, não o nome do bloco. Ex.: <b>ATRINT-EQ</b> contém <b>ATRINT</b> → família <b>ATR</b>; <b>PR</b> → família <b>PR</b>; a operação escolhe <b>_I</b> (Instalando/Substituindo), <b>_E</b> (Existente) ou <b>_R</b> (Removendo), como no CadSuite.</div>
           <div class="ep-perfil-table" id="epPerfilRegras">
             <div class="ep-perfil-tr ep-perfil-th"><span>Padrão da estrutura</span><span>Modo</span><span>Família/código do bloco</span><span>Operações (vazio = todas)</span><span>Descrição</span><span></span></div>
             ${regras.map((r, i) => `<div class="ep-perfil-tr" data-regra-row="${i}">
@@ -2712,7 +2941,7 @@ function abrirModalBlocos() {
     <h2>Biblioteca de blocos</h2>
     <div class="ep-modal-sub">Importe um <b>DXF</b> para listar todos os blocos com preview e embuta no usuário (sem depender do DXF externo).
       A escala padrão é <b>1:1</b>. Códigos de família ganham sufixo por operação
-      (<b>PR_I</b> Instalando, <b>PR_E</b> Existente/Manter, <b>PR_R</b> Removendo) ou podem ser símbolos soltos.
+      (<b>PR_I</b> Instalando/Substituindo, <b>PR_E</b> Existente/Manter, <b>PR_R</b> Removendo) ou podem ser símbolos soltos.
       Blocos do usuário prevalecem sobre os padrões CadSuite; os blocos originais de DWG/DXF do projeto continuam dinâmicos.</div>
     <div class="ep-blocos-toolbar">
       <button class="ep-btn small primary" id="epBlocosEscolher" type="button">Escolher DXF</button>
@@ -3046,7 +3275,7 @@ function abrirModalBlocos() {
 }
 
 return {
-  abrirModalPoste, abrirModalCabo, fecharModal,
+  abrirModalPoste, abrirModalCabo, abrirModalNovoCabo, fecharModal,
   abrirModalVincularBarramento, abrirModalVincularTodos, abrirModalCabosLote,
   abrirModalOffset, abrirModalCamadas, abrirModalAlteracoes, abrirModalPonte,
   abrirModalFind, abrirModalArruamento, abrirModalTexto, abrirModalAtalhos, abrirModalBarraAcoes,

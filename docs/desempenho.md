@@ -132,3 +132,31 @@ bitmaps ja prontos no canvas visivel; pan/zoom no layout nao invalida o cache,
 e mudancas no Model invalidam a entrada correspondente. O mesmo cache tambem
 cobre a sobreposicao temporaria de calculo (`CS_CALCULO_VISUAL` /
 `CS_POSTE_EDITANDO`).
+
+## Etapa 5 - layouts densos de blocos (BLOCOS)
+
+O layout `BLOCOS` (prancha de catalogo com milhares de INSERTs, simbolos e
+textos) ficou lento por tres custos acumulados no canvas:
+
+- **Overlay por frame:** `desenharOverlay` chamava `desenharAncorasBlocos` no
+  espaco de layout, desenhando um circulo+cruz+alca para cada INSERT visivel a
+  cada hover/selecao. Em layouts de blocos isso virava milhares de arcos a
+  cada frame e ainda poluia a prancha. As ancoras agora ficam restritas ao
+  Model (no layout o grip do bloco selecionado continua no ponto de insercao)
+  e `atualizarVinculos` deixou de ser reconstruido em layout.
+- **Redraw vetorial durante pan/roda:** `draw()` reaproveita o bitmap do fundo
+  da vista anterior (transformado por escala/translacao) enquanto o usuario
+  arrasta ou gira a roda; a vista final e redesenhada nitida apos ~90-180 ms
+  de ociosidade. O clique esquerdo forca o redraw completo antes do pick.
+- **Custo por primitiva:** tracos continuos (poly/circle) sao acumulados em
+  `Path2D` por cor (um `stroke` por lote); solidos de HATCH tem caminho rapido
+  sem `save/restore`; cores de primitiva, `layoutTextoMundo` e `bbox` de texto
+  sao cacheados por identidade do prim (edicoes ja substituem a entidade por
+  clone); textos sao desenhados com altura em pixels checada antes do layout e
+  o `prT` deixou de ser clonado a cada frame para MTEXT sem transformacao.
+- **Display list/indice espacial:** continuam sendo construidos uma vez por
+  revisao/filtros/espaco, sem varredura completa do desenho a cada frame.
+
+Validacao: `npm run test:js` (novo teste de cache de layout de texto + bbox).
+O ganho real deve ser confirmado no app desktop com o DXF que contem o layout
+`BLOCOS`.

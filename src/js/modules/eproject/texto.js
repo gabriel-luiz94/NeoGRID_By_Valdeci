@@ -235,24 +235,11 @@ export function quebrarMtextRuns(runs, larguraMax, h) {
         return;
       }
       if (linha.length) { empurrarLinha(); pendente = []; pesoPend = 0; }
-      // Linha vazia: quebra por caractere se a palavra exceder a largura.
-      if (pesoPal <= limiteUn + 1e-6) {
-        linha = pal.slice();
-        pesoLinha = pesoPal;
-        return;
-      }
-      let k = 0;
-      while (k < pal.length) {
-        let pesoAtual = 0;
-        let trecho = [];
-        while (k < pal.length) {
-          const pc = peso(pal[k].ch);
-          if (trecho.length && pesoAtual + pc > limiteUn + 1e-6) break;
-          trecho.push(pal[k]); pesoAtual += pc; k++;
-        }
-        if (k < pal.length) linhasChars.push(trecho);
-        else { linha = trecho; pesoLinha = pesoAtual; }
-      }
+      // Como no AutoCAD/nanoCAD, uma palavra sem espacos maior que a largura
+      // da caixa nao e quebrada no meio: ela ocupa a linha inteira (transbordando
+      // a largura de referencia), e a proxima palavra vai para a linha seguinte.
+      linha = pal.slice();
+      pesoLinha = pesoPal;
     };
     for (const tk of tokens) {
       if (tk.esp) {
@@ -321,10 +308,23 @@ export function layoutTextoMundo(pr) {
   return { n, linhas, lh, capH: h, altBloco, wMax, halign: ha, valign: va };
 }
 
+/* Cache do layout de texto para o canvas. As entidades editadas sao sempre
+   substituidas por clones, entao a identidade do prim identifica sua versao. */
+const LAYOUT_TEXTO_CACHE = new WeakMap();
+export function layoutTextoMundoCache(pr) {
+  if (!pr || typeof pr !== "object") return layoutTextoMundo(pr);
+  let lay = LAYOUT_TEXTO_CACHE.get(pr);
+  if (!lay) {
+    lay = layoutTextoMundo(pr);
+    LAYOUT_TEXTO_CACHE.set(pr, lay);
+  }
+  return lay;
+}
+
 /* Bbox em mundo (com rotacao e insercao) do prim de texto, para selecao,
-   indice espacial e exportacao. */
-export function bboxTextoPrim(pr) {
-  const lay = layoutTextoMundo(pr);
+   indice espacial e exportacao. Aceita o layout ja calculado/cacheado. */
+export function bboxTextoPrim(pr, layPre) {
+  const lay = layPre || layoutTextoMundo(pr);
   const rot = ((Number(pr && pr.rot) || 0) * Math.PI) / 180;
   const cr = Math.cos(rot), sr = Math.sin(rot);
   const px = Number(pr && pr.p && pr.p[0]) || 0, py = Number(pr && pr.p && pr.p[1]) || 0;

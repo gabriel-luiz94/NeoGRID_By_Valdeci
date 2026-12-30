@@ -28,9 +28,12 @@ export function criarEditorEstado() {
       anotacoes0: true, pontoFoto: true, redeUm: true,
       textosMapa: false, cercas: false, simbolos: false, trafos: false, arruamento: false,
     },
-    marquee: null, arrastandoAnot: null, arrastandoAnotCabo: null, arrastandoRemovido: null, textoSelecionado: null, textoDrag: null,
+    marquee: null, arrastandoAnot: null, arrastandoAnotCabo: null, arrastandoRemovido: null, arrastandoEstrutura: null, textoSelecionado: null, textoDrag: null,
     arrastando: null, arrastandoDxf: null, arrastandoCercaAnot: null, dxfSel: null,
     pendenteCabo: null,
+    reancorarCabo: null,
+    caboConfig: null,
+    cabosCfg: { MT: null, BT: null },
     pendenteDesenho: null,
     pendenteViewport: null,
     cercaDesenho: null,
@@ -44,6 +47,10 @@ export function criarEditorEstado() {
     atalhos: {},
     ponte: { ativo: false, caminho: "", ultimoMtime: 0, timer: 0, ultimoTexto: "" },
     arrastandoView: null,
+    moverCAD: null,
+    deslocandoPoste: null,
+    movendoBase: null,
+    atribuindoPoste: null,
   };
 }
 
@@ -66,7 +73,7 @@ export const S = {
   sidebarManual: false,
   sidebarLargura: 470,
   calculo: { resultado: null, carregando: false, erro: null, mostrarVisual: true, mostrarAngulos: true, mostrarVetor: true, area: "urbana", filtro: "todos", selecionado: null, desatualizado: false, porPoste: null, offsets: {} },
-  mapa: { on: false, fonte: "esri", opacidade: 60, baseOn: false, baseOpacidade: 55, fundoClaro: false },
+  mapa: { on: false, fonte: "esri", opacidade: 60, baseOn: false, baseOpacidade: 55, baseRotulos: true, baseCampos: null, baseCapOn: true, fundoClaro: false },
   base: null,
   baseRevisao: null,
   selecaoCabos: new Set(),
@@ -76,8 +83,9 @@ export const S = {
   canvas: { w: 0, h: 0, dpr: 1 },
   drag: null,
   hover: null,
-  picks: { postes: [], cabos: [], anotacoes: [], anotCabo: [], anotDxf: [], entidades: [], grips: [] },
-  rot: { ativo: false, numero: null, original: 0, offset: null },
+  baseHover: null,
+  picks: { postes: [], estruturas: [], cabos: [], anotacoes: [], anotCabo: [], anotDxf: [], entidades: [], grips: [] },
+  rot: { ativo: false, modo: null, numero: null, chave: null, original: 0, offset: null },
   ia: {
     msgs: [], enviando: false, ouvindo: false,
     cfg: { apiKey: "", model: "deepseek-v4.1-flash", baseUrl: "https://opencode.ai/inference/openai/v1", mcp: [] },
@@ -166,6 +174,8 @@ export function sincronizarPreferenciasUI() {
       $("#epBaseOpacity").value = String(S.mapa.baseOpacidade ?? 55);
       $("#epBaseOpacityVal").textContent = Math.round(S.mapa.baseOpacidade ?? 55) + "%";
     }
+    if ($("#epBaseRotulos")) $("#epBaseRotulos").checked = S.mapa.baseRotulos !== false;
+    if ($("#epBaseCapOn")) $("#epBaseCapOn").checked = S.mapa.baseCapOn !== false;
     if ($("#epBtnFundo")) {
       const ic = $("#epFundoIcon");
       if (ic) ic.setAttribute("href", S.mapa.fundoClaro ? "#i-sun" : "#i-moon");

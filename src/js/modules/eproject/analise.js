@@ -5,6 +5,7 @@ import BLOCOS_CADSUITE from "./blocos-template.js";
 import { ehCamadaRede } from "./dxf.js";
 import { resolverBlocoPoste, mapaBlocosEfetivo } from "./blocos-usuario.js";
 import { sincronizarAncoragensBT } from "./ancoragem.js";
+import { serializarBaseCapturada, baseCapturadaDeJson } from "./base-capturada.js";
 import {
   descricaoFinal, sugerirEstruturas, apontarDivergencias,
 } from "./catalogo.js";
@@ -169,6 +170,7 @@ function criarProjetoBase(campos = {}) {
     hemisferio: campos.hemisferio || "S",
     geo: campos.geo || null,
     blocosOriginais: campos.blocosOriginais || {},
+    blocosDesenho: campos.blocosDesenho || {},
     ltDefs: campos.ltDefs || {},
     camadasOrigem: campos.camadasOrigem || {},
     blocosCadsuite: campos.blocosCadsuite || mapaBlocosEfetivo(),
@@ -178,6 +180,7 @@ function criarProjetoBase(campos = {}) {
     origemDxf: campos.origemDxf || "",
     origemXlsx: campos.origemXlsx || "",
     arruamento: campos.arruamento || null,
+    baseCapturada: campos.baseCapturada || null,
     adicionarProblema(categoria, severidade, referencia, mensagem) {
       this.problemas.push({ categoria, severidade, referencia, mensagem });
     },
@@ -211,6 +214,7 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
       escala: 1, rotacao: 0, baseLocalX: 0, baseLocalY: 0, baseUtmX: 0, baseUtmY: 0,
     } : null,
     blocosOriginais: dxf ? { ...(dxf.blocosGeometria || {}) } : {},
+    blocosDesenho: dxf ? clonarDados(dxf.blocosDesenho || {}) : {},
     ltDefs: dxf ? { ...(dxf.ltDefs || {}) } : {},
     camadasOrigem: dxf ? { ...(dxf.camadasOrigem || {}) } : {},
     blocosCadsuite: mapaBlocosEfetivo(),
@@ -288,6 +292,7 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
         escalaX: b.escalaX, escalaY: b.escalaY, guid: b.guid, anotacaoOriginal: b.anotacaoOriginal,
         anotacaoPos: b.anotacaoPos || null, anotacaoBBox: b.anotacaoBBox || null,
         escalaAnotacao: b.escalaAnotacao || 1,
+        extras: b.extras && typeof b.extras === "object" ? b.extras : {},
       }));
     }
     postes.sort((a, b) => a.numero - b.numero);
@@ -322,6 +327,10 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
         }
         if (!String(p.baterramento || "").trim() && b.baterramento) p.baterramento = b.baterramento;
         if (!String(p.ramais || "").trim() && b.ramais) p.ramais = b.ramais;
+        if (b.extras && b.extras.estruturas && Object.keys(b.extras.estruturas).length) {
+          if (!p.extras || typeof p.extras !== "object") p.extras = {};
+          p.extras.estruturas = Object.assign({}, p.extras.estruturas || {}, b.extras.estruturas);
+        }
       } else if (p.x !== 0 || p.y !== 0) {
         let melhor = null, melhorD = op.toleranciaPoste;
         for (const cand of blocos) {
@@ -345,6 +354,10 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
           }
           if (!String(p.baterramento || "").trim() && melhor.baterramento) p.baterramento = melhor.baterramento;
           if (!String(p.ramais || "").trim() && melhor.ramais) p.ramais = melhor.ramais;
+          if (melhor.extras && melhor.extras.estruturas && Object.keys(melhor.extras.estruturas).length) {
+            if (!p.extras || typeof p.extras !== "object") p.extras = {};
+            p.extras.estruturas = Object.assign({}, p.extras.estruturas || {}, melhor.extras.estruturas);
+          }
         }
       }
       if (semTipo.has(p.numero)) {
@@ -420,7 +433,14 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
       usadosDxf.add(idxMatch);
       const c = cabosDxf[idxMatch];
       t.fonte = "XLSX+DXF"; t.textoOriginal = c.texto;
-      t.inicio = c.inicio; t.fim = c.fim;
+      if (String(t.rede || "").toUpperCase() === "BT") {
+        t.inicio = c.inicio; t.fim = c.fim;
+      } else {
+        // No eProject a polilinha MT do DXF pode vir deslocada do simbolo do
+        // poste (ex.: 3 m ao lado). No NeoGrid/NeoCad a MT sempre liga no
+        // centro dos postes, como no cabo criado pelo editor.
+        t.inicio = [a.x, a.y]; t.fim = [b.x, b.y];
+      }
       t.guid = c.guid || ""; t.anotacaoOriginal = !!c.anotacaoOriginal;
       t.anotacaoPos = c.anotacaoPos || null;
       t.anotacaoBBox = Array.isArray(c.anotacaoBBox) ? c.anotacaoBBox.slice() : t.anotacaoBBox;
@@ -454,11 +474,14 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
       if (c.orfao || c.origem <= 0 || c.destino <= 0) continue;
       const a = posNum.get(c.origem), b = posNum.get(c.destino);
       if (!a || !b) continue;
+      const ehBt = String(c.rede || "").toUpperCase() === "BT";
       const t = criarTrecho({
         rede: c.rede, origem: c.origem, destino: c.destino, operacao: c.operacao,
         condutor: c.condutor, fases: c.fases,
         condutorRemover: c.condutorRemover, fasesRemover: c.fasesRemover,
-        textoOriginal: c.texto, fonte: "DXF", inicio: c.inicio, fim: c.fim, metragem: c.metragem,
+        textoOriginal: c.texto, fonte: "DXF",
+        inicio: ehBt ? c.inicio : [a.x, a.y], fim: ehBt ? c.fim : [b.x, b.y],
+        metragem: c.metragem,
         metragemRemover: c.metragemRemover || null,
         guid: c.guid, anotacaoOriginal: c.anotacaoOriginal, anotacaoPos: c.anotacaoPos || null,
         anotacaoBBox: c.anotacaoBBox || null, escalaAnotacao: c.escalaAnotacao || 1,
@@ -609,6 +632,9 @@ export function snapshotsIguais(a, b) {
   if (!igualValor(a.textos, b.textos)) return false;
   if (!igualValor(a.postes, b.postes)) return false;
   if (!igualValor(a.trechos, b.trechos)) return false;
+  const ba = a.baseCapturada || null, bb = b.baseCapturada || null;
+  if (!!ba !== !!bb) return false;
+  if (ba && bb && (ba.ref !== bb.ref || !igualValor(ba.transform, bb.transform) || !igualValor(ba.pares, bb.pares))) return false;
   const da = a.desenho || [], db = b.desenho || [];
   const ua = [], ub = [];
   for (const e of da) if (e && (e.usuario || e.layoutRef)) ua.push(e);
@@ -626,6 +652,13 @@ export function snapshotEditavel(projeto) {
     // Referencia (sem clonar): cada geracao cria um novo objeto de arruamento,
     // entao desfazer/refazer restaura a versao anterior sem custo de copia.
     arruamento: projeto.arruamento || null,
+    // Base capturada: mantem a referencia dos dados (imutaveis) e clona apenas
+    // a transformacao e os pares, que mudam no Mover base/Atribuir poste.
+    baseCapturada: projeto.baseCapturada ? {
+      ref: projeto.baseCapturada,
+      transform: { ...(projeto.baseCapturada.transform || {}) },
+      pares: clonarDados(projeto.baseCapturada.pares || []),
+    } : null,
     postes: projeto.postes.map((p) => {
       const o = {};
       for (const k of CAMPOS_POSTE) o[k] = copiarValor(p[k]);
@@ -648,6 +681,15 @@ export function restaurarEditavel(projeto, snap, semRevalidar) {
   if (Array.isArray(snap.desenho)) projeto.desenho = snap.desenho.slice();
   projeto._desenhoRev = snap.desenhoRev || 0;
   projeto.arruamento = snap.arruamento || null;
+  if (snap.baseCapturada && snap.baseCapturada.ref) {
+    const base = snap.baseCapturada.ref;
+    base.transform = { ...(base.transform || {}), ...(snap.baseCapturada.transform || {}) };
+    base.pares = clonarDados(snap.baseCapturada.pares || []);
+    base.rev = (Number(base.rev) || 0) + 1;
+    projeto.baseCapturada = base;
+  } else if (!snap.baseCapturada) {
+    projeto.baseCapturada = null;
+  }
   if (!semRevalidar) revalidarEstruturas(projeto);
 }
 
@@ -674,6 +716,7 @@ export function projetoParaJson(projeto) {
     origemDxf: projeto.origemDxf, origemXlsx: projeto.origemXlsx,
     utmZona: projeto.utmZona, utmHemisferio: projeto.hemisferio,
     geo: projeto.geo || null,
+    baseCapturada: serializarBaseCapturada(projeto.baseCapturada),
     abas: projeto.abas, resumo: resumo(projeto), avisos: projeto.avisos,
     postes: projeto.postes.map((p) => ({
       id: p.id, numero: p.numero, x: p.x, y: p.y, rotacao: p.rotacao,
@@ -716,13 +759,21 @@ export function projetoParaJson(projeto) {
     textos: clonarDados(projeto.textos || []),
     camadasOrigem: clonarDados(projeto.camadasOrigem || {}),
     ltDefs: clonarDados(projeto.ltDefs || {}),
+    // Definicoes locais dos blocos importados do DWG/DXF referenciados pelo
+    // desenho (permite reconstruir os INSERTs no DXF/JSON sem explodir).
+    blocosDesenho: clonarDados(projeto.blocosDesenho || {}),
     // Layouts/viewports ainda nao sao reconstruidos a partir do JSON: guarda
     // apenas o resumo informativo.
     layouts: (projeto.layouts || []).map((l) => ({
       nome: l.nome, arquivo: l.arquivo || "", bloco: l.bloco || "",
       entidades: (l.desenho || []).length,
     })),
-    desenhoUsuario: (projeto.desenho || []).filter((e) => e && e.usuario).map((e) => clonarDados(e)),
+    // Desenho do Model: inclui o desenho livre do usuario e o desenho base
+    // importado do DXF (camadas de fundo, linhas, polilinhas, textos, cerca).
+    // Entidades vinculadas a postes/cabos sao regeneradas pelo CadSuite.
+    desenhoUsuario: (projeto.desenho || [])
+      .filter((e) => e && !e.vinculoProjeto)
+      .map((e) => clonarDados(e)),
     problemas: clonarDados(projeto.problemas || []),
     arruamento: projeto.arruamento ? {
       fonte: projeto.arruamento.fonte, vias: projeto.arruamento.vias,
@@ -786,14 +837,14 @@ export function projetoDeJson(entrada) {
     escalaAnotacao: Number(t.escalaAnotacao) || 1, extras: objeto(t.extras),
   }));
 
-  const desenho = lista(dados.desenhoUsuario).filter((e) => e && typeof e === "object").map((e) => Object.assign(
-    clonarDados(e), {
-      usuario: true,
-      camada: e.camada || "DESENHO",
-      origemUsuario: e.origemUsuario || "desenho",
-      prims: lista(e.prims).map((pr) => clonarDados(pr)),
-    },
-  ));
+  const desenho = lista(dados.desenhoUsuario).filter((e) => e && typeof e === "object").map((e) => {
+    const copia = clonarDados(e);
+    copia.usuario = !!e.usuario;
+    copia.camada = e.camada || (copia.usuario ? "DESENHO" : "0");
+    if (!copia.origemUsuario && copia.usuario) copia.origemUsuario = "desenho";
+    copia.prims = lista(e.prims).map((pr) => clonarDados(pr));
+    return copia;
+  });
 
   const projeto = criarProjetoBase({
     postes, trechos,
@@ -806,12 +857,14 @@ export function projetoDeJson(entrada) {
     geo: dados.geo ? clonarDados(dados.geo) : null,
     blocosOriginais: {}, ltDefs: objeto(dados.ltDefs),
     camadasOrigem: objeto(dados.camadasOrigem),
+    blocosDesenho: objeto(dados.blocosDesenho),
     blocosCadsuite: mapaBlocosEfetivo(),
     textos: lista(dados.textos).map((tx) => clonarDados(tx)),
     layouts: [],
     desenho,
     origemDxf: dados.origemDxf || "", origemXlsx: dados.origemXlsx || "",
     arruamento: dados.arruamento ? clonarDados(dados.arruamento) : null,
+    baseCapturada: baseCapturadaDeJson(dados.baseCapturada),
   });
   projeto._desenhoRev = 1;
   sincronizarAncoragensBT(projeto);

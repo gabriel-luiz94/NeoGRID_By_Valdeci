@@ -11,7 +11,7 @@ import { DEFAULT_DXF_SETTINGS, loadDxfSettings } from '../dxf/dxf-settings.js';
 
 const MOTOR = [
   'estilo-padrao', '00-expr', '01-dxf', '02-clipper', '03-ruas', '03b-ruas-core', '10-base', '11-estilos', '12-selecao-dxf',
-  '13-consulta', '14-limites', '15-arruamento', '16-projeto', '17-organizar-anotar', '18-pacote', '19-integracao', '20-mapa',
+  '13-consulta', '14-limites', '15-arruamento', '16-projeto', '17-organizar-anotar', '18-pacote', '19-integracao', '20-mapa', '21-neocad',
 ];
 const AVISO_MUITOS = 1500000;
 const CAP_AREA = 6000000;
@@ -614,6 +614,11 @@ export function initProjeto(options) {
       const projetoAberto = Boolean($('#prj') && (!$('#prj').hidden || !$('#sp').hidden));
       document.body.classList.toggle('is-projeto', Boolean(ligada) && projetoAberto);
       // O item ativo do menu é sincronizado pela casca (main.js), que também mantém o menu aberto.
+    },
+    enviarNeoCAD: (dados) => {
+      deps.navigate?.('eproject');
+      // O canvas do NeoCAD só ganha tamanho depois de a vista ficar visível.
+      setTimeout(() => bus.emit('neocad:receber-area', dados), 90);
     },
   };
   mapView.clickCapture = () => (typeof ngCapturando === 'function' ? ngCapturando() : false);

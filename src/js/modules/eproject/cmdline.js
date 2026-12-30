@@ -6,7 +6,7 @@ export const COMANDOS = [
   { nome: "CABOBT", aliases: ["B", "CBT", "LINHABT"], desc: "Criar cabo BT (opcional: CABOBT P1 P2)", acao: "cabo-bt" },
   { nome: "CABO", aliases: ["CABO", "CABOS"], desc: "Criar cabo: CABO MT P1 P2 ou CABO BT P1 P2", acao: "cabo" },
   { nome: "SELECIONAR", aliases: ["V", "SEL", "SELECT"], desc: "Ferramenta selecionar (ou SELECIONAR TUDO / NENHUM)", acao: "selecionar" },
-  { nome: "MOVER", aliases: ["M", "MOVE"], desc: "Ferramenta mover (Ctrl+D): arrastar postes, anotacoes, textos e elementos", acao: "mover" },
+  { nome: "MOVER", aliases: ["M", "MOVE"], desc: "Mover CAD (Ctrl+D): arraste ou digite distancia (m) na direcao do mouse / coordenada x,y (UTM)", acao: "mover" },
   { nome: "DIVIDIR", aliases: ["D", "DIV", "SPLIT"], desc: "Dividir cabo", acao: "dividir" },
   { nome: "APARAR", aliases: ["A"], desc: "Aparar cabo", acao: "aparar" },
   { nome: "TRIM", aliases: ["CORTAR"], desc: "Cortar linhas dentro de um contorno fechado", acao: "trim" },
@@ -51,6 +51,9 @@ export const COMANDOS = [
   { nome: "ORTO", aliases: ["ORTHO"], desc: "Alternar orto", acao: "orto" },
   { nome: "DAN", aliases: ["ANGULO", "ANGULACAO", "DIMANG"], desc: "DAN: medir angulo entre linhas/cabos e exibir angulacao dos postes", acao: "dan" },
   { nome: "GEO", aliases: ["GEORREF", "GEORREFERENCIAR", "UTM"], desc: "Georreferenciar o desenho (zona UTM e ponto de referencia)", acao: "geo" },
+  { nome: "MOVERBASE", aliases: ["MOVEBASE", "BASEMOVER"], desc: "Mover a base capturada do mapa operacional (arrastar no desenho)", acao: "moverBase" },
+  { nome: "ATRIBUIRPOSTE", aliases: ["ATRIBUIR", "BASEPOSTE"], desc: "Atribuir postes da base capturada a postes do desenho (ajusta a base)", acao: "atribuirPoste" },
+  { nome: "REMOVERBASE", aliases: ["LIMPARBASE", "TIRARBASE"], desc: "Remover a base capturada do mapa deste projeto", acao: "removerBase" },
   { nome: "LAYOUT", aliases: ["INSERIRLAYOUT", "LAYOUTS"], desc: "Abrir layout do projeto ou de DXF/DWG (LAYOUT nome / LAYOUT ABRIR)", acao: "layout" },
   { nome: "AJUDA", aliases: ["HELP", "GUIA", "?"], desc: "Abrir o guia rapido de uso", acao: "ajuda" },
   { nome: "DIAGNOSTICO", aliases: ["COMPATIBILIDADE", "CHECK", "DIAG"], desc: "Verificar compatibilidade DWG/DXF/XLSX e saidas", acao: "diagnostico" },
@@ -87,13 +90,21 @@ export function resolverComando(linha) {
   return { cmd, acao: cmd.acao, args: resto ? resto.split(/\s+/) : [], resto: resto || "", raw };
 }
 
-function parseCoordenada(txt) {
+export function parseCoordenada(txt) {
   const s = String(txt || "").trim().replace(/^@/, "");
   const m = s.match(/^(-?\d+(?:[.,]\d+)?)\s*[,; ]\s*(-?\d+(?:[.,]\d+)?)$/);
   if (!m) return null;
   const x = parseFloat(m[1].replace(",", "."));
   const y = parseFloat(m[2].replace(",", "."));
   return Number.isFinite(x) && Number.isFinite(y) ? [x, y] : null;
+}
+
+export function parseDistanciaMover(txt) {
+  const s = String(txt == null ? "" : txt).trim();
+  const m = s.match(/^([+-]?\d+(?:[.,]\d+)?)\s*m?$/i);
+  if (!m) return null;
+  const n = parseFloat(m[1].replace(",", "."));
+  return Number.isFinite(n) ? n : null;
 }
 
 export function iniciarCommandLine(executar) {
@@ -104,6 +115,8 @@ export function iniciarCommandLine(executar) {
   const btnClear = document.getElementById("epCmdLimpar");
   if (!wrap || !input || !histBox || !sugBox) return null;
   let hist = [], histIdx = -1, sugestoes = [], sugIdx = -1;
+  let capturar = null;
+  const placeholderOriginal = input.getAttribute("placeholder") || "";
 
   /* Mede a altura real da linha de comando (historico + sugestoes) e publica
      em --ep-cmd-reserve para que mapa/zoom/anotacoes fiquem acima dela sem
@@ -137,6 +150,7 @@ export function iniciarCommandLine(executar) {
   const limpar = () => { histBox.innerHTML = ""; wrap.classList.remove("has-history"); fecharSug(); agendarReserva(); };
   const fecharSug = () => { sugBox.classList.remove("open"); sugestoes = []; sugIdx = -1; agendarReserva(); };
   const renderSug = () => {
+    if (capturar) { fecharSug(); return; }
     const termo = input.value.trim().split(/\s+/)[0] || "";
     if (!termo || /\s/.test(input.value.trim())) { fecharSug(); return; }
     sugestoes = buscarComandos(termo, 8);
@@ -166,6 +180,17 @@ export function iniciarCommandLine(executar) {
     if (hist.length > 80) hist.pop();
     histIdx = -1;
     input.value = "";
+    if (capturar) {
+      try {
+        if (capturar(texto, { log, fecharSug, input }) === true) {
+          input.focus();
+          return;
+        }
+      } catch (e) {
+        log(String(e && e.message || e), "err");
+        return;
+      }
+    }
     const res = resolverComando(texto);
     if (res.erro) { log(res.erro, "err"); return; }
     try {
@@ -211,5 +236,11 @@ export function iniciarCommandLine(executar) {
     limpar,
     historico: () => hist.slice(),
     parseCoordenada,
+    parseDistancia: parseDistanciaMover,
+    definirCaptura: (fn, placeholder) => {
+      capturar = typeof fn === "function" ? fn : null;
+      input.setAttribute("placeholder", capturar && placeholder ? placeholder : placeholderOriginal);
+      fecharSug();
+    },
   };
 }

@@ -154,9 +154,10 @@ e com os testes automatizados (`npm run test:js`).
   - escolhe a **escala** por bloco ou global (numerica, padrao **1:1**, aceita
     `1:50`, `0.02`, `50:1`), embute a geometria nos dados do usuario (nao
     depende mais do DXF externo);
-  - codigo/familia + sufixo por operacao: `PR` -> `PR_I` (Instalando),
-    `PR_E` (Existente/Manter), `PR_R` (Removendo), `PR_S` (Substituindo);
-    opcao **Simbolo solto** usa o bloco sem sufixo em qualquer operacao;
+  - codigo/familia + sufixo por operacao, igual ao CadSuite: `PR` -> `PR_I`
+    (Instalando/Substituindo/Realocando), `PR_E` (Existente/Manter), `PR_R`
+    (Removendo); opcao **Simbolo solto** usa o bloco sem sufixo em qualquer
+    operacao;
   - **automacao por codigo de estrutura**: as estruturas dos postes
     (Instalar/Manter/Remover/Realocar) resolvem para o bloco correspondente
     e sao desenhadas sobre o poste e exportadas como `INSERT` no DXF; os
@@ -276,10 +277,11 @@ e com os testes automatizados (`npm run test:js`).
   remove os blocos adicionados pelo usuario e mantem os blocos padrao do
   perfil/CadSuite.
 - **Chamada de blocos por estrutura**: o perfil global traz regras de chamada
-  (`padrao`, `modo`, `familia`, `operacoes`). Ex.: `ATRINT-EQ` contem
-  `ATRINT` -> familia `ATR`; `ATR_I/ATR_E/ATR_R/ATR_S` sao escolhidos pela
-  operacao (`Realocando` usa `_I`). Os blocos `ATR_*` ja acompanham o padrao
-  CadSuite.
+  (`padrao`, `modo`, `familia`, `operacoes`). Ex.: `ATRINT-EQ` -> familia
+  `ATR`; `PR`, `PR-*`, `PR ...` e `... PR` -> familia `PR`. As variantes
+  `_I` (Instalando/Substituindo/Realocando), `_E` (Existente/Manter) e `_R`
+  (Removendo) sao escolhidas pela operacao. Os blocos `ATR_*` e `PR_*`
+  acompanham o padrao CadSuite (geometria extraida do `MODELO-CADSUITE.dxf`).
 - **Perfil global do NeoCAD (botoes na aba Projeto)**: configuracao global do app, nao
   por projeto, com perfis oficiais embutidos no codigo (`PERFIS_EMBUTIDOS`,
   atualmente **Neoenergia**). O editor visual cobre Geral, Blocos e regras,
@@ -427,7 +429,7 @@ ferramentas (cada edicao entra no historico Ctrl+Z):
   estrutura instalando (ex.: N3, N4)…`), chips e input mais espacados.
 - **Realocar** virou subbloco (`ep-struct-sub`) dentro da estrutura principal
   (instalando, ou removendo/manter quando e a principal disponivel), e
-  **Realocar a retirar** fica como subbloco de Realocar.
+  **Realocar a retirar** fica como subbloco de **Estrutura removendo**.
 
 ## 15. Paleta do NeoCAD alinhada ao NeoGrid
 
@@ -481,6 +483,8 @@ ferramentas (cada edicao entra no historico Ctrl+Z):
   BT do vão continua entre os centros dos postes.
 - O template `POSTE_R_I` voltou a carregar os 16 `POINT`s (8 externos usados
   para ancoragem) e o desenho do bloco ignora primitivas `point`.
+- Atualização: ver seção 26 — a ancoragem BT passou a usar sempre o ponto do
+  meio (centro) do poste.
 
 ## 18. Equivalencia de cabos com a tabela do sistema (Bitola de Rede MT/BT)
 
@@ -532,3 +536,202 @@ ferramentas (cada edicao entra no historico Ctrl+Z):
 - No modal **Novo projeto** foi adicionado o cartao **JSON** para escolher um
   JSON normalizado e reconstruir o desenho em uma nova aba. O seletor de
   arquivo do app desktop aceita `kind = "json"`.
+
+## 21. Criar cabo: escolher o cabo antes de desenhar
+
+- Ao clicar em **Cabo MT**/**Cabo BT**, usar o atalho (`C`/`B`) ou os comandos
+  `CABOMT`/`CABOBT`/`CABO` sem postes, o editor abre primeiro o modal
+  **Criar cabo MT/BT** para definir a **operacao**, o **cabo** (com sugestoes
+  do catalogo da rede), o **cabo a remover** (quando Realocando/Substituindo)
+  e a **escala da anotacao**.
+- Somente depois de confirmar o cabo a ferramenta entra em modo de desenho:
+  clique no poste de origem e no destino. O cabo ja nasce com a operacao e a
+  descricao escolhidas, e a ferramenta continua ativa para lancar outros vaos
+  com o mesmo cabo; clicar de novo no botao/atalho reabre o modal para trocar.
+- O `criarCaboEditor(rede, origem, destino, refs, dados)` aceita essa
+  configuracao como 5o parametro; sem ela mantem o comportamento antigo
+  (operacao Instalando e condutor padrao da rede). A barra de status e o HUD
+  mostram o cabo/operacao ativos durante o desenho.
+- Comandos com postes (`CABOMT P1 P2` / `CABO BT P1 P2`) continuam criando
+  direto, reaproveitando a ultima configuracao escolhida para a rede quando
+  existir.
+
+## 22. Lista de cabos com multipla selecao, desancorar rede e mudar coordenada
+
+- O modal **Criar cabo MT/BT** trocou o campo com `datalist` por um seletor
+  proprio: busca no catalogo, lista rolavel com tags de fases/tencao, chips dos
+  selecionados (com `−`/`+` de quantidade) e opcao de adicionar cabo
+  personalizado. E possivel marcar **varios cabos** (inclusive repetir o mesmo
+  cabo com `+` para varias redes iguais) e todos sao lancados no mesmo vao ao
+  clicar origem/destino (varias redes MT ou BT no mesmo poste). A lista lateral
+  **Cabos** tambem ficou mais legivel, com trecho/rede/operacao/metragem no
+  topo, descricao em destaque e metadados abaixo.
+- **Botao direito no poste**: o menu de contexto lista **Desancorar rede**
+  para cada ponta de cabo ligada ao poste. Ao escolher uma, o editor entra em
+  modo de reancoragem: o proximo clique em um ponto de ancoragem (BT, bolinhas
+  verdes) ou em outro poste (MT/BT) move aquela ponta, podendo trocar o ponto
+  de ancoragem no mesmo poste ou levar o cabo para outro poste; `Esc` cancela.
+- Em poste com operacao **Substituir**, o ponto de coordenada e sempre o ponto
+  preto no centro do poste. O menu de contexto (no poste ou no bloco livre)
+  traz **Trocar poste da coordenada**, que troca as posicoes dos blocos:
+  normalmente o instalando fica na coordenada e o removendo livre; ao trocar,
+  o removendo vai para o ponto de coordenada e o instalando vai para o lugar
+  livre. O bloco que nao esta na coordenada pode ser arrastado livremente. A
+  acao fica no historico (desfazer/refazer).
+- Cabos ligados a poste em **Substituir** seguem a funcao do bloco:
+  Instalando, Realocando, Existente e Substituindo conectam no bloco
+  instalando (mesmo se ele estiver no lugar livre); somente cabos **Removendo**
+  conectam no bloco removendo (MT no centro; BT nas ancoras do bloco).
+- Cabos BT importados do eProject tem as pontas encaixadas na ancora mais
+  proxima do bloco mesmo quando o DXF original desenha a linha afastada do
+  simbolo do poste; a MT importada usa sempre o centro do poste (pontas
+  manuais de aparar/estender/offset continuam preservadas).
+
+## 23. Estruturas do poste com rotacao e posicao proprias (ATR, CFU etc.)
+
+- As estruturas resolvidas para bloco (ex.: `ATRINT-EQ` -> `ATR_I`) agora sao
+  desenhadas com transformacao propria por estrutura, guardada em
+  `p.extras.estruturas[CHAVE] = { rot, dx, dy }` (angulo proprio em graus e
+  deslocamento no referencial local do poste). A rotacao efetiva e
+  `rotacao do poste + rot`, e o deslocamento acompanha a rotacao do poste.
+- No desenho, clicar no simbolo da estrutura seleciona **somente aquela
+  estrutura** (pick pelos tracos reais do bloco, nao pela caixa do poste);
+  arrastar move o offset local; `Ctrl+E` gira no mouse/roda como nos demais
+  elementos; o botao direito oferece **Girar +15° / -15°**, **Rotacionar no
+  desenho (Ctrl+E)**, **Restaurar posicao/rotacao padrao** e **Selecionar
+  poste**. O card lateral da estrutura tambem edita rotacao, X/Y e restaurar.
+- Girar o poste continua girando o conjunto todo (poste + todas as estruturas),
+  pois a rotacao da estrutura e relativa ao poste.
+- Exportacao DXF: o INSERT de cada estrutura sai com posicao e rotacao
+  efetivas, e a XDATA `ESTRUTURAS_TRANSFORM` do poste guarda os offsets para
+  round-trip no NeoGrid; `analise`/JSON/snapshot preservam `p.extras`.
+
+## 24. Mapeamento de blocos e acessorios ATR/PR (CadSuite x NeoCAD)
+
+- **Poste**: `POSTE_DT_*`, `POSTE_R_*`, `POSTE_FV_*`, com sufixo pela operacao
+  `_I` (Instalando/Substituindo), `_E` (Existente/Manter) e `_R`
+  (Removendo). Em `Substituir` o bloco instalado usa `_I` e o removido usa
+  `_R` separadamente.
+- **Acessorios ATR/PR** (equivalente ao `PosteCadService.BlocosAcessorios`
+  do CadSuite): a estrutura e reconhecida como acessorio quando comeca com
+  `ATR` (`ATRINT-EQ`, `ATREXT-BT`, `ATR`...) ou quando e `PR`, comeca com
+  `PR-`/`PR ` ou termina com ` PR` (`CE2 PR`). Para cada campo:
+  - `Estruturas` principal do poste: `_I` em Instalar/Substituir, `_E` em
+    Manter/Existente, `_R` em Remover;
+  - `Estrutura instalar` / `Realocar estrutura`: `_I`;
+  - `Estrutura remover` / `Realocar a retirar`: `_R`.
+  Os blocos padrao sao `ATR_I/ATR_E/ATR_R` e `PR_I/PR_E/PR_R` (o CadSuite
+  nao possui `_S`; em Substituindo usa `_I` para instaladas e `_R` para
+  retiradas). As geometrias em `blocos-acessorios-template.js` foram
+  extraidas do `MODELO-CADSUITE.dxf`; `ATR_E` e `PR_E` sao visualmente
+  distintos de `ATR_I`/`PR_I`.
+- **NeoCAD**: a resolucao usa as regras do perfil + regras de acessorio
+  equivalentes; a ordem de deduplicacao segue o CadSuite (estruturas
+  principais primeiro). Blocos do usuario com o mesmo nome/familia continuam
+  tendo precedencia sobre os padroes CadSuite.
+
+## 25. Mover estilo CAD e Deslocar poste no bloco livre (Substituir)
+
+- **Mover (CAD)**: ao ativar a ferramenta Mover (`Ctrl+D`, botão Mover ou
+  comando `MOVER`) com uma seleção existente, o foco vai para a linha de
+  comando. Digitar uma distância em metros (ex.: `10` ou `12,5`) move a
+  seleção nessa distância na direção apontada pelo mouse a partir do ponto
+  base (centro da seleção por padrão). Digitar uma coordenada `x,y` move o
+  ponto base até essa coordenada; quando o projeto está georreferenciado, a
+  coordenada é interpretada em UTM e convertida para o desenho. `@dx,dy`
+  aplica um deslocamento relativo. `BASE` permite clicar um ponto base no
+  desenho e `BASE AUTO` volta ao centro da seleção. O comando `MOVER 10` ou
+  `MOVER x,y` já executa a entrada. O deslocamento vale para postes, trechos
+  (cabos), textos, entidades do desenho e bloco livre selecionado; o overlay
+  mostra a linha/ângulo/distância da direção do mouse.
+- **Deslocar poste (Substituir)**: com o botão direito sobre o bloco livre
+  (instalando ou removendo) de um poste em `Substituir`, o menu oferece
+  **Deslocar poste** em modo interativo no desenho. O overlay acompanha o
+  mouse (respeitando snap/orto e mostrando direção e distância): cada clique
+  no desenho aplica uma direção, move o bloco livre até o ponto clicado e cria
+  uma seta (haste + ponta) e um MTEXT com a metragem em vermelho (ACI 1) na
+  camada `DESENHO`. Várias direções podem ser clicadas em sequência; Enter,
+  duplo clique ou botão direito conclui e Esc sai do modo. As entidades ficam
+  no desenho do usuário, entram no undo/redo, no JSON e na exportação DXF; o
+  Mover normal (arrastar ou mover numérico) não cria setas nem MTEXT.
+
+## 26. Ancoragem BT no ponto do meio, desancorar pelo cabo e realce no menu
+
+- A rede **BT** agora ancora sempre no **ponto do meio** (centro/inserção) do
+  poste, como a MT: criação interativa, importação DXF/XLSX, sincronização,
+  rotação/deslocamento e reancoragem usam o centro do bloco correspondente
+  (instalando ou removendo em `Substituir`). As bolinhas verdes de criação e
+  reancoragem BT ficam no ponto central do poste. Pontas ajustadas
+  manualmente (aparar, estender, offset) continuam preservadas; reancorar uma
+  ponta limpa a marca manual daquele lado para voltar a seguir o centro.
+- **Botão direito no cabo**: além do menu do poste, o cabo tem **Desancorar
+  rede · P<origem>** e **Desancorar rede · P<destino>**, permitindo escolher
+  diretamente de qual poste soltar a ponta e, no clique seguinte, reancorar no
+  ponto do meio do poste de destino. `Esc` cancela.
+- **Realce do cabo no menu**: passar o mouse (ou focar pelo teclado) sobre uma
+  opção **Desancorar rede** — no menu do poste ou do cabo — destaca o cabo
+  correspondente em azul no desenho, mesmo que ele esteja selecionado. Ao
+  sair da opção, o cabo volta à cor normal/selecionada.
+
+## 27. Base de fundo: postes, equipamentos, rótulos legíveis e cópia
+
+- A base de fundo agora carrega também a camada **Instalações/Equipamentos**
+  (`inst`), não só postes, BT e MT. Cada equipamento recebe número
+  (`NU_INSTALA`/`NU_INSTALACAO_MT_ID`), placa (`DE_PLACA`), tipo
+  (`TIPO_INSTA`) e vínculo com o poste (`NU_PG_ID`), herdando o barramento do
+  poste vinculado quando existir.
+- No desenho, a base segue a **mesma aparência do mapa operacional**: linhas
+  MT/MT nas cores do mapa (rosa/verde-água), postes em âmbar (bloco CadSuite
+  DT/R/FV, ou retângulo simples quando não há bloco), equipamentos em violeta
+  (religadora quadrada, trafo triangular, chave em traço, ponto redondo) e
+  rótulos em **texto com contorno** (sem caixas), como no mapa operacional:
+  poste em âmbar com número/barramento; equipamento claro com tipo/placa ou
+  número.
+- O botão **Rótulos** na barra do mapa (`#epBtnBaseRotulos`, com o texto
+  visível) abre o painel de rótulos da base de fundo:
+  - chave geral **Mostrar rótulos da base** (`#epBaseRotulos`) desliga só os
+    textos, mantendo símbolos e linhas;
+  - **Postes**: Nº do poste, Barramento, Tipo, Material, Altura (m),
+    Esforço (daN) e Ângulo;
+  - **Equipamentos**: Tipo/sigla, Nº do equipamento, Placa, Barramento,
+    Potência (kVA), Poste vinculado e Ângulo;
+  - botão **Restaurar padrão** (Poste: Nº + Barramento; Equipamento:
+    Tipo/sigla + Placa).
+  Cada campo marcado vira uma linha do rótulo (valores numéricos recebem
+  unidade: `12 m`, `600 daN`, `30°`, `75 kVA`). As escolhas são salvas junto
+  com as demais opções do mapa e valem para a base operacional e para a base
+  capturada do mapa.
+- **Botão direito** sobre um poste/equipamento da base (inclusive sobre o
+  rótulo) abre opções para copiar: nº do equipamento, placa do equipamento,
+  nº do barramento, nº do poste. O HUD também mostra os dados ao passar o
+  mouse. A base é redesenhada quando os dados ou a vista mudam.
+
+## 28. Base capturada do mapa operacional: fundo manipulável e atribuir postes
+
+- **Capturar área no Mapa operacional**: na aba **Projeto** do mapa, depois de
+  marcar a área (Retângulo ou Polígono), o botão **Enviar para o NeoCAD** lê
+  postes, equipamentos (`inst`), BT e MT da área (mesmo camadas que estejam
+  ocultas no mapa) e envia tudo para o NeoCAD/eProject. Se não houver projeto
+  aberto, um novo desenho é criado e nomeado "Área do mapa"; a vista é
+  enquadrada na base recebida.
+- **Fundo manipulável**: a área capturada vira `baseCapturada` do projeto
+  (coordenadas locais em metros, com georreferência preservada). Ela usa a
+  mesma aparência da base operacional (linhas BT/MT, postes, equipamentos,
+  rótulos com contorno) e tem controle próprio **Base capturada** na barra do
+  mapa (`#epBaseCapOn`), compartilhando opacidade e a chave **Rótulos**. Ao
+  receber, se o projeto já tem georreferenciamento, a base entra alinhada pelo
+  UTM; se não tem, fica centralizada na vista.
+- **Mover base** (aba Visualizar/Mapa e medição ou comando `MOVERBASE`):
+  arraste no desenho para deslocar a base toda em tempo real; Enter, duplo
+  clique, botão direito ou Esc encerram. O movimento entra no histórico
+  (Desfazer/Refazer). A base também pode ser girada/escalada pelo alinhamento
+  de postes.
+- **Atribuir poste** (comando `ATRIBUIRPOSTE`): clique em um poste da base
+  capturada e depois no poste correspondente do desenho. Cada par ajusta a
+  base imediatamente: **1 par** desloca (translação); **2 ou mais pares**
+  resolvem por mínimos quadrados a semelhança completa (translação + rotação +
+  escala uniforme), casando a base desatualizada ao desenho. Os pares ficam
+  marcados, podem ser refeitos e são salvos no JSON do projeto junto com a
+  base. O menu do botão direito sobre um poste da base capturada também oferece
+  **Atribuir poste da base...**. Enter, duplo clique ou botão direito concluem;
+  Esc sai. `REMOVERBASE` remove a base capturada (undo restaura).

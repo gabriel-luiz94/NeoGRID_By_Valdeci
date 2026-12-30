@@ -1,15 +1,10 @@
-/* Ancoragem dos cabos nos blocos dos postes, seguindo o CadSuite
-   (PosteCadService.PontosDeAncoragem / AncoragemMaisProxima e CaboCadService):
-   - MT liga no centro do poste;
-   - BT liga no ponto de ancoragem do bloco (POINTs do anel externo, quando
-     existirem; senao no meio das pontas do lado mais longo do bloco),
-     escolhido conforme o clique, o centro do outro poste ou a ponta antiga. */
+/* Ancoragem dos cabos nos postes:
+   - MT e BT ligam sempre no ponto do meio (centro/insercao) do bloco do poste;
+     em Substituir cada ponta segue o bloco da funcao do cabo (instalando ou
+     removendo), entao a ancora tambem acompanha o bloco livre;
+   - pontas ajustadas manualmente (aparar/estender/offset) sao preservadas. */
 
-import { resolverBlocoPoste, normalizarEscalaBloco } from "./blocos-usuario.js";
-
-const EPS = 1e-6;
-const TOL_CENTRO = 0.05;
-const TOL_SIMBOLO = 0.35;
+import { resolverBlocoPoste } from "./blocos-usuario.js";
 
 const r4 = (v) => Math.round(v * 1e4) / 1e4;
 function num(v, fallback) {
@@ -21,140 +16,110 @@ function copiarPonto(p) {
     ? [Number(p[0]), Number(p[1])] : null;
 }
 
-export function blocoEfetivoPoste(p, projeto) {
+export function blocoEfetivoPoste(p, projeto, operacao) {
   if (!p) return null;
-  const resolvido = resolverBlocoPoste(p, p.operacao);
+  const op = operacao || p.operacao;
+  const resolvido = resolverBlocoPoste(p, op);
   if (resolvido && resolvido.prims && resolvido.prims.length) return resolvido;
   if (projeto && projeto.blocosCadsuite) {
     let nome = "";
-    try { nome = p.blocoCadsuite || ""; } catch (e) { nome = ""; }
+    try { nome = operacao ? (typeof p.blocoRemovidoCadsuite === "string" ? p.blocoRemovidoCadsuite : "") : (p.blocoCadsuite || ""); } catch (e) { nome = ""; }
+    if (!nome && operacao) {
+      const tipo = p.tipo === "Circular" ? "R" : p.tipo === "Fibra" ? "FV" : "DT";
+      nome = `POSTE_${tipo}_${String(operacao).toUpperCase().startsWith("REMOV") ? "R" : "E"}`;
+    }
     const b = projeto.blocosCadsuite[nome];
     if (b && b.prims && b.prims.length) return b;
   }
   return resolvido || null;
 }
 
-function acumularPonto(box, x, y) {
-  if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-  if (x < box[0]) box[0] = x;
-  if (y < box[1]) box[1] = y;
-  if (x > box[2]) box[2] = x;
-  if (y > box[3]) box[3] = y;
+/* Em poste Substituir, um dos blocos (instalando ou removendo) ocupa o ponto
+   de coordenada (p.x, p.y, ponto preto no centro); o outro fica livre.
+   Normalmente o instalando e o poste da coordenada; "Trocar poste da
+   coordenada" alterna essa funcao e troca as posicoes dos dois blocos. */
+export function coordenadaPosteRemovida(p) {
+  return !!(p && p.extras && typeof p.extras === "object" && p.extras.postoCoordenada === "removido");
 }
-function caixaPrim(pr) {
-  if (!pr) return null;
-  const box = [Infinity, Infinity, -Infinity, -Infinity];
-  if (pr.t === "poly") {
-    for (const q of pr.pts || []) if (q) acumularPonto(box, Number(q[0]), Number(q[1]));
-  } else if (pr.t === "circle") {
-    const cx = num(pr.c && pr.c[0], NaN), cy = num(pr.c && pr.c[1], NaN), r = Math.abs(num(pr.r, NaN));
-    if (Number.isFinite(cx) && Number.isFinite(cy) && Number.isFinite(r)) {
-      acumularPonto(box, cx - r, cy - r); acumularPonto(box, cx + r, cy + r);
-    }
-  } else if (pr.t === "hatch") {
-    for (const lp of pr.loops || []) for (const q of lp || []) if (q) acumularPonto(box, Number(q[0]), Number(q[1]));
-    for (const seg of pr.lines || []) {
-      if (seg && Array.isArray(seg.base)) acumularPonto(box, Number(seg.base[0]), Number(seg.base[1]));
-    }
-  } else if (pr.t === "text") {
-    const x = num(pr.p && pr.p[0], NaN), y = num(pr.p && pr.p[1], NaN);
-    const h = Math.abs(num(pr.h, 0.5));
-    const txt = String(pr.txt || "");
-    if (Number.isFinite(x) && Number.isFinite(y)) {
-      const w = Math.max(h, h * 0.55 * txt.length);
-      const rot = (num(pr.rot, 0) * Math.PI) / 180;
-      const c = Math.cos(rot), s = Math.sin(rot);
-      const cantos = [[0, 0], [w, 0], [w, h], [0, h]];
-      for (const [lx, ly] of cantos) acumularPonto(box, x + lx * c - ly * s, y + lx * s + ly * c);
-    }
-  } else if (pr.t === "viewport") {
-    const x = num(pr.x, NaN), y = num(pr.y, NaN), w = num(pr.w, NaN), h = num(pr.h, NaN);
-    if (Number.isFinite(x) && Number.isFinite(y)) {
-      acumularPonto(box, x, y);
-      if (Number.isFinite(w) && Number.isFinite(h)) acumularPonto(box, x + w, y + h);
-    }
+function deslocamentoPadraoBlocoLivre(p) {
+  const ang = (((Number(p && p.rotacao) || 0) + 90) * Math.PI) / 180;
+  return [(Number(p && p.x) || 0) + 1.2 * Math.cos(ang), (Number(p && p.y) || 0) + 1.2 * Math.sin(ang)];
+}
+function pontoValido(pos) {
+  return Array.isArray(pos) && pos.length >= 2
+    && Number.isFinite(Number(pos[0])) && Number.isFinite(Number(pos[1]));
+}
+/* Posicao do bloco instalando (quando e o bloco livre fica em extras). */
+export function posicaoPosteInstalado(p) {
+  if (!p) return null;
+  if (!coordenadaPosteRemovida(p)) return [num(p.x, 0), num(p.y, 0)];
+  const pos = p.extras && p.extras.blocoInstaladoPos;
+  if (pontoValido(pos)) return [Number(pos[0]), Number(pos[1])];
+  return deslocamentoPadraoBlocoLivre(p);
+}
+/* Posicao do bloco removendo (quando e o bloco livre fica em blocoRemovidoPos;
+   quando e o poste da coordenada fica sobre p.x, p.y). */
+export function posicaoPosteRemovido(p) {
+  if (!p) return null;
+  if (coordenadaPosteRemovida(p)) return [num(p.x, 0), num(p.y, 0)];
+  const pos = p.blocoRemovidoPos;
+  if (pontoValido(pos)) return [Number(pos[0]), Number(pos[1])];
+  return deslocamentoPadraoBlocoLivre(p);
+}
+/* Move somente o bloco que nao esta no ponto de coordenada. */
+export function definirPosicaoBlocoLivre(p, papel, x, y) {
+  if (!p || p.operacao !== "Substituir") return false;
+  const nx = Number(x), ny = Number(y);
+  if (!Number.isFinite(nx) || !Number.isFinite(ny)) return false;
+  const px = Math.round(nx * 100) / 100, py = Math.round(ny * 100) / 100;
+  const coordRem = coordenadaPosteRemovida(p);
+  if (papel === "removido") {
+    if (coordRem) return false;
+    p.blocoRemovidoPos = [px, py];
+    return true;
   }
-  return Number.isFinite(box[0]) ? box : null;
+  if (papel === "instalado") {
+    if (!coordRem) return false;
+    if (!p.extras || typeof p.extras !== "object") p.extras = {};
+    p.extras.blocoInstaladoPos = [px, py];
+    return true;
+  }
+  return false;
 }
-function unirCaixa(dest, box) {
-  if (!box) return dest;
-  if (!dest) return box.slice();
-  if (box[0] < dest[0]) dest[0] = box[0];
-  if (box[1] < dest[1]) dest[1] = box[1];
-  if (box[2] > dest[2]) dest[2] = box[2];
-  if (box[3] > dest[3]) dest[3] = box[3];
-  return dest;
-}
-function polyDiagonal(pr) {
-  if (!pr || pr.t !== "poly" || pr.closed) return false;
-  const pts = pr.pts || [];
-  if (pts.length !== 2 || !pts[0] || !pts[1]) return false;
-  return Math.abs(Number(pts[1][0]) - Number(pts[0][0])) > EPS
-    && Math.abs(Number(pts[1][1]) - Number(pts[0][1])) > EPS;
+/* Troca qual bloco ocupa o ponto de coordenada. As posicoes atuais dos dois
+   blocos sao trocadas: o que estava na coordenada vai para o lugar do livre e
+   vice-versa. */
+export function trocarPosteCoordenadaPoste(p) {
+  if (!p || p.operacao !== "Substituir") return false;
+  if (!p.extras || typeof p.extras !== "object") p.extras = {};
+  if (!coordenadaPosteRemovida(p)) {
+    const rem = posicaoPosteRemovido(p);
+    if (!pontoValido(rem)) return false;
+    p.extras.postoCoordenada = "removido";
+    p.extras.blocoInstaladoPos = [Number(rem[0]), Number(rem[1])];
+    p.blocoRemovidoPos = null;
+  } else {
+    const inst = posicaoPosteInstalado(p);
+    if (!pontoValido(inst)) return false;
+    p.extras.postoCoordenada = "instalado";
+    delete p.extras.blocoInstaladoPos;
+    p.blocoRemovidoPos = [Number(inst[0]), Number(inst[1])];
+  }
+  return true;
 }
 
-/* Pontos de ancoragem no sistema local do bloco. */
+/* Ponto de ancoragem no sistema local do bloco: sempre o ponto do meio. */
 export function ancorasLocaisBloco(bloco) {
-  if (!bloco || !Array.isArray(bloco.prims)) return [];
-
-  const marcas = [];
-  for (const pr of bloco.prims) {
-    if (pr && pr.t === "point" && pr.p) {
-      const x = Number(pr.p[0]), y = Number(pr.p[1]);
-      if (Number.isFinite(x) && Number.isFinite(y)) marcas.push([x, y]);
-    }
-  }
-  if (marcas.length >= 2) {
-    let cx = 0, cy = 0;
-    for (const q of marcas) { cx += q[0]; cy += q[1]; }
-    cx /= marcas.length; cy /= marcas.length;
-    let raio = 0;
-    for (const q of marcas) raio = Math.max(raio, Math.hypot(q[0] - cx, q[1] - cy));
-    if (raio > EPS) {
-      // Tolerancia proporcional: os POINTs do template vem arredondados a 4
-      // casas (ex.: 1.4142,1.4142 = 1.99998 de raio para um anel de raio 2).
-      const tol = Math.max(1e-6, raio * 1e-3);
-      const externos = marcas.filter((q) => Math.hypot(q[0] - cx, q[1] - cy) >= raio - tol);
-      if (externos.length >= 2) return externos;
-    }
-  }
-
-  // Limites locais: ignora linhas diagonais (ex.: X de remocao) quando ha
-  // entidades alinhadas aos eixos, como o LimitesLocaisDoBloco do CadSuite.
-  let caixaEixos = null, caixaTudo = null;
-  for (const pr of bloco.prims) {
-    if (!pr || pr.t === "point") continue;
-    const box = caixaPrim(pr);
-    if (!box) continue;
-    caixaTudo = unirCaixa(caixaTudo, box);
-    if (!polyDiagonal(pr)) caixaEixos = unirCaixa(caixaEixos, box);
-  }
-  const box = caixaEixos || caixaTudo;
-  if (!box) return [];
-  const largura = box[2] - box[0], altura = box[3] - box[1];
-  if (largura >= altura) {
-    const y = (box[1] + box[3]) / 2;
-    return [[box[0], y], [box[2], y]];
-  }
-  const x = (box[0] + box[2]) / 2;
-  return [[x, box[1]], [x, box[3]]];
+  return bloco ? [[0, 0]] : [];
 }
 
-/* Ancora(s) do poste no sistema do desenho (posicao, rotacao, escala). */
-export function ancorasMundoPoste(p, bloco) {
+/* Ponto de ancoragem do poste no sistema do desenho: sempre o centro
+   (insercao). posOverride permite usar o centro do bloco livre/removendo. */
+export function ancorasMundoPoste(p, bloco, posOverride) {
   if (!p) return [];
-  const locais = ancorasLocaisBloco(bloco);
-  const cx = num(p.x, 0), cy = num(p.y, 0);
-  if (!locais.length) return [[cx, cy]];
-  const escBloco = bloco && bloco.escalaPadrao ? normalizarEscalaBloco(bloco.escalaPadrao) : 1;
-  const sx = num(p.escalaX, 1) * escBloco;
-  const sy = num(p.escalaY, 1) * escBloco;
-  const rot = (num(p.rotacao, 0) * Math.PI) / 180;
-  const c = Math.cos(rot), s = Math.sin(rot);
-  return locais.map(([lx, ly]) => {
-    const ax = lx * sx, ay = ly * sy;
-    return [cx + ax * c - ay * s, cy + ax * s + ay * c];
-  });
+  const cx = posOverride ? num(posOverride[0], 0) : num(p.x, 0);
+  const cy = posOverride ? num(posOverride[1], 0) : num(p.y, 0);
+  return [[cx, cy]];
 }
 
 export function ancoraMaisProxima(ancoras, ref) {
@@ -172,19 +137,10 @@ export function pontosAncoragemPoste(p, projeto) {
   return ancorasMundoPoste(p, blocoEfetivoPoste(p, projeto));
 }
 
-/* Pontas de um cabo novo: MT no centro; BT nas ancoras mais proximas das
-   referencias (clique) ou do centro do outro poste. */
+/* Pontas de um cabo novo: MT e BT sempre no ponto do meio (centro) dos postes. */
 export function pontosCaboNovo(rede, pa, pb, projeto, refs = {}) {
   if (!pa || !pb) return null;
-  if (String(rede || "MT").toUpperCase() !== "BT") return [[num(pa.x, 0), num(pa.y, 0)], [num(pb.x, 0), num(pb.y, 0)]];
-  const aa = ancorasMundoPoste(pa, blocoEfetivoPoste(pa, projeto));
-  const ab = ancorasMundoPoste(pb, blocoEfetivoPoste(pb, projeto));
-  const refIni = copiarPonto(refs.inicioRef) || [num(pb.x, 0), num(pb.y, 0)];
-  const refFim = copiarPonto(refs.fimRef) || [num(pa.x, 0), num(pa.y, 0)];
-  return [
-    ancoraMaisProxima(aa, refIni) || [num(pa.x, 0), num(pa.y, 0)],
-    ancoraMaisProxima(ab, refFim) || [num(pb.x, 0), num(pb.y, 0)],
-  ];
+  return [[num(pa.x, 0), num(pa.y, 0)], [num(pb.x, 0), num(pb.y, 0)]];
 }
 
 export function pontaManual(t, lado) {
@@ -199,25 +155,36 @@ export function marcarPontaManual(t, lado) {
   if (lado === "fim" || lado === "ambas") t.extras.btFimManual = true;
 }
 
-function resolverPontaBT(t, lado, p, outro, projeto) {
+function resolverPontaBT(t, lado, p, posP) {
   const pto = copiarPonto(lado === "inicio" ? t.inicio : t.fim);
   if (pto && pontaManual(t, lado)) return pto;
-  const cx = num(p.x, 0), cy = num(p.y, 0);
-  const centro = [cx, cy];
-  const ancoras = ancorasMundoPoste(p, blocoEfetivoPoste(p, projeto));
-  if (!ancoras.length) return pto || centro;
-  const refOutro = [num(outro.x, 0), num(outro.y, 0)];
-  if (!pto) return ancoraMaisProxima(ancoras, refOutro) || centro;
-  const dCentro = Math.hypot(pto[0] - cx, pto[1] - cy);
-  if (dCentro <= TOL_CENTRO) return ancoraMaisProxima(ancoras, refOutro) || centro;
-  let raio = 0;
-  for (const a of ancoras) raio = Math.max(raio, Math.hypot(a[0] - cx, a[1] - cy));
-  if (dCentro <= raio + TOL_SIMBOLO) return ancoraMaisProxima(ancoras, pto) || pto;
-  return pto;
+  const cx = posP ? num(posP[0], 0) : num(p.x, 0);
+  const cy = posP ? num(posP[1], 0) : num(p.y, 0);
+  return [cx, cy];
 }
 
-/* Pontas efetivas de um trecho. Para MT (e trechos sem poste) mantem o
-   comportamento anterior (ponta gravada ou centro). Para BT aplica as ancoras. */
+/* Cabos com operacao Removendo ligados a postes em Substituir ficam presos ao
+   bloco removendo (antigo), nao ao bloco instalando. */
+export function trechoUsaPosteRemovido(t, p) {
+  return !!t && !!p && p.operacao === "Substituir"
+    && String(t.operacao || "").toUpperCase() === "REMOVENDO";
+}
+
+/* Indica se a ponta gravada do trecho deve acompanhar o deslocamento do ponto
+   de coordenada do poste. Em Substituir, cada ponta segue o bloco da sua
+   funcao (Removendo -> removendo; demais -> instalando); se o bloco da funcao
+   for o livre, a ponta nao acompanha o poste da coordenada. */
+export function pontaTrechoAcompanhaCoordenada(t, p) {
+  if (!p || p.operacao !== "Substituir") return true;
+  const usaRemovido = String(t && t.operacao || "").toUpperCase() === "REMOVENDO";
+  const coordRem = coordenadaPosteRemovida(p);
+  return usaRemovido ? coordRem : !coordRem;
+}
+
+/* Pontas efetivas de um trecho. MT e BT ligam no ponto do meio (centro) dos
+   postes; a ponta gravada so e usada se for manual (ex.: aparar/estender/
+   offset) ou se faltar o poste. Em postes Substituir, cabos Removendo usam o
+   centro do bloco removendo e os demais o centro do bloco instalando. */
 export function pontosTrechoProjeto(t, projeto) {
   if (!t) return null;
   if (!projeto || !Array.isArray(projeto.postes)) {
@@ -227,12 +194,31 @@ export function pontosTrechoProjeto(t, projeto) {
   // Busca simples (evita cache preso em projetos clonados/restaurados).
   const achar = (numPoste) => projeto.postes.find((p) => p && p.numero === numPoste) || null;
   const a = achar(t.origem), b = achar(t.destino);
-  if (String(t.rede || "MT").toUpperCase() !== "BT" || !a || !b) {
-    const ini = copiarPonto(t.inicio) || (a ? [num(a.x, 0), num(a.y, 0)] : null);
-    const fim = copiarPonto(t.fim) || (b ? [num(b.x, 0), num(b.y, 0)] : null);
+  const removendo = String(t.operacao || "").toUpperCase() === "REMOVENDO";
+  const posPonta = (p) => {
+    if (!p) return null;
+    if (p.operacao === "Substituir") {
+      return removendo ? posicaoPosteRemovido(p) : posicaoPosteInstalado(p);
+    }
+    return [num(p.x, 0), num(p.y, 0)];
+  };
+  const posA = posPonta(a), posB = posPonta(b);
+  if (String(t.rede || "MT").toUpperCase() !== "BT") {
+    const iniManual = pontaManual(t, "inicio") ? copiarPonto(t.inicio) : null;
+    const fimManual = pontaManual(t, "fim") ? copiarPonto(t.fim) : null;
+    const ini = iniManual || posA || copiarPonto(t.inicio);
+    const fim = fimManual || posB || copiarPonto(t.fim);
     return ini && fim ? [ini, fim] : null;
   }
-  return [resolverPontaBT(t, "inicio", a, b, projeto), resolverPontaBT(t, "fim", b, a, projeto)];
+  if (!a || !b) {
+    const ini = copiarPonto(t.inicio) || posA || null;
+    const fim = copiarPonto(t.fim) || posB || null;
+    return ini && fim ? [ini, fim] : null;
+  }
+  return [
+    resolverPontaBT(t, "inicio", a, posA),
+    resolverPontaBT(t, "fim", b, posB),
+  ];
 }
 
 /* Recalcula e grava as pontas BT do projeto (idempotente). Devolve quantas

@@ -21,9 +21,13 @@ export const PERFIL_NEOENERGIA = {
   descricao: "Padrão Neoenergia / CadSuite: blocos POSTE_*, estruturas por sufixo I/E/R/S, anotações com bolha e linha-guia, catálogo de cabos CadSuite.",
   blocos: {
     regrasChamada: [
-      { id: "atrint", padrao: "ATRINT", modo: "contem", familia: "ATR", descricao: "ATRINT* (ex.: ATRINT-EQ, ATRINT-BT) → família ATR" },
-      { id: "atrext", padrao: "ATREXT", modo: "contem", familia: "ATR", descricao: "ATREXT* → família ATR" },
-      { id: "atr", padrao: "ATR", modo: "igual", familia: "ATR", descricao: "ATR → família ATR" },
+      { id: "atrint", padrao: "ATRINT", modo: "prefixo", familia: "ATR", descricao: "ATRINT* (ex.: ATRINT-EQ, ATRINT-BT) → família ATR" },
+      { id: "atrext", padrao: "ATREXT", modo: "prefixo", familia: "ATR", descricao: "ATREXT* → família ATR" },
+      { id: "atr", padrao: "ATR", modo: "prefixo", familia: "ATR", descricao: "ATR* → família ATR (acessório, igual CadSuite)" },
+      { id: "pr", padrao: "PR", modo: "igual", familia: "PR", descricao: "PR → família PR (para-raios)" },
+      { id: "pr-prefixo", padrao: "PR-", modo: "prefixo", familia: "PR", descricao: "PR-* → família PR" },
+      { id: "pr-espaco", padrao: "^PR\\s", modo: "regex", familia: "PR", descricao: "PR ... → família PR" },
+      { id: "pr-sufixo", padrao: "* PR", modo: "curinga", familia: "PR", descricao: "* PR (ex.: CE2 PR) → família PR" },
     ],
     aliasesPadronizacao: [],
   },

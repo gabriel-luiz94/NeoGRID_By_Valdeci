@@ -96,23 +96,91 @@ function dividir(lista, porLinha = 3) {
   return out;
 }
 
-/* Ramais no formato do CadSuite: "RT 03 AA" -> "RT - 03 AA". */
-export function linhasRamaisPoste(p) {
-  const out = [];
-  for (const raw of String(p.ramais || "").split(/\r?\n/)) {
-    const limpa = raw.trim();
-    if (!limpa) continue;
-    const partes = limpa.split(/[\s\t-]+/).filter(Boolean);
-    if (partes.length >= 3) {
-      const qtd = parseInt(partes[1], 10);
-      if (Number.isFinite(qtd) && qtd > 0) {
-        out.push(partes[0].toUpperCase() + " - " + String(qtd).padStart(2, "0") + " " + partes[partes.length - 1].toUpperCase());
-        continue;
-      }
+/* Opcoes de ramal do CadSuite: RT/RM (trifasico/monofasico) x AA/AM/AC (tipo). */
+export const RAMAL_OPCOES = [
+  { tipo: "RT", fase: "AA" },
+  { tipo: "RT", fase: "AM" },
+  { tipo: "RT", fase: "AC" },
+  { tipo: "RM", fase: "AA" },
+  { tipo: "RM", fase: "AM" },
+  { tipo: "RM", fase: "AC" },
+];
+
+export function formatarLinhaRamal(tipo, quantidade, fase) {
+  const t = String(tipo || "").trim().toUpperCase();
+  const f = String(fase || "").trim().toUpperCase();
+  let q = parseInt(String(quantidade == null ? "" : quantidade), 10);
+  if (!Number.isFinite(q) || q < 1) q = 1;
+  return `${t} - ${String(q).padStart(2, "0")} ${f}`.trim();
+}
+
+export function parseRamalLinha(linha) {
+  const bruta = String(linha == null ? "" : linha).trim();
+  if (!bruta) return null;
+  const partes = bruta.split(/[\s\t-]+/).filter(Boolean);
+  if (partes.length >= 3) {
+    const qtd = parseInt(partes[1], 10);
+    if (Number.isFinite(qtd) && qtd > 0) {
+      const tipo = partes[0].toUpperCase();
+      const fase = partes[partes.length - 1].toUpperCase();
+      return {
+        bruta,
+        tipo,
+        fase,
+        quantidade: qtd,
+        reconhecido: RAMAL_OPCOES.some((o) => o.tipo === tipo && o.fase === fase),
+        texto: formatarLinhaRamal(tipo, qtd, fase),
+      };
     }
-    out.push(limpa);
+  }
+  return { bruta, tipo: "", fase: "", quantidade: 0, reconhecido: false, texto: bruta };
+}
+
+function linhasRamaisBrutas(ramais) {
+  const out = [];
+  for (const raw of String(ramais || "").split(/\r?\n/)) {
+    const limpa = raw.trim();
+    if (limpa) out.push(limpa);
   }
   return out;
+}
+
+export function listarRamaisPoste(ramais) {
+  return linhasRamaisBrutas(ramais).map((linha) => parseRamalLinha(linha)).filter(Boolean);
+}
+
+/* Adiciona/atualiza o ramal pela combinacao tipo+fase (ex.: RT AA = "RT - 03 AA"). */
+export function adicionarRamalPoste(ramais, tipo, quantidade, fase) {
+  const linha = formatarLinhaRamal(tipo, quantidade, fase);
+  const novo = parseRamalLinha(linha);
+  if (!novo || !novo.tipo || !novo.fase) return linhasRamaisBrutas(ramais).join("\n");
+  const saida = [];
+  let atualizado = false;
+  for (const bruta of linhasRamaisBrutas(ramais)) {
+    const atual = parseRamalLinha(bruta);
+    if (atual && atual.tipo && atual.tipo === novo.tipo && atual.fase === novo.fase) {
+      if (!atualizado) {
+        saida.push(linha);
+        atualizado = true;
+      }
+      continue;
+    }
+    saida.push(bruta);
+  }
+  if (!atualizado) saida.push(linha);
+  return saida.join("\n");
+}
+
+export function removerRamalPoste(ramais, indice) {
+  const linhas = linhasRamaisBrutas(ramais);
+  const idx = Number(indice);
+  if (Number.isInteger(idx) && idx >= 0 && idx < linhas.length) linhas.splice(idx, 1);
+  return linhas.join("\n");
+}
+
+/* Ramais no formato do CadSuite: "RT 03 AA" -> "RT - 03 AA". */
+export function linhasRamaisPoste(p) {
+  return listarRamaisPoste(p && p.ramais).map((item) => item.texto);
 }
 
 function linhasComCorPoste(p) {
@@ -206,6 +274,52 @@ function caixaBolhaAnot(esqTexto, baseTexto, dirTexto, topoTexto, margemH, marge
   return { esquerda: esq, direita: dir, base, topo, raio, largura: dir - esq, altura: topo - base };
 }
 
+/* Interseccao de um segmento com uma caixa AABB (inclui a borda). */
+export function segmentoAcertaCaixa(x1, y1, x2, y2, box) {
+  if (!box) return false;
+  const dx = x2 - x1, dy = y2 - y1;
+  let t0 = 0, t1 = 1;
+  const testar = (p, q) => {
+    if (Math.abs(p) < 1e-12) return q >= 0;
+    const r = q / p;
+    if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
+    else { if (r < t0) return false; if (r < t1) t1 = r; }
+    return true;
+  };
+  return testar(-dx, x1 - box.x1)
+    && testar(dx, box.x2 - x1)
+    && testar(-dy, y1 - box.y1)
+    && testar(dy, box.y2 - y1)
+    && t0 <= t1;
+}
+function caixaTextoAnotacao(ln, folga = 0) {
+  const meia = ((Number(ln.h) || ANOT.alturaTexto) * ANOT.fatorCaixaTexto) / 2 + folga;
+  return {
+    x1: ln.x - folga, y1: ln.y - meia,
+    x2: ln.x + (Number(ln.largura) || 0) + folga, y2: ln.y + meia,
+  };
+}
+function segmentoAcertaCaixas(seg, caixas, trim = 0) {
+  if (!seg) return false;
+  const dx = seg.x2 - seg.x1, dy = seg.y2 - seg.y1;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-9) return false;
+  const t = Math.min(Math.max(0, trim), len * 0.45);
+  const ux = dx / len, uy = dy / len;
+  const x1 = seg.x1 + ux * t, y1 = seg.y1 + uy * t;
+  const x2 = seg.x2 - ux * t, y2 = seg.y2 - uy * t;
+  for (const box of caixas) if (segmentoAcertaCaixa(x1, y1, x2, y2, box)) return true;
+  return false;
+}
+function caminhoAnotacaoLivre(pontos, caixas, trim = 0) {
+  for (let i = 0; i + 1 < pontos.length; i++) {
+    const a = pontos[i], b = pontos[i + 1];
+    if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 1e-9) continue;
+    if (segmentoAcertaCaixas({ x1: a[0], y1: a[1], x2: b[0], y2: b[1] }, caixas, trim)) return false;
+  }
+  return true;
+}
+
 /* Porte fiel do AnotacaoAtomica do CadSuite (Postes): bolha so com as
    estruturas instaladas (+ realocadas com divisor), ramais/barramento fora
    da bolha, mini-bolha no poste existente, X unico no removido e linha guia
@@ -213,9 +327,6 @@ function caixaBolhaAnot(esqTexto, baseTexto, dirTexto, topoTexto, margemH, marge
 export function anotacaoPoste(p, ctx = {}) {
   const posteX = Number(ctx.x ?? p.x) || 0;
   const posteY = Number(ctx.y ?? p.y) || 0;
-  const rotDeg = Number(ctx.rotacao ?? p.rotacao) || 0;
-  const rot = (rotDeg * Math.PI) / 180;
-  const cosR = Math.cos(rot), sinR = Math.sin(rot);
   const cfgP = cfgAnotPoste();
   const esc = escalaAnotacaoValida(ctx.escala != null ? ctx.escala : p.escalaAnotacao) * (Number(cfgP.escalaTexto) > 0 ? Number(cfgP.escalaTexto) : 1);
   const h = (Number(cfgP.alturaTexto) > 0 ? Number(cfgP.alturaTexto) : ANOT.alturaTexto) * esc;
@@ -235,8 +346,9 @@ export function anotacaoPoste(p, ctx = {}) {
   const op = p.operacao === "Manter" ? "Manter" : p.operacao === "Remover" ? "Remover" : p.operacao === "Substituir" ? "Substituir" : "Instalar";
   const camadaBase = op === "Instalar" ? "POSTE_INSTALANDO" : op === "Manter" ? "POSTE_EXISTENTE" : op === "Remover" ? "POSTE_REMOVENDO" : "POSTE_INSTALANDO";
   const semiLargura = Number(ctx.semiLargura) || 2.0;
-  const semiAltura = Number(ctx.semiAltura) || 2.0;
-  const projPoste = Math.abs(cosR) * semiLargura + Math.abs(sinR) * semiAltura;
+  // A rotacao do bloco do poste gira somente o simbolo/estruturas: a
+  // anotacao permanece na mesma posicao (afastamento pela meia-largura).
+  const projPoste = semiLargura;
   const manual = Array.isArray(ctx.pos) && Number.isFinite(Number(ctx.pos[0])) && Number.isFinite(Number(ctx.pos[1]));
 
   const linhasL = [];
@@ -292,10 +404,8 @@ export function anotacaoPoste(p, ctx = {}) {
     };
     if (manual) { cx = Number(ctx.pos[0]); cy = Number(ctx.pos[1]); }
     else {
-      const projBolha = Math.abs(cosR) * (bolhaL.largura / 2) + Math.abs(sinR) * (bolhaL.altura / 2);
-      const dist = projPoste + afastamento + projBolha;
-      cx = posteX + cosR * dist;
-      cy = posteY + sinR * dist;
+      cx = posteX + projPoste + afastamento + bolhaL.largura / 2;
+      cy = posteY;
     }
     guiaDef = { esqL: bolhaL.esquerda, dirL: bolhaL.direita, baseYL: bolhaL.base, raio: bolhaL.raio, camada: camadaBase };
   } else if (op === "Substituir") {
@@ -360,10 +470,20 @@ export function anotacaoPoste(p, ctx = {}) {
       cx = posteX + dist;
       cy = posteY;
     }
+    // A guia sai da lateral da bolha; se houver textos mais largos que a
+    // bolha (ex.: ramais/removidas), estende a horizontal ate a borda do
+    // maior elemento para a diagonal nao atravessar nenhum texto.
+    const dirConteudo = left + maxW + 0.05 * esc;
+    const estenderDir = bolhaL.direita < dirConteudo - 1e-9;
+    const yConexaoDir = yDiv !== null ? yDiv : bolhaL.base + bolhaL.raio;
     guiaDef = {
-      esqL: bolhaL.esquerda, dirL: bolhaL.direita,
+      esqL: bolhaL.esquerda,
+      dirL: estenderDir ? dirConteudo : bolhaL.direita,
       baseYL: yDiv !== null ? yDiv : bolhaL.base,
       raio: yDiv !== null ? 0 : bolhaL.raio, camada: camadaBase,
+      conexaoDir: estenderDir
+        ? { x1L: bolhaL.direita, yL: yConexaoDir }
+        : null,
     };
   } else if (op === "Manter") {
     const campos = [];
@@ -450,8 +570,10 @@ export function anotacaoPoste(p, ctx = {}) {
         const topoMax = Math.max(...extrasL.map((b) => cy + b.topo));
         if (yGuia < topoMax + 0.05 * esc) yGuia = topoMax + 0.05 * esc;
       }
+      // O sublinhado/guia precisa cobrir a largura de TODAS as linhas da
+      // anotacao (inclusive ramais e removidas): com codigo curto e ramais
+      // largos a diagonal sairia por dentro dos ramais e passaria sobre eles.
       for (const f of campos) {
-        if (f.tipo === 2 || f.tipo === 3) continue;
         const wF = Math.max(0, ...f.linhas.map(medir));
         dirGuia = Math.max(dirGuia, cx + left + wF);
       }
@@ -519,9 +641,9 @@ export function anotacaoPoste(p, ctx = {}) {
       if (naoRamais.length) {
         const ultCampo = naoRamais[naoRamais.length - 1];
         const linhasDoCampo = todas.filter((e) => e.f === ultCampo);
-        const larguraCampo = Math.max(0, ...linhasDoCampo.map((e) => medir(e.txt)));
         guiaDef = {
-          esqL: left, dirL: left + larguraCampo,
+          // Largura total: inclui ramais para a diagonal nao cruzar o texto.
+          esqL: left, dirL: left + maxW,
           baseYL: linhasDoCampo[linhasDoCampo.length - 1].y - hCaixa / 2, raio: 0, camada: "POSTE_REMOVENDO",
         };
       }
@@ -555,6 +677,7 @@ export function anotacaoPoste(p, ctx = {}) {
   if (cfgP.mostrarRiscos === false) riscos = [];
   if (cfgP.mostrarRealoca === false) divisor = null;
   let guia = null, sublinhado = null;
+  const conexoes = [];
   if (guiaDef) {
     const esquerda = cx + guiaDef.esqL, direita = cx + guiaDef.dirL;
     const baseY = cy + guiaDef.baseYL;
@@ -562,7 +685,13 @@ export function anotacaoPoste(p, ctx = {}) {
       const esquerdo = Math.abs(posteX - esquerda) <= Math.abs(posteX - direita);
       let xp = esquerdo ? esquerda : direita;
       let yp = baseY;
-      if (guiaDef.raio > 1e-9) {
+      if (!esquerdo && guiaDef.conexaoDir) {
+        yp = cy + guiaDef.conexaoDir.yL;
+        const xFrom = cx + guiaDef.conexaoDir.x1L;
+        if (Math.abs(xp - xFrom) > 1e-6) {
+          conexoes.push({ x1: xFrom, y1: yp, x2: xp, y2: yp, camada: guiaDef.camada });
+        }
+      } else if (guiaDef.raio > 1e-9) {
         const recuo = guiaDef.raio * (1 - Math.SQRT1_2);
         xp += esquerdo ? recuo : -recuo;
         yp += recuo;
@@ -576,11 +705,80 @@ export function anotacaoPoste(p, ctx = {}) {
   }
   if (cfgP.mostrarGuia === false) guia = null;
 
+  // Garantia final: a linha guia nunca pode atravessar os textos da propria
+  // anotacao (ramais, removidas, etc.). Se ainda cruzar algum, procura um
+  // caminho livre pela borda externa dos textos e liga o ponto seguro ao poste.
+  if (guia) {
+    const caixasTexto = linhas.map((ln) => caixaTextoAnotacao(ln, 0.005 * esc));
+    if (rotulo) {
+      const rw = larguraTexto(rotulo.texto, rotulo.h || h);
+      const rh = rotulo.h || h;
+      caixasTexto.push({
+        x1: rotulo.x - 0.005 * esc, y1: rotulo.y - 0.005 * esc,
+        x2: rotulo.x + rw + 0.005 * esc, y2: rotulo.y + rh + 0.005 * esc,
+      });
+    }
+    if (caixasTexto.length && segmentoAcertaCaixas(guia, caixasTexto, 0.02 * esc)) {
+      let xMin = Infinity, yMin = Infinity, xMax = -Infinity, yMax = -Infinity;
+      for (const b of caixasTexto) {
+        if (b.x1 < xMin) xMin = b.x1; if (b.y1 < yMin) yMin = b.y1;
+        if (b.x2 > xMax) xMax = b.x2; if (b.y2 > yMax) yMax = b.y2;
+      }
+      const folga = 0.08 * esc;
+      const L = xMin - folga, R = xMax + folga, B = yMin - folga, T = yMax + folga;
+      const alvo = [guia.x2, guia.y2];
+      const fora = alvo[0] < L || alvo[0] > R || alvo[1] < B || alvo[1] > T;
+      if (fora) {
+        const ccx = (L + R) / 2, ccy = (B + T) / 2;
+        const dx = alvo[0] - ccx, dy = alvo[1] - ccy;
+        let tHit = Infinity;
+        if (dx > 1e-9) tHit = Math.min(tHit, (R - ccx) / dx);
+        else if (dx < -1e-9) tHit = Math.min(tHit, (L - ccx) / dx);
+        if (dy > 1e-9) tHit = Math.min(tHit, (T - ccy) / dy);
+        else if (dy < -1e-9) tHit = Math.min(tHit, (B - ccy) / dy);
+        if (Number.isFinite(tHit) && tHit > 0) {
+          const P = [ccx + dx * tHit, ccy + dy * tHit];
+          const A = [guia.x1, guia.y1];
+          const limpar = (pts) => {
+            const out = [];
+            for (const p of pts) {
+              const last = out[out.length - 1];
+              if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) > 1e-9) out.push([p[0], p[1]]);
+            }
+            return out;
+          };
+          const tentativas = [
+            [A, P],
+            [A, [L, A[1]], [L, P[1]], P],
+            [A, [R, A[1]], [R, P[1]], P],
+            [A, [A[0], B], [P[0], B], P],
+            [A, [A[0], T], [P[0], T], P],
+          ].map(limpar);
+          let melhor = null, melhorLen = Infinity;
+          for (const pts of tentativas) {
+            if (pts.length < 2 || !caminhoAnotacaoLivre(pts, caixasTexto, 0.02 * esc)) continue;
+            let len = 0;
+            for (let i = 0; i + 1 < pts.length; i++) len += Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+            if (len < melhorLen) { melhorLen = len; melhor = pts; }
+          }
+          if (melhor) {
+            for (let i = 0; i + 1 < melhor.length; i++) {
+              const a = melhor[i], b = melhor[i + 1];
+              conexoes.push({ x1: a[0], y1: a[1], x2: b[0], y2: b[1], camada: guia.camada });
+            }
+            guia = { x1: P[0], y1: P[1], x2: guia.x2, y2: guia.y2, camada: guia.camada };
+          }
+        }
+      }
+    }
+  }
+
   return {
     tipo: op === "Instalar" || op === "Substituir" ? "bolha" : "solta",
     poste: { x: posteX, y: posteY },
     centro: [cx, cy],
     linhas, bolha, bolhasExtras, rotulo, divisor, guia, sublinhado, riscos,
+    guiaConexoes: conexoes,
   };
 }
 

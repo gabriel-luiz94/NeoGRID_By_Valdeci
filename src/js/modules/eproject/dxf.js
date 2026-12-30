@@ -6,11 +6,11 @@ import { anotacaoPoste, ANOT, anotacaoCabo, contextoAnotacoesCabos, ANOT_CABO } 
 import BLOCOS_CADSUITE from "./blocos-template.js";
 import { normalizarEstilo, normalizarHalign, normalizarValign, parseMtextDxf, layoutTextoMundo, bboxTextoPrim } from "./texto.js";
 import { normalizarCor, trueColorParaHex } from "./cores.js";
-import { sincronizarAncoragensBT, pontosTrechoProjeto } from "./ancoragem.js";
+import { sincronizarAncoragensBT, pontosTrechoProjeto, posicaoPosteRemovido, posicaoPosteInstalado } from "./ancoragem.js";
 import { CERCA_BLOCOS, blocosCercaParaDxf } from "./cerca.js";
 import {
   listarBlocosUsuarioInternos, resolverBlocoPoste, blocosEstruturaPoste,
-  normalizarEscalaBloco,
+  normalizarEscalaBloco, blocoCadSuitePorNome, transformEstruturaMundo,
 } from "./blocos-usuario.js";
 
 const ACI = {
@@ -201,13 +201,19 @@ function bulgePontos(p1, p2, b) {
 
 function pontosDePolilinha(verts, fechada, comBulge) {
   const poly = [];
+  const push = (x, y) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    const last = poly[poly.length - 1];
+    if (last && last[0] === x && last[1] === y) return;
+    poly.push([x, y]);
+  };
   for (let i = 0; i < verts.length; i++) {
     const a = verts[i];
-    poly.push([r4(a.x), r4(a.y)]);
+    push(r4(a.x), r4(a.y));
     const b = verts[(i + 1) % verts.length];
     if (i === verts.length - 1 && !fechada) break;
     if (comBulge && a.b) {
-      for (const q of bulgePontos([a.x, a.y], [b.x, b.y], a.b)) poly.push([r4(q[0]), r4(q[1])]);
+      for (const q of bulgePontos([a.x, a.y], [b.x, b.y], a.b)) push(r4(q[0]), r4(q[1]));
     }
   }
   if (fechada && poly.length > 1 && poly[0][0] === poly[poly.length - 1][0] && poly[0][1] === poly[poly.length - 1][1]) poly.pop();
@@ -261,7 +267,11 @@ function polysHatch(rec, aci, lt, cor) {
         }
       }
       i = k;
-      if (verts.length >= 3) pts = pontosDePolilinha(verts, !!fechada, !!bu);
+      // 2 vertices com bulge formam um circulo/arco fechado (ex.: HATCH SOLID
+      // de contorno circular em blocos de equipamento).
+      if (verts.length >= 2 && (verts.length >= 3 || !!bu)) {
+        pts = pontosDePolilinha(verts, !!fechada, !!bu);
+      }
     } else {
       let k = i;
       while (k < g.length && g[k][0] !== 93) k++;
@@ -396,6 +406,19 @@ function primsDeRecs(recs, defs, layers, layersLt, depth = 0, herdadaAci = null,
     const cor = corAci(aci);
     const tcRaw = parseInt(g1(rec, 420, ""), 10);
     const extraCor = Number.isFinite(tcRaw) ? { trueColor: tcRaw, rgb: trueColorParaHex(tcRaw) } : {};
+    // Propriedades originais do objeto: camada, modo da cor (ByLayer/ByBlock/ACI),
+    // modo do linetype (ByLayer/ByBlock/explicito) e lineweight. Mantidas no JSON
+    // e reaplicadas no DXF (principalmente nas definicoes de bloco).
+    const camadaRec = g1(rec, 8, "0") || "0";
+    const cRawTxt = g1(rec, 62, "");
+    const cRawNum = parseInt(cRawTxt === "" ? "256" : cRawTxt, 10);
+    const corModo = !Number.isFinite(cRawNum) || cRawNum === 256 ? "bylayer" : (cRawNum === 0 ? "byblock" : "aci");
+    const ltRawTxt = String(g1(rec, 6, "") || "").trim().toUpperCase();
+    const ltModo = !ltRawTxt || ltRawTxt === "BYLAYER" ? "bylayer" : (ltRawTxt === "BYBLOCK" ? "byblock" : "aci");
+    const lwTxt = g1(rec, 370, "");
+    const lwNum = lwTxt === "" ? null : parseInt(lwTxt, 10);
+    const estiloPrim = { layer: camadaRec, corModo, ltModo };
+    if (Number.isFinite(lwNum)) estiloPrim.lw = lwNum;
     if (t === "INSERT") {
       const nome = g1(rec, 2, "");
       const filhos = defs.get(nome);
@@ -420,7 +443,7 @@ function primsDeRecs(recs, defs, layers, layersLt, depth = 0, herdadaAci = null,
     }
     if (t === "LINE") {
       out.push({ t: "poly", pts: [[r4(gn(rec, 10)), r4(gn(rec, 20))], [r4(gn(rec, 11)), r4(gn(rec, 21))]],
-        closed: false, fill: false, aci, lt, ltS, color: cor, ...extraCor });
+        closed: false, fill: false, aci, lt, ltS, color: cor, ...extraCor, ...estiloPrim });
     } else if (t === "LWPOLYLINE") {
       const pts = [];
       let cur = null;
@@ -431,7 +454,7 @@ function primsDeRecs(recs, defs, layers, layersLt, depth = 0, herdadaAci = null,
         else if (c === 42 && cur) cur.b = parseFloat(v);
       }
       if (pts.length < 2) continue;
-      out.push({ t: "poly", pts: pontosDePolilinha(pts, fechada, true), closed: fechada, fill: false, aci, lt, ltS, color: cor, ...extraCor });
+      out.push({ t: "poly", pts: pontosDePolilinha(pts, fechada, true), closed: fechada, fill: false, aci, lt, ltS, color: cor, ...extraCor, ...estiloPrim });
     } else if (t === "POLYLINE") {
       const fechada = (parseInt(g1(rec, 70, "0"), 10) & 1) !== 0;
       const vs = [];
@@ -442,14 +465,14 @@ function primsDeRecs(recs, defs, layers, layersLt, depth = 0, herdadaAci = null,
       }
       idx = j;
       if (vs.length >= 2) {
-        out.push({ t: "poly", pts: pontosDePolilinha(vs, fechada, true), closed: fechada, fill: false, aci, lt, ltS, color: cor, ...extraCor });
+        out.push({ t: "poly", pts: pontosDePolilinha(vs, fechada, true), closed: fechada, fill: false, aci, lt, ltS, color: cor, ...extraCor, ...estiloPrim });
       }
     } else if (t === "CIRCLE") {
       out.push({ t: "circle", c: [r4(gn(rec, 10)), r4(gn(rec, 20))], r: r4(gn(rec, 40)),
-        fill: false, aci, lt, ltS, color: cor, ...extraCor });
+        fill: false, aci, lt, ltS, color: cor, ...extraCor, ...estiloPrim });
     } else if (t === "ARC") {
       const pts = arcPontos(gn(rec, 10), gn(rec, 20), gn(rec, 40), gn(rec, 50), gn(rec, 51));
-      out.push({ t: "poly", pts, closed: false, fill: false, aci, lt, ltS, color: cor, ...extraCor });
+      out.push({ t: "poly", pts, closed: false, fill: false, aci, lt, ltS, color: cor, ...extraCor, ...estiloPrim });
     } else if (t === "ELLIPSE") {
       const cx = gn(rec, 10), cy = gn(rec, 20);
       const mx = gn(rec, 11), my = gn(rec, 21);
@@ -462,7 +485,7 @@ function primsDeRecs(recs, defs, layers, layersLt, depth = 0, herdadaAci = null,
         const lx = Math.cos(ang) * a, ly = Math.sin(ang) * b;
         pts.push([r4(cx + lx * Math.cos(rot) - ly * Math.sin(rot)), r4(cy + lx * Math.sin(rot) + ly * Math.cos(rot))]);
       }
-      out.push({ t: "poly", pts, closed: true, fill: false, aci, lt, ltS, color: cor, ...extraCor });
+      out.push({ t: "poly", pts, closed: true, fill: false, aci, lt, ltS, color: cor, ...extraCor, ...estiloPrim });
     } else if (t === "SOLID" || t === "TRACE" || t === "3DFACE") {
       // SOLID/TRACE usa ordem 10,11,13,12 (a Z de 10,11,12,13 formaria bowtie).
       const seq = t === "3DFACE" || g1(rec, 13, "") === ""
@@ -475,9 +498,9 @@ function primsDeRecs(recs, defs, layers, layersLt, depth = 0, herdadaAci = null,
         const p = [r4(gn(rec, cx)), r4(gn(rec, cy))];
         if (!pts.some((q) => q[0] === p[0] && q[1] === p[1])) pts.push(p);
       }
-      if (pts.length >= 3) out.push({ t: "poly", pts, closed: true, fill: true, aci, lt, ltS, color: cor, ...extraCor });
+      if (pts.length >= 3) out.push({ t: "poly", pts, closed: true, fill: true, aci, lt, ltS, color: cor, ...extraCor, ...estiloPrim });
     } else if (t === "POINT") {
-      out.push({ t: "point", p: [r4(gn(rec, 10)), r4(gn(rec, 20))], aci, lt, ltS, color: cor, ...extraCor });
+      out.push({ t: "point", p: [r4(gn(rec, 10)), r4(gn(rec, 20))], aci, lt, ltS, color: cor, ...extraCor, ...estiloPrim });
     } else if (t === "VIEWPORT") {
       // Viewport de papel (layout): recorte retangular do espaco Modelo.
       const w = gn(rec, 40, 0), h = gn(rec, 41, 0);
@@ -490,11 +513,11 @@ function primsDeRecs(recs, defs, layers, layersLt, depth = 0, herdadaAci = null,
           t: "viewport", x: r4(gn(rec, 10)), y: r4(gn(rec, 20)), w: r4(w), h: r4(h),
           cx: r4(gn(rec, 12)), cy: r4(gn(rec, 22)), alturaModelo: r4(vh),
           vpId: parseInt(g1(rec, 69, "0"), 10) || 0, ligado: true,
-          aci, lt, ltS, color: cor, ...extraCor,
+          aci, lt, ltS, color: cor, ...extraCor, ...estiloPrim,
         });
       }
     } else if (t === "HATCH") {
-      for (const hp of polysHatch(rec, aci, lt, cor)) { hp.ltS = ltS; Object.assign(hp, extraCor); out.push(hp); }
+      for (const hp of polysHatch(rec, aci, lt, cor)) { hp.ltS = ltS; Object.assign(hp, estiloPrim, extraCor); out.push(hp); }
     } else if (t === "TEXT" || t === "MTEXT" || t === "ATTRIB") {
       const ehMtext = t === "MTEXT";
       const converterTexto = t === "TEXT"; // TEXT vira MTEXT (boxW 0/auto)
@@ -521,7 +544,7 @@ function primsDeRecs(recs, defs, layers, layersLt, depth = 0, herdadaAci = null,
           rot = (Math.atan2(gn(rec, 21), gn(rec, 11)) * 180) / Math.PI;
         }
         const prim = { t: "text", p: [r4(px), r4(py)], h: r4(h), rot: r2(rot), txt,
-          aci, lt, ltS, color: cor, ...extraCor, halign: al.halign, valign: al.valign,
+          aci, lt, ltS, color: cor, ...extraCor, ...estiloPrim, halign: al.halign, valign: al.valign,
           style: g1(rec, 7, "STANDARD") || "STANDARD" };
         if (ehMtext || converterTexto) {
           prim.mtext = true;
@@ -595,6 +618,34 @@ function extrairBlocosGeometria(defs, nomes, layers, layersLt, stats = null) {
   return out;
 }
 
+function nomeBlocoSistemaDesenho(nome) {
+  const up = String(nome || "").trim().toUpperCase();
+  return !up || up.startsWith("POSTE_") || up.startsWith("CS_") || up.startsWith("FLY_") || up.startsWith("*");
+}
+
+/* Definicoes dos blocos importados referenciados no Model (symbols, cercas,
+   equipamentos etc.), em coordenadas locais do bloco. Permite ao JSON e ao
+   DXF preservarem os INSERTs/blocos em vez de explodir tudo em primitivas. */
+function extrairBlocosDesenho(entidades, defs, layers, layersLt, stats = null) {
+  const out = {};
+  const vistos = new Set();
+  for (const ent of entidades || []) {
+    if (!ent || ent.tipo !== "INSERT" || !ent.bloco) continue;
+    const nome = String(ent.bloco).trim();
+    if (nomeBlocoSistemaDesenho(nome)) continue;
+    const chave = nome.toUpperCase();
+    if (vistos.has(chave)) continue;
+    const recs = defs.get(nome);
+    if (!recs) continue;
+    vistos.add(chave);
+    const base = Array.isArray(recs._base) ? recs._base : [0, 0];
+    let prims = primsDeRecs(recs, defs, layers, layersLt, 0, null, null, [], stats);
+    if (base[0] || base[1]) prims = transladarPrimsDxf(prims, -base[0], -base[1]);
+    out[nome] = { base: [0, 0], prims, bbox: bboxPrims(prims) };
+  }
+  return out;
+}
+
 function transladarPrimsDxf(prims, dx, dy) {
   const ox = Number(dx) || 0, oy = Number(dy) || 0;
   const out = [];
@@ -625,31 +676,45 @@ function transladarPrimsDxf(prims, dx, dy) {
    de bloco do usuario no escritor). */
 export function primsParaDxfEnts(prims) {
   const out = [];
+  const estilo = (pr) => {
+    const o = {};
+    if (pr.layer) o.layer = pr.layer;
+    if (pr.corModo) o.corModo = pr.corModo;
+    if (pr.aci != null) o.aci = pr.aci;
+    if (pr.rgb != null) o.rgb = pr.rgb;
+    if (pr.trueColor != null) o.trueColor = pr.trueColor;
+    if (pr.lt != null) o.lt = pr.lt;
+    if (pr.ltModo) o.ltModo = pr.ltModo;
+    if (pr.ltS != null) o.ltS = pr.ltS;
+    if (pr.lw != null) o.lw = pr.lw;
+    return o;
+  };
   for (const pr of prims || []) {
     if (!pr) continue;
+    const st = estilo(pr);
     if (pr.t === "poly") {
       const pts = (pr.pts || []).map((q) => [Number(q[0]) || 0, Number(q[1]) || 0]);
       if (pts.length < 2) continue;
       if (pr.fill && pr.closed && pts.length >= 3) {
-        out.push({ t: "HATCH", solid: true, loops: [pts], angle: 0, scale: 1, lines: [] });
+        out.push(Object.assign({ t: "HATCH", solid: true, loops: [pts], angle: 0, scale: 1, lines: [] }, st));
       } else if (pts.length === 2 && !pr.closed) {
-        out.push({ t: "LINE", a: pts[0], b: pts[1] });
+        out.push(Object.assign({ t: "LINE", a: pts[0], b: pts[1] }, st));
       } else {
-        out.push({ t: "PLINE", pts, closed: !!pr.closed });
+        out.push(Object.assign({ t: "PLINE", pts, closed: !!pr.closed }, st));
       }
     } else if (pr.t === "circle") {
-      if (Number(pr.r) > 0) out.push({ t: "CIRCLE", p: [Number(pr.c[0]) || 0, Number(pr.c[1]) || 0], r: Number(pr.r) });
+      if (Number(pr.r) > 0) out.push(Object.assign({ t: "CIRCLE", p: [Number(pr.c[0]) || 0, Number(pr.c[1]) || 0], r: Number(pr.r) }, st));
     } else if (pr.t === "point") {
-      out.push({ t: "POINT", p: [Number(pr.p[0]) || 0, Number(pr.p[1]) || 0] });
+      out.push(Object.assign({ t: "POINT", p: [Number(pr.p[0]) || 0, Number(pr.p[1]) || 0] }, st));
     } else if (pr.t === "text") {
-      out.push({
+      out.push(Object.assign({
         t: "MTEXT", p: [Number(pr.p[0]) || 0, Number(pr.p[1]) || 0],
         h: Number(pr.h) || 0.5, rot: Number(pr.rot) || 0,
         txt: String(pr.txt == null ? "" : pr.txt), runs: pr.runs || null,
         style: String(pr.style || "STANDARD"),
-      });
-    } else if (pr.t === "hatch") {
-      out.push(Object.assign({ t: "HATCH" }, pr));
+      }, st));
+    } else if (pr.t === "hatch" || pr.t === "HATCH") {
+      out.push(Object.assign({}, pr, { t: "HATCH" }));
     }
   }
   return out;
@@ -738,11 +803,27 @@ function extrairDesenho(entities, defs, layers, layersLt, stats = null) {
     const xd = xdataCadsuite(rec);
     const corCam = layers.get(camada) || layers.get(camada.trim()) || null;
     const ltCam = layersLt.get(camada) || layersLt.get(camada.trim()) || null;
+    const cEntTxt = g1(rec, 62, "");
+    const cEntNum = parseInt(cEntTxt === "" ? "256" : cEntTxt, 10);
+    const corModoEnt = !Number.isFinite(cEntNum) || cEntNum === 256 ? "bylayer" : (cEntNum === 0 ? "byblock" : "aci");
+    const ltEntTxt = String(g1(rec, 6, "") || "").trim().toUpperCase();
+    const ltModoEnt = !ltEntTxt || ltEntTxt === "BYLAYER" ? "bylayer" : (ltEntTxt === "BYBLOCK" ? "byblock" : "aci");
+    const ltSEnt = gn(rec, 48, 1) || 1;
+    const lwEntTxt = g1(rec, 370, "");
+    const lwEnt = lwEntTxt === "" ? null : parseInt(lwEntTxt, 10);
+    const tcEnt = parseInt(g1(rec, 420, ""), 10);
     const ent = {
       tipo: rec.type,
       camada,
       camadaCor: corCam,
       camadaLt: ltCam ? String(ltCam).toUpperCase() : null,
+      aci: aciDe(rec, layers, null),
+      lt: ltDe(rec, layersLt, null),
+      corModo: corModoEnt,
+      ltModo: ltModoEnt,
+      ltS: ltSEnt,
+      ...(Number.isFinite(lwEnt) ? { lw: lwEnt } : {}),
+      ...(Number.isFinite(tcEnt) ? { trueColor: tcEnt, rgb: trueColorParaHex(tcEnt) } : {}),
       bloco: rec.type === "INSERT" ? g1(rec, 2, "") : "",
       insercao: rec.type === "INSERT" ? [r4(gn(rec, 10)), r4(gn(rec, 20))] : null,
       rotacao: rec.type === "INSERT" ? r2(gn(rec, 50)) : 0,
@@ -942,8 +1023,37 @@ function lerCodigoPosteXdata(txt) {
   }
   return null;
 }
+function parseTransformEstruturasXdata(txt) {
+  const out = {};
+  for (const parte of String(txt || "").split(";")) {
+    const i = parte.indexOf("=");
+    if (i <= 0) continue;
+    const chave = parte.slice(0, i).trim().toUpperCase();
+    const nums = parte.slice(i + 1).split(",").map((x) => Number(String(x).trim()));
+    if (!chave || nums.length < 3 || !nums.every((n) => Number.isFinite(n))) continue;
+    const rot = ((nums[0] % 360) + 360) % 360;
+    const dx = Math.round(nums[1] * 1e4) / 1e4;
+    const dy = Math.round(nums[2] * 1e4) / 1e4;
+    if (Math.abs(rot) < 1e-4 && Math.abs(dx) < 1e-4 && Math.abs(dy) < 1e-4) continue;
+    out[chave] = { rot: Math.round(rot * 1e4) / 1e4, dx, dy };
+  }
+  return out;
+}
+function serializeTransformEstruturas(p) {
+  const ex = p && p.extras && p.extras.estruturas;
+  if (!ex || typeof ex !== "object") return "";
+  const partes = [];
+  for (const [k, v] of Object.entries(ex)) {
+    if (!k || !v) continue;
+    const rot = Number(v.rot) || 0, dx = Number(v.dx) || 0, dy = Number(v.dy) || 0;
+    if (Math.abs(rot) < 1e-4 && Math.abs(dx) < 1e-4 && Math.abs(dy) < 1e-4) continue;
+    partes.push(`${String(k).toUpperCase()}=${rot.toFixed(4)},${dx.toFixed(4)},${dy.toFixed(4)}`);
+  }
+  return partes.join(";");
+}
 function dadosXdataPoste(xd) {
   const operacao = operacaoXdataPoste(xd.OPERACAO || "", xd.BLOCO || "");
+  const estruturasTransform = parseTransformEstruturasXdata(xd.ESTRUTURAS_TRANSFORM);
   const itens = separarItensXdata(xd.ESTRUTURAS);
   let codigo = null;
   for (let i = 0; i < Math.min(itens.length, 3); i++) {
@@ -971,13 +1081,13 @@ function dadosXdataPoste(xd) {
   };
   if (operacao === "Instalar" || operacao === "Substituir") {
     return {
-      operacao, tipo, altura, esforco, barramento, ramais, ...extraRealoca,
+      operacao, tipo, altura, esforco, barramento, ramais, ...extraRealoca, estruturasTransform,
       estruturasManter: [], estruturasInstalar: unicosXdata(itens.concat(instalar)), estruturasRemover: remover,
     };
   }
   if (operacao === "Remover") {
     return {
-      operacao, tipo, altura, esforco, barramento, ramais, ...extraRealoca,
+      operacao, tipo, altura, esforco, barramento, ramais, ...extraRealoca, estruturasTransform,
       estruturasManter: [], estruturasInstalar: instalar,
       estruturasRemover: unicosXdata(remover.concat(itens)),
     };
@@ -986,7 +1096,7 @@ function dadosXdataPoste(xd) {
   const remSet = new Set(remover.map((s) => s.toUpperCase()));
   const manter = unicosXdata(itens.filter((s) => !instSet.has(s.toUpperCase()) && !remSet.has(s.toUpperCase())));
   return {
-    operacao, tipo, altura, esforco, barramento, ramais, ...extraRealoca,
+    operacao, tipo, altura, esforco, barramento, ramais, ...extraRealoca, estruturasTransform,
     estruturasManter: manter, estruturasInstalar: instalar, estruturasRemover: remover,
   };
 }
@@ -1052,6 +1162,7 @@ export function lerDxf(texto, opcoes = {}) {
   // vao para os layouts/blocos de papel, nao para o Model).
   const entitiesModelo = entities.filter((rec) => parseInt(g1(rec, 67, "0"), 10) !== 1);
   res.desenho = extrairDesenho(entitiesModelo, defs, layers, layersLt, stats);
+  res.blocosDesenho = extrairBlocosDesenho(res.desenho, defs, layers, layersLt, stats);
 
   // Layouts (Model + papeis) para importar blocos de outro DWG/DXF.
   // Em muitos DXF/DWG as entidades do espaco de papel ficam na secao
@@ -1187,6 +1298,7 @@ export function lerDxf(texto, opcoes = {}) {
         baterramento: info.barramento, ramais: info.ramais,
         escalaX: gn(rec, 41, 1) || 1, escalaY: gn(rec, 42, 1) || 1, daXdata: true,
         escalaAnotacao: parseFloat(xd.ESCALA_ANOTACAO || "1") || 1,
+        extras: Object.keys(info.estruturasTransform || {}).length ? { estruturas: info.estruturasTransform } : null,
         guid, anotacaoOriginal: anotPosteGuids.has(guid),
       });
     } else if (papel === "CABO" && elem === "VAO" && (rec.type === "LINE" || rec.type === "LWPOLYLINE")) {
@@ -1484,7 +1596,7 @@ function xdataPoste(p, guid, papel, bloco, camada, data) {
   const realocaRem = p.estruturasRealocarRemover || [];
   const flagRealoca = p.realocar || realoca.length > 0;
   const flagRealocaRem = p.realocarRemover || realocaRem.length > 0;
-  return xdFlat([
+  const pares = [
     ["ID", p.id], ["GUID", guid], ["PAPEL", papel], ["DESCRICAO", desc],
     ["BLOCO", bloco], ["OPERACAO", operacaoPosteXdata(p.operacao)], ["TIPO", p.tipo === "Circular" ? "R" : p.tipo === "Fibra" ? "FV" : "D"],
     ["ALTURA", p.altura], ["ESFORCO", p.esforcoTxt], ["ESTRUTURAS", est],
@@ -1495,11 +1607,14 @@ function xdataPoste(p, guid, papel, bloco, camada, data) {
     ["ESTRUTURA_INSTALAR", extraInst], ["REMOVER", extraRem ? "1" : "0"],
     ["ESTRUTURA_REMOVER", extraRem], ["RAMAIS", String(p.ramais || "").replace(/\r?\n/g, "\\P")], ["CAMADA", camada],
     ["ESCALA_ANOTACAO", String(p.escalaAnotacao || 1)],
-    ["PROGRAMA", "CADSUITE NEOENERGIA"], ["DATA", data],
-  ]);
+  ];
+  const trEstr = serializeTransformEstruturas(p);
+  if (trEstr) pares.push(["ESTRUTURAS_TRANSFORM", trEstr]);
+  pares.push(["PROGRAMA", "CADSUITE NEOENERGIA"], ["DATA", data]);
+  return xdFlat(pares);
 }
-function xdataCabo(t, guid, metros, metrosRem, elemento) {
-  const ini = t.inicio || [0, 0], fim = t.fim || [0, 0];
+function xdataCabo(t, guid, metros, metrosRem, elemento, pts) {
+  const ini = (pts && pts[0]) || t.inicio || [0, 0], fim = (pts && pts[1]) || t.fim || [0, 0];
   const pares = [
     ["PAPEL", "CABO"], ["GUID", guid], ["REDE", t.rede],
     ["OPERACAO", operacaoCaboXdata(t.operacao)], ["CABO", t.descricao || ""],
@@ -1592,13 +1707,36 @@ export function escreverDxf(projeto, opcoes = {}) {
     if (c.trueColor != null) out.push(420, Math.round(c.trueColor));
     return out;
   };
+  // Cor preservando ByLayer/ByBlock originais (importados do DWG/DXF).
+  const corDxfPreservada = (pr, fallback = 7) => {
+    if (pr && (pr.trueColor != null || pr.rgb != null)) {
+      return corDxf({ aci: pr.aci != null ? pr.aci : fallback, rgb: pr.rgb, trueColor: pr.trueColor }, fallback);
+    }
+    const modo = pr && pr.corModo ? String(pr.corModo).toLowerCase() : "";
+    if (modo === "bylayer") return [62, 256];
+    if (modo === "byblock") return [62, 0];
+    return corDxf({ aci: pr && pr.aci != null ? pr.aci : fallback }, fallback);
+  };
   const ltDxf = (pr) => {
     const nome = String(pr && pr.lt != null ? pr.lt : "").trim().toUpperCase();
     const escala = Number(pr && pr.ltS);
+    const modo = pr && pr.ltModo ? String(pr.ltModo).toLowerCase() : "";
     const out = [];
-    if (nome && nome !== "0" && nome !== "CONTINUOUS" && nome !== "BYLAYER" && nome !== "BYBLOCK") out.push(6, nome);
+    if (modo === "bylayer") {
+      // ByLayer: sem grupo 6 (herda da camada/insercao)
+    } else if (modo === "byblock") {
+      out.push(6, "BYBLOCK");
+    } else if (modo === "aci") {
+      if (nome) out.push(6, nome);
+    } else if (nome && nome !== "0" && nome !== "CONTINUOUS" && nome !== "BYLAYER" && nome !== "BYBLOCK") {
+      out.push(6, nome);
+    }
     if (Number.isFinite(escala) && escala > 0 && Math.abs(escala - 1) > 1e-9) out.push(48, f3(escala));
     return out;
+  };
+  const lwDxf = (pr) => {
+    const n = pr ? Number(pr.lw) : NaN;
+    return Number.isFinite(n) ? [370, Math.round(n)] : [];
   };
 
   const hatchGroup = (pr) => {
@@ -1733,18 +1871,30 @@ export function escreverDxf(projeto, opcoes = {}) {
     nomesBlocos.add(up);
     blocos.push({ nome: b.nome, ents });
   };
+  // Blocos importados do DWG/DXF (simbolos, cercas, equipamentos): preserva a
+  // definicao e as referencias INSERT em vez de explodir tudo em primitivas.
+  for (const [nome, def] of Object.entries(projeto.blocosDesenho || {})) {
+    const n = String(nome || "").trim();
+    if (!n) continue;
+    const up = n.toUpperCase();
+    if (nomesBlocos.has(up)) continue;
+    const prims = Array.isArray(def && def.prims) ? def.prims : [];
+    if (!prims.length) continue;
+    nomesBlocos.add(up);
+    blocos.push({ nome: n, ents: primsParaDxfEnts(prims) });
+  }
   const blocosUsados = new Set();
   for (const p of projeto.postes || []) {
     if (!p) continue;
     const bl = resolverBlocoPoste(p, p.operacao);
-    if (bl && bl.origem !== "cadSuite") blocosUsados.add(String(bl.nome).toUpperCase());
+    if (bl && bl.nome) blocosUsados.add(String(bl.nome).toUpperCase());
     if (p.operacao === "Substituir") {
       const br = resolverBlocoPoste(p, "Remover");
-      if (br && br.origem !== "cadSuite") blocosUsados.add(String(br.nome).toUpperCase());
+      if (br && br.nome) blocosUsados.add(String(br.nome).toUpperCase());
     }
     for (const item of blocosEstruturaPoste(p)) {
       const sb = item && item.bloco;
-      if (sb && sb.origem !== "cadSuite") blocosUsados.add(String(sb.nome).toUpperCase());
+      if (sb && sb.nome) blocosUsados.add(String(sb.nome).toUpperCase());
     }
   }
   if (opcoes.todosBlocosUsuario || opcoes.incluirTodosBlocosUsuario) {
@@ -1759,7 +1909,13 @@ export function escreverDxf(projeto, opcoes = {}) {
   }
   for (const up of blocosUsados) {
     const b = blocosUsuarioMap.get(up);
-    if (b) incluirBlocoUsuario(b);
+    if (b) { incluirBlocoUsuario(b); continue; }
+    if (nomesBlocos.has(up)) continue;
+    const cs = blocoCadSuitePorNome(up);
+    if (cs && Array.isArray(cs.prims) && cs.prims.length) {
+      nomesBlocos.add(up);
+      blocos.push({ nome: cs.nome, ents: primsParaDxfEnts(cs.prims) });
+    }
   }
   const blocosCercaUsados = new Set();
   for (const ent of projeto.desenho || []) {
@@ -1772,6 +1928,7 @@ export function escreverDxf(projeto, opcoes = {}) {
       blocos.push({ nome, ents: blocosCercaParaDxf(nome) });
     }
   }
+  const blocosPorNome = new Set(blocos.map((b) => String(b.nome || "").toUpperCase()));
   // Layouts (espacos de papel) com suas entidades e VIEWPORTs.
   const layouts = opcoes.layouts === false ? []
     : (projeto.layouts || []).filter((l) => l && l.nome && Array.isArray(l.desenho) && l.desenho.length);
@@ -1784,7 +1941,7 @@ export function escreverDxf(projeto, opcoes = {}) {
     : [{ nome: "*Paper_Space", brHandle: H_PAPER, layout: null, layHandle: null, vpHandle: null }];
   for (const pd of paperDefs) BRS.set(pd.nome, pd.brHandle);
   const camadas = [
-    ["0", 7], ["POSTE_INSTALANDO", 7], ["POSTE_EXISTENTE", 7], ["POSTE_REMOVENDO", 7],
+    ["0", 7], ["EQUIPAMENTOS", 7], ["POSTE_INSTALANDO", 7], ["POSTE_EXISTENTE", 7], ["POSTE_REMOVENDO", 7],
     ["POSTE_REALOCANDO", 7], ["REDE_MT", 1], ["REDE_BT", 3],
     ["REDE_MT_REALOCANDO", 7], ["REDE_BT_REALOCANDO", 7], ["ARRUAMENTO", 7], ["TEXTOS", 7],
     ["DESENHO", 7], ["VIEWPORTS", 7], ["06- CERCADO", 252, "CERCA"],
@@ -1815,34 +1972,53 @@ export function escreverDxf(projeto, opcoes = {}) {
       if (nomeCam && !camadas.some(([n]) => n === nomeCam)) camadas.push([nomeCam, 7]);
     }
   }
+  // Camadas usadas internamente nas definicoes de bloco importadas.
+  for (const def of Object.values(projeto.blocosDesenho || {})) {
+    for (const pr of (def && def.prims) || []) {
+      const nomeCam = String((pr && pr.layer) || "").trim();
+      if (!nomeCam || camadas.some(([n]) => String(n).toUpperCase() === nomeCam.toUpperCase())) continue;
+      let cor = 7;
+      let lt = "CONTINUOUS";
+      const infoOrigem = Object.entries(projeto.camadasOrigem || {})
+        .find(([n]) => String(n).trim().toUpperCase() === nomeCam.toUpperCase());
+      if (infoOrigem && infoOrigem[1]) {
+        cor = Math.abs(parseInt(infoOrigem[1].cor, 10)) || 7;
+        lt = String(infoOrigem[1].lt || "CONTINUOUS").trim().toUpperCase() || "CONTINUOUS";
+      }
+      camadas.push([nomeCam, cor, lt]);
+    }
+  }
 
   function wEnt2(o, e) {
+    const temEstilo = e.aci != null || e.rgb != null || e.trueColor != null || e.corModo;
+    const cor = temEstilo ? corDxfPreservada(e, 7) : [62, 0];
+    const corLt = [...cor, ...ltDxf(e), ...lwDxf(e)];
     switch (e.t) {
       case "LINE":
-        ent2(o, "LINE", "0", [62, 0, 100, "AcDbLine", 10, f3(e.a[0]), 20, f3(e.a[1]), 30, 0, 11, f3(e.b[0]), 21, f3(e.b[1]), 31, 0]);
+        ent2(o, "LINE", e.layer || "0", [...corLt, 100, "AcDbLine", 10, f3(e.a[0]), 20, f3(e.a[1]), 30, 0, 11, f3(e.b[0]), 21, f3(e.b[1]), 31, 0]);
         break;
       case "CIRCLE":
-        ent2(o, "CIRCLE", "0", [62, 0, 100, "AcDbCircle", 10, f3(e.p[0]), 20, f3(e.p[1]), 30, 0, 40, f3(e.r)]);
+        ent2(o, "CIRCLE", e.layer || "0", [...corLt, 100, "AcDbCircle", 10, f3(e.p[0]), 20, f3(e.p[1]), 30, 0, 40, f3(e.r)]);
         break;
       case "ARC":
-        ent2(o, "ARC", "0", [62, 0, 100, "AcDbCircle", 10, f3(e.p[0]), 20, f3(e.p[1]), 30, 0, 40, f3(e.r), 100, "AcDbArc", 50, f3(e.a0), 51, f3(e.a1)]);
+        ent2(o, "ARC", e.layer || "0", [...corLt, 100, "AcDbCircle", 10, f3(e.p[0]), 20, f3(e.p[1]), 30, 0, 40, f3(e.r), 100, "AcDbArc", 50, f3(e.a0), 51, f3(e.a1)]);
         break;
       case "POINT":
-        ent2(o, "POINT", "0", [62, 0, 100, "AcDbPoint", 10, f3(e.p[0]), 20, f3(e.p[1]), 30, 0]);
+        ent2(o, "POINT", e.layer || "0", [...corLt, 100, "AcDbPoint", 10, f3(e.p[0]), 20, f3(e.p[1]), 30, 0]);
         break;
       case "PLINE":
-        ent2(o, "LWPOLYLINE", "0", [62, 0, 100, "AcDbPolyline", 90, e.pts.length, 70, e.closed ? 1 : 0,
+        ent2(o, "LWPOLYLINE", e.layer || "0", [...corLt, 100, "AcDbPolyline", 90, e.pts.length, 70, e.closed ? 1 : 0,
           ...e.pts.flatMap((p) => [10, f3(p[0]), 20, f3(p[1])])]);
         break;
       case "HATCH": {
         const hg = hatchGroup(e);
-        if (hg) ent2(o, "HATCH", "0", [...hg]);
+        if (hg) ent2(o, "HATCH", e.layer || "0", [...corLt, ...hg]);
         break;
       }
       case "MTEXT": {
         const txt = String(e.txt == null ? "" : e.txt);
         if (!txt) break;
-        ent2(o, "MTEXT", "0", [62, 0, 100, "AcDbMText",
+        ent2(o, "MTEXT", e.layer || "0", [...corLt, 100, "AcDbMText",
           10, f3(e.p[0]), 20, f3(e.p[1]), 30, 0,
           40, f3(e.h || 0.5), 41, f3(0), 71, 5, 72, 5,
           1, conteudoMtextDxf(txt, e.runs || null),
@@ -2084,6 +2260,14 @@ export function escreverDxf(projeto, opcoes = {}) {
       ...flat, 97, 0, 75, 0, 76, 1, 98, 0], xd);
   }
   const postesPorNum = new Map(projeto.postes.map((p) => [p.numero, p]));
+  // Evita duplicar simbolos de estrutura (ex.: ATR_E) que ja vieram desenhados
+  // no DWG base vinculados ao mesmo poste (mesmo GUID/ID da XDATA).
+  const baseTemBlocoDoPoste = (p, nomeBloco) => (projeto.desenho || []).some((e) => {
+    if (!e || e.tipo !== "INSERT" || String(e.bloco || "").toUpperCase() !== String(nomeBloco || "").toUpperCase()) return false;
+    if (e.guid && p && p.guid && String(e.guid).toLowerCase() === String(p.guid).toLowerCase()) return true;
+    if (e.idXdata && p && p.id && String(e.idXdata).toUpperCase() === String(p.id).toUpperCase()) return true;
+    return false;
+  });
   const guid = () => {
     const b = new Uint8Array(16);
     crypto.getRandomValues(b);
@@ -2099,17 +2283,26 @@ export function escreverDxf(projeto, opcoes = {}) {
     const camada = camadaPoste(p.operacao);
     const g = guid();
     const x = p.x, y = p.y, rot = p.rotacao || 0;
-    ent2(body, "INSERT", camada, [62, 7, 100, "AcDbBlockReference", 2, bloco, 10, f3(x), 20, f3(y), 30, 0,
+    const posInst = posicaoPosteInstalado(p) || [x, y];
+    ent2(body, "INSERT", camada, [62, 7, 100, "AcDbBlockReference", 2, bloco, 10, f3(posInst[0]), 20, f3(posInst[1]), 30, 0,
       41, f3(escPoste), 42, f3(escPoste), 43, f3(escPoste), 50, f3(rot)],
       xdataPoste(p, g, "POSTE", bloco, camada, data));
     // Automacao por codigo de estrutura: insere o bloco resolvido (I/E/R).
     for (const item of blocosEstruturaPoste(p)) {
       const sb = item && item.bloco;
       if (!sb || !sb.nome) continue;
+      if (baseTemBlocoDoPoste(p, sb.nome)) continue;
       const esc = normalizarEscalaBloco(sb.escalaPadrao);
-      const camStr = item.operacao === "E" ? "POSTE_EXISTENTE" : item.operacao === "R" ? "POSTE_REMOVENDO" : "POSTE_INSTALANDO";
+      // No CadSuite o acessorio fica na camada do bloco do poste alvo:
+      // Manter -> POSTE_EXISTENTE; Instalar -> POSTE_INSTALANDO; Remover ->
+      // POSTE_REMOVENDO; Substituir: instaladas na camada do poste instalado e
+      // retiradas na do bloco removido (POSTE_REMOVENDO).
+      const camStr = item.operacao === "R"
+        ? (p.operacao === "Remover" || p.operacao === "Substituir" ? "POSTE_REMOVENDO" : camada)
+        : camada;
+      const tm = transformEstruturaMundo(p, item);
       ent2(body, "INSERT", camStr, [62, 7, 100, "AcDbBlockReference", 2, sb.nome,
-        10, f3(x), 20, f3(y), 30, 0, 41, f3(esc), 42, f3(esc), 43, f3(esc), 50, f3(rot)]);
+        10, f3(tm.x), 20, f3(tm.y), 30, 0, 41, f3(esc), 42, f3(esc), 43, f3(esc), 50, f3(tm.rot)]);
     }
     // bolinha do centro do poste (Circulo 0.3346 + Hatch SOLID), igual ao CadSuite
     const xdPonto = xdataPoste(p, g, "PONTO_POSTE", bloco, camada, data);
@@ -2124,9 +2317,7 @@ export function escreverDxf(projeto, opcoes = {}) {
       const blocoRObj = resolverBlocoPoste(p, "Remover");
       const blocoR = blocoRObj && blocoRObj.nome ? blocoRObj.nome : blocoPoste(p, "Remover");
       const escRem = blocoRObj && blocoRObj.escalaPadrao ? normalizarEscalaBloco(blocoRObj.escalaPadrao) : 1;
-      const ang = ((rot + 90) * Math.PI) / 180;
-      const remPos = Array.isArray(p.blocoRemovidoPos) && p.blocoRemovidoPos.length === 2 ? p.blocoRemovidoPos
-        : [x + 1.2 * Math.cos(ang), y + 1.2 * Math.sin(ang)];
+      const remPos = posicaoPosteRemovido(p) || [x, y];
       const ox = remPos[0], oy = remPos[1];
       ent2(body, "INSERT", "POSTE_REMOVENDO", [62, 7, 100, "AcDbBlockReference", 2, blocoR, 10, f3(ox), 20, f3(oy), 30, 0,
         41, f3(escRem), 42, f3(escRem), 43, f3(escRem), 50, f3(rot)],
@@ -2180,6 +2371,12 @@ export function escreverDxf(projeto, opcoes = {}) {
         10, f3(an.guia.x1), 20, f3(an.guia.y1), 30, 0, 11, f3(an.guia.x2), 21, f3(an.guia.y2), 31, 0],
         xdataPoste(p, g, "LINHA", bloco, cam, data));
     }
+    for (const seg of an.guiaConexoes || []) {
+      const cam = seg.camada || camada;
+      ent2(body, "LINE", cam, [62, 7, 100, "AcDbLine",
+        10, f3(seg.x1), 20, f3(seg.y1), 30, 0, 11, f3(seg.x2), 21, f3(seg.y2), 31, 0],
+        xdataPoste(p, g, "LINHA", bloco, cam, data));
+    }
     if (an.sublinhado) {
       const sl = an.sublinhado;
       const cam = sl.camada || camada;
@@ -2224,6 +2421,7 @@ export function escreverDxf(projeto, opcoes = {}) {
       const desloc = indice * 0.35;
       const p1 = [ini[0] + nxLinha * desloc, ini[1] + nyLinha * desloc];
       const p2 = [fim[0] + nxLinha * desloc, fim[1] + nyLinha * desloc];
+      const xdCabo = (elemento) => xdataCabo(t, g, metros, metrosRem, elemento, ptsCabo);
       const camada = ehMt ? "REDE_MT" : "REDE_BT";
       const camadaRealoc = camada + "_REALOCANDO";
       const cor = ehMt ? 1 : 3;
@@ -2235,40 +2433,40 @@ export function escreverDxf(projeto, opcoes = {}) {
       if ((t.operacao === "Substituindo" || t.operacao === "Realocando") && metrosRem <= 0) metrosRem = metros;
       ent2(body, "LINE", camada, [62, cor, 6, linetype, 48, "0.1", 100, "AcDbLine",
         10, f3(p1[0]), 20, f3(p1[1]), 30, 0, 11, f3(p2[0]), 21, f3(p2[1]), 31, 0],
-        xdataCabo(t, g, metros, metrosRem, "VAO"));
+        xdCabo("VAO"));
       const info = ctxCabos.get(t) || { indice, totalMt, totalBt, mostrarMetragem: indice === 0 };
       const an = anotacaoCabo(t, { ini: p1, fim: p2, indice: info.indice, totalMt: info.totalMt, totalBt: info.totalBt, mostrarMetragem: info.mostrarMetragem, pos: t.anotacaoPos || null, escala: t.escalaAnotacao || 1 });
       if (!an) continue;
       if (an.guiaH) {
         ent2(body, "LINE", camada, [62, 7, 6, "Continuous", 48, "0.1", 100, "AcDbLine",
           10, f3(an.guiaH.x1), 20, f3(an.guiaH.y1), 30, 0, 11, f3(an.guiaH.x2), 21, f3(an.guiaH.y2), 31, 0],
-          xdataCabo(t, g, metros, metrosRem, "GUIA_ANOT"));
+          xdCabo("GUIA_ANOT"));
       }
       if (an.guia) {
         ent2(body, "LINE", camada, [62, 7, 6, "Continuous", 48, "0.1", 100, "AcDbLine",
           10, f3(an.guia.x1), 20, f3(an.guia.y1), 30, 0, 11, f3(an.guia.x2), 21, f3(an.guia.y2), 31, 0],
-          xdataCabo(t, g, metros, metrosRem, "GUIA_ANOT"));
+          xdCabo("GUIA_ANOT"));
       }
       if (an.bolha) {
         const bl = an.bolha;
         const camadaBolha = an.divisor ? camadaRealoc : camada;
-        wPoligono(body, "LWPOLYLINE", camadaBolha, verticesBolhaBox(bl), [62, 7], xdataCabo(t, g, metros, metrosRem, ""));
+        wPoligono(body, "LWPOLYLINE", camadaBolha, verticesBolhaBox(bl), [62, 7], xdCabo(""));
       }
       if (an.divisor) {
         ent2(body, "LINE", camadaRealoc, [62, 7, 6, "Continuous", 48, "0.1", 100, "AcDbLine",
           10, f3(an.divisor.x1), 20, f3(an.divisor.y1), 30, 0, 11, f3(an.divisor.x2), 21, f3(an.divisor.y2), 31, 0],
-          xdataCabo(t, g, metros, metrosRem, ""));
+          xdCabo(""));
       }
       for (const rk of an.riscos || []) {
         ent2(body, "LINE", camada, [62, rk.cor || 1, 6, "Continuous", 48, "0.1", 100, "AcDbLine",
           10, f3(rk.x1), 20, f3(rk.y1), 30, 0, 11, f3(rk.x2), 21, f3(rk.y2), 31, 0],
-          xdataCabo(t, g, metros, metrosRem, ""));
+          xdCabo(""));
       }
       for (const el of an.elementos || []) {
         const camadaEl = el.realocando ? camadaRealoc : camada;
         ent2(body, "MTEXT", camadaEl, [62, el.cor || 7, 100, "AcDbMText", 10, f3(el.x), 20, f3(el.y), 30, 0,
           40, f3(el.h || ANOT_CABO.alturaTexto), 41, "0", 71, 5, 72, 5, 1, el.texto, 7, "CADSUITE", 50, "0"],
-          xdataCabo(t, g, metros, metrosRem, el.elemento || ""));
+          xdCabo(el.elemento || ""));
       }
     }
   }
@@ -2303,16 +2501,77 @@ export function escreverDxf(projeto, opcoes = {}) {
       continue;
     }
     const ehCerca = ehUsuario && ent.origemUsuario === "cerca";
+    // Blocos importados do DWG/DXF: mantem a referencia INSERT (com a definicao
+    // escrita em BLOCKS) para preservar a estrutura original do desenho.
+    if (!ehUsuario && ent.tipo === "INSERT" && ent.bloco &&
+        blocosPorNome.has(String(ent.bloco).toUpperCase())) {
+      const ins = Array.isArray(ent.insercao) ? ent.insercao : [0, 0];
+      const rot = Number(ent.rotacao) || 0;
+      const sx = Number(ent.escalaX) || 1;
+      const sy = Number(ent.escalaY) || 1;
+      const atributos = [];
+      const vistosAttr = new Set();
+      if (Array.isArray(ent.atributos)) {
+        for (const a of ent.atributos) {
+          if (!a) continue;
+          const pr = Array.isArray(ent.prims) && a.primIdx != null ? ent.prims[a.primIdx] : null;
+          const chave = String(a.tag || "").toUpperCase();
+          if (vistosAttr.has(chave)) continue;
+          vistosAttr.add(chave);
+          atributos.push({ tag: a.tag || "", valor: pr && pr.txt != null ? pr.txt : (a.valor || ""), pr, invisivel: !!a.invisivel });
+        }
+      }
+      for (const pr of ent.prims || []) {
+        if (!pr || !pr.atributoTag) continue;
+        const chave = String(pr.atributoTag).toUpperCase();
+        if (vistosAttr.has(chave)) continue;
+        vistosAttr.add(chave);
+        atributos.push({ tag: pr.atributoTag, valor: pr.txt || "", pr, invisivel: !!pr.atributoInvisivel });
+      }
+      const corIns = (ent.corModo || ent.aci != null || ent.trueColor != null)
+        ? corDxfPreservada(ent, 7)
+        : [62, 256];
+      const ltIns = ltDxf(ent);
+      const lwIns = lwDxf(ent);
+      ent2(body, "INSERT", camada, [...corIns, ...ltIns, ...lwIns, ...(atributos.length ? [66, 1] : []),
+        100, "AcDbBlockReference", 2, ent.bloco,
+        10, f3(Number(ins[0]) || 0), 20, f3(Number(ins[1]) || 0), 30, 0,
+        41, f3(sx), 42, f3(sy), 43, f3(sx), 50, f3(rot)]);
+      for (const a of atributos) {
+        const pr = a.pr || {};
+        const p = Array.isArray(pr.p) ? pr.p : [Number(ins[0]) || 0, Number(ins[1]) || 0];
+        const ha = String(pr.halign || "left").toLowerCase();
+        const va = String(pr.valign || "alphabetic").toLowerCase();
+        const hCode = ha === "center" || ha === "middle" ? 1 : ha === "right" ? 2 : 0;
+        const vCode = va === "top" ? 3 : va === "middle" ? 2 : va === "bottom" || va === "alphabetic" || va === "baseline" ? 0 : 0;
+        const corAttr = (pr.corModo || pr.aci != null || pr.trueColor != null)
+          ? corDxfPreservada(pr, 7)
+          : [62, 256];
+        ent2(body, "ATTRIB", pr.layer || camada, [...corAttr, ...ltDxf(pr), ...lwDxf(pr), 100, "AcDbText",
+          10, f3(Number(p[0]) || 0), 20, f3(Number(p[1]) || 0), 30, 0,
+          40, f3(Number(pr.h) || 1),
+          1, String(a.valor == null ? "" : a.valor),
+          50, f3(Number(pr.rot) || 0), 41, "1.0", 51, "0.0",
+          7, String(pr.style || "STANDARD"),
+          71, 0, 72, hCode,
+          11, f3(Number(p[0]) || 0), 21, f3(Number(p[1]) || 0), 31, 0,
+          210, "0.0", 220, "0.0", 230, "1.0",
+          100, "AcDbAttribute", 280, 0, 2, String(a.tag || ""),
+          70, a.invisivel ? 1 : 0, 73, vCode, 74, 0, 280, 1]);
+      }
+      if (atributos.length) body.push(0, "SEQEND", 5, nh(), 330, OWN, 100, "AcDbEntity", 8, camada);
+      continue;
+    }
     const estiloEnt = (pr) => estiloDePrim(pr, ent);
     for (const pr of ent.prims || []) {
       if (!pr) continue;
       const cor = Number(pr.aci) || 7;
-      const corPr = ehCerca ? [62, 256] : corDxf({ aci: cor, rgb: pr.rgb, trueColor: pr.trueColor }, cor);
+      const corPr = ehCerca ? [62, 256] : corDxfPreservada(pr, cor);
       const ltPr = ehCerca
         ? [6, String(pr.lt || "CONTINUOUS").toUpperCase(),
            ...(Number(pr.ltS) > 0 && Math.abs(Number(pr.ltS) - 1) > 1e-9 ? [48, f3(pr.ltS)] : [])]
         : ltDxf(pr);
-      const corLtPr = [...corPr, ...ltPr];
+      const corLtPr = [...corPr, ...ltPr, ...lwDxf(pr)];
       if (pr.t === "circle") {
         ent2(body, "CIRCLE", camada, [...corLtPr, 100, "AcDbCircle",
           10, f3(pr.c[0]), 20, f3(pr.c[1]), 30, 0, 40, f3(pr.r)]);

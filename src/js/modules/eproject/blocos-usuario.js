@@ -2,14 +2,15 @@
    - Blocos importados de DXF ficam embutidos (prims no canvas) e persistem
      em JSON na pasta do app (%LOCALAPPDATA%\NeoGrid\blocos no desktop; no
      navegador/preview usa localStorage).
-   - Codigo de familia + sufixo por operacao: PR -> PR_I (Instalando),
-     PR_E (Existente/Manter), PR_R (Removendo), PR_S (Substituindo).
-     Simbolos soltos (generico) atendem qualquer operacao sem sufixo.
+   - Codigo de familia + sufixo por operacao, igual ao CadSuite:
+     ATR/PR -> _I (Instalando/Substituindo/Realocando), _E (Existente/Manter),
+     _R (Removendo). Simbolos soltos (generico) atendem qualquer operacao.
    - Precedencia: bloco do usuario prevalece sobre o padrao CadSuite.
    - Blocos ja vindos do DXF/DWG importado do projeto continuam dinamicos em
      S.projeto.blocosOriginais e nao sao alterados por esta biblioteca. */
 
 import BLOCOS_CADSUITE from "./blocos-template.js";
+import BLOCOS_ACESSORIOS_CADSUITE from "./blocos-acessorios-template.js";
 import { bboxTextoPrim } from "./texto.js";
 import { resolverRegraChamada, perfilAtivo } from "./perfil.js";
 
@@ -345,41 +346,11 @@ function clonarBloco(b) {
 }
 
 /* ------------------------------------------------------- padrao CadSuite --- */
-/* Blocos de estrutura ATR_* (familia ATR) disponiveis por padrao no perfil.
-   A chamada por nome da estrutura (ex.: ATRINT-EQ -> ATR) escolhe a variante
-   pela operacao: _I (Instalando/Realocando), _E (Manter/Existente),
-   _R (Remover), _S (Substituindo, com fallback _I). */
-function primsAtrBase() {
-  return [
-    { t: "poly", pts: [[7, 0], [0, 0]], closed: false },
-    { t: "poly", pts: [[8.5435, 0.300125], [8.5435, -0.300125]], closed: false },
-    { t: "poly", pts: [[8.029, 0.60025], [8.029, -0.60025]], closed: false },
-    { t: "poly", pts: [[7.5145, 0.900375], [7.5145, -0.900375]], closed: false },
-    { t: "poly", pts: [[7, 1.2005], [7, -1.2005]], closed: false },
-    { t: "circle", c: [7.494339, -0.018134], r: 1.604229163518223 },
-  ];
-}
-function primsAtrVariante(variante) {
-  const base = primsAtrBase();
-  if (variante === "R") {
-    base.push(
-      { t: "poly", pts: [[6.1, 1.5], [8.9, -1.5]], closed: false, color: "#ff6b6b", aci: 1 },
-      { t: "poly", pts: [[8.9, 1.5], [6.1, -1.5]], closed: false, color: "#ff6b6b", aci: 1 }
-    );
-  } else if (variante === "S") {
-    base.push(
-      { t: "poly", pts: [[7.2, 1.35], [8.2, -1.35]], closed: false, color: "#f59e0b", aci: 30 },
-      { t: "poly", pts: [[8.35, 0.3], [8.35, -0.9]], closed: false, color: "#f59e0b", aci: 30 }
-    );
-  }
-  return base;
-}
-const BLOCOS_ESTRUTURA_CADSUITE = {
-  ATR_I: { prims: primsAtrVariante("I") },
-  ATR_E: { prims: primsAtrVariante("E") },
-  ATR_R: { prims: primsAtrVariante("R") },
-  ATR_S: { prims: primsAtrVariante("S") },
-};
+/* Blocos de acessorios ATR_* e PR_* (padrao CadSuite NeoEnergia): a variante
+   sai da operacao do poste/campo, igual ao PosteCadService.BlocosAcessorios:
+   _I (Instalando/Substituindo/Realocando), _E (Existente/Manter), _R
+   (Removendo/retiradas). O CadSuite nao possui variantes _S. */
+const BLOCOS_ESTRUTURA_CADSUITE = BLOCOS_ACESSORIOS_CADSUITE;
 for (const [nome, def] of Object.entries(BLOCOS_ESTRUTURA_CADSUITE)) {
   if (!def.bbox) def.bbox = bboxPrimsBloco(normalizarPrimsBloco(def.prims));
 }
@@ -531,19 +502,41 @@ export function resolverBlocoPorNome(nome) {
   return b;
 }
 
+/* Regra de acessorio do CadSuite (PosteCadService.BlocosAcessorios):
+   - qualquer estrutura comeca com ATR -> familia ATR;
+   - PR exato, comeca com "PR-"/"PR " ou termina com " PR" -> familia PR. */
+export function familiaAcessorioCadSuite(codigoEstrutura) {
+  const t = upper(codigoEstrutura);
+  if (!t) return "";
+  if (t.startsWith("ATR")) return "ATR";
+  if (t === "PR" || t.startsWith("PR-") || t.startsWith("PR ") || t.endsWith(" PR")) return "PR";
+  return "";
+}
+
+function rotulosOperacaoBloco(operacao) {
+  const suf = sufixoOperacao(operacao) || "I";
+  if (suf === "S") return ["Substituindo", "Instalando"];
+  if (suf === "E") return ["Existente"];
+  if (suf === "R") return ["Removendo"];
+  return ["Instalando"];
+}
+
 /* Resolve bloco de ESTRUTURA pelo nome/codigo da estrutura, usando as regras
    de chamada do perfil global (ex.: ATRINT-EQ contem ATRINT -> familia ATR;
-   a variante I/E/R/S sai da operacao). Sem regra, cai na resolucao legada. */
+   a variante I/E/R sai da operacao) ou o mapeamento de acessorios ATR/PR do
+   CadSuite. Sem regra, cai na resolucao legada. */
 export function resolverBlocoEstrutura(codigoEstrutura, operacao) {
   const regra = resolverRegraChamada(codigoEstrutura, operacao);
   if (regra && regra.familia) {
-    const suf = sufixoOperacao(operacao) || "I";
-    const labels = suf === "S" ? ["Substituindo", "Instalando"]
-      : suf === "E" ? ["Existente"]
-      : suf === "R" ? ["Removendo"]
-      : ["Instalando"];
-    for (const label of labels) {
+    for (const label of rotulosOperacaoBloco(operacao)) {
       const bl = resolverBloco(regra.familia, label);
+      if (bl) return bl;
+    }
+  }
+  const familiaAcessorio = familiaAcessorioCadSuite(codigoEstrutura);
+  if (familiaAcessorio) {
+    for (const label of rotulosOperacaoBloco(operacao)) {
+      const bl = resolverBloco(familiaAcessorio, label);
       if (bl) return bl;
     }
   }
@@ -590,18 +583,96 @@ export function blocosEstruturaPoste(p) {
       if (!codigo) continue;
       const bl = resolverBlocoEstrutura(codigo, op);
       if (!bl) continue;
-      const chave = upper(bl.nome);
-      if (vistos.has(chave)) continue;
-      vistos.add(chave);
-      out.push({ codigo, operacao: op, bloco: bl });
+      const chaveBloco = upper(bl.nome);
+      if (vistos.has(chaveBloco)) continue;
+      vistos.add(chaveBloco);
+      out.push({ codigo, operacao: op, bloco: bl, chave: upper(codigo) });
     }
   };
-  add(p.estruturasInstalar, "I");
-  add(p.estruturasManter, "E");
-  add(p.estruturasRemover, "R");
-  add(p.estruturasRealoca, "I");
-  add(p.estruturasRealocarRemover, "R");
+  // Mesma ordem do CadSuite: estruturas principais do poste primeiro (sufixo
+  // pela operacao), depois instaladas/realocadas (_I) e retiradas (_R).
+  const opPoste = upper(p.operacao);
+  if (opPoste === "MANTER") {
+    add(p.estruturasManter, "E");
+    add(p.estruturasInstalar, "I");
+    add(p.estruturasRealoca, "I");
+    add(p.estruturasRemover, "R");
+    add(p.estruturasRealocarRemover, "R");
+  } else if (opPoste === "REMOVER") {
+    add(p.estruturasRemover, "R");
+    add(p.estruturasManter, "E");
+    add(p.estruturasInstalar, "I");
+    add(p.estruturasRealoca, "I");
+    add(p.estruturasRealocarRemover, "R");
+  } else {
+    add(p.estruturasInstalar, "I");
+    add(p.estruturasManter, "E");
+    add(p.estruturasRealoca, "I");
+    add(p.estruturasRemover, "R");
+    add(p.estruturasRealocarRemover, "R");
+  }
   return out;
+}
+
+/* Transformacao propria de uma estrutura do poste (rot em graus, dx/dy no
+   referencial local do poste). Fica em p.extras.estruturas para sobreviver a
+   snapshot/undo, JSON e XDATA. */
+export function chaveEstrutura(item) {
+  if (!item) return "";
+  if (typeof item === "string") return upper(item);
+  return upper(item.codigo || item.chave || (item.bloco && item.bloco.nome) || "");
+}
+
+export function transformEstruturaPoste(p, itemOuChave) {
+  const k = chaveEstrutura(itemOuChave);
+  const ex = p && p.extras && typeof p.extras === "object" ? p.extras : null;
+  const map = ex && ex.estruturas && typeof ex.estruturas === "object" ? ex.estruturas : null;
+  const t = k && map ? map[k] : null;
+  const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+  return { rot: num(t && t.rot), dx: num(t && t.dx), dy: num(t && t.dy) };
+}
+
+/* Posicao/rotacao efetivas da estrutura no desenho (mundo): o offset local
+   acompanha a rotacao do poste e a rotacao total = poste + rotacao propria. */
+export function transformEstruturaMundo(p, itemOuChave) {
+  const tr = transformEstruturaPoste(p, itemOuChave);
+  const rotP = ((Number(p && p.rotacao) || 0) * Math.PI) / 180;
+  const c = Math.cos(rotP), s = Math.sin(rotP);
+  return {
+    x: (Number(p && p.x) || 0) + tr.dx * c - tr.dy * s,
+    y: (Number(p && p.y) || 0) + tr.dx * s + tr.dy * c,
+    rot: (Number(p && p.rotacao) || 0) + tr.rot,
+    rotLocal: tr.rot, dx: tr.dx, dy: tr.dy,
+  };
+}
+
+export function definirTransformEstruturaPoste(p, itemOuChave, patch = {}) {
+  if (!p) return null;
+  const k = chaveEstrutura(itemOuChave);
+  if (!k) return null;
+  const atual = transformEstruturaPoste(p, k);
+  const normRot = (v) => {
+    let r = Number(v);
+    if (!Number.isFinite(r)) r = 0;
+    r = ((r % 360) + 360) % 360;
+    return Math.round(r * 10000) / 10000;
+  };
+  const round = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.round(n * 10000) / 10000 : 0;
+  };
+  const rot = patch.rot !== undefined ? normRot(patch.rot) : atual.rot;
+  const dx = patch.dx !== undefined ? round(patch.dx) : atual.dx;
+  const dy = patch.dy !== undefined ? round(patch.dy) : atual.dy;
+  if (!p.extras || typeof p.extras !== "object") p.extras = {};
+  if (!p.extras.estruturas || typeof p.extras.estruturas !== "object") p.extras.estruturas = {};
+  if (Math.abs(rot) < 1e-4 && Math.abs(dx) < 1e-4 && Math.abs(dy) < 1e-4) {
+    delete p.extras.estruturas[k];
+    if (!Object.keys(p.extras.estruturas).length) delete p.extras.estruturas;
+  } else {
+    p.extras.estruturas[k] = { rot, dx, dy };
+  }
+  return { rot, dx, dy };
 }
 
 /* ------------------------------------------------------- biblioteca ------- */

@@ -1136,6 +1136,7 @@ async function pjImportar(files) {
 function prjUI() {
   const on = PJ.on, a = PJ.aba || 'edi';
   const cria = $('#pjcria'); if (cria) { cria.hidden = on || !SEL; cria.disabled = !!(SEL && SEL.dados === undefined); }
+  const neo = $('#pjneocad'); if (neo) { neo.hidden = !SEL; neo.disabled = !!(SEL && SEL.dados === undefined); }
   $('#pjtabs').hidden = !on;
   for (const b of document.querySelectorAll('#pjtabs button')) b.classList.toggle('on', on && b.dataset.aba === a);
   $('#prjc').hidden = !on || a !== 'edi'; $('#arr').hidden = !on || a !== 'arr'; $('#pac').hidden = !on || a !== 'pac'; $('#prj').classList.toggle('prj-on', on);

@@ -283,6 +283,7 @@
                   <div class="prj-linha prj-area-botoes"><button class="p" id="pjret" type="button">Retângulo</button><button class="p" id="pjpol" type="button">Polígono</button><button id="pjcl" type="button" title="Remove a área selecionada e fecha o projeto">Limpar área</button></div>
                   <small id="pji">Escolha como selecionar a área e desenhe no mapa.</small>
                   <button class="p" id="pjcria" type="button" hidden>Criar projeto desta área</button>
+                  <button class="p" id="pjneocad" type="button" hidden title="Enviar a área marcada como base de fundo manipulável para o NeoCAD">Enviar para o NeoCAD</button>
                   <div class="prj-linha"><button id="pjsalva" type="button" title="Grava as edições, a área e as opções em um arquivo">Salvar projeto</button><button id="pjabre" type="button" title="Restaura um projeto salvo (NeoGrid ou CTWeb), inclusive a área">Abrir projeto</button><button id="pjestilos" type="button" title="Estilos, rótulos e blocos usados no desenho">Estilos</button></div>
                   <input type="file" id="pjarq" accept=".json,application/json" hidden>
                 </div>
@@ -799,10 +800,10 @@
                   <div class="ep-ribbon-group">
                     <div class="ep-ribbon-btns">
                       <button class="ep-edit-btn" data-ep-tool="select" type="button" title="Selecionar (V) — arraste no vazio para caixa de seleção" aria-label="Selecionar"><svg class="icon"><use href="#i-cursor"/></svg><span>Selecionar</span></button>
-                      <button class="ep-edit-btn" data-ep-tool="mover" type="button" title="Mover (M) — arraste um poste/elemento selecionado" aria-label="Mover"><svg class="icon"><use href="#i-move"/></svg><span>Mover</span></button>
+                      <button class="ep-edit-btn" data-ep-tool="mover" type="button" title="Mover (Ctrl+D): arraste, digite distância (m) na direção do mouse ou coordenada x,y (UTM)" aria-label="Mover"><svg class="icon"><use href="#i-move"/></svg><span>Mover</span></button>
                       <button class="ep-edit-btn" data-ep-tool="poste" type="button" title="Criar poste (P)" aria-label="Criar poste"><svg class="icon"><use href="#i-pole"/></svg><span>Poste</span></button>
-                      <button class="ep-edit-btn ep-tool-mt" data-ep-tool="cabo-mt" type="button" title="Criar cabo MT (C) — clique em dois postes" aria-label="Criar cabo MT"><svg class="icon"><use href="#i-cable-mt"/></svg><span>Cabo MT</span></button>
-                      <button class="ep-edit-btn ep-tool-bt" data-ep-tool="cabo-bt" type="button" title="Criar cabo BT (B) — clique em dois postes" aria-label="Criar cabo BT"><svg class="icon"><use href="#i-cable-bt"/></svg><span>Cabo BT</span></button>
+                      <button class="ep-edit-btn ep-tool-mt" data-ep-tool="cabo-mt" type="button" title="Criar cabo MT (C) — escolha o cabo e clique em dois postes" aria-label="Criar cabo MT"><svg class="icon"><use href="#i-cable-mt"/></svg><span>Cabo MT</span></button>
+                      <button class="ep-edit-btn ep-tool-bt" data-ep-tool="cabo-bt" type="button" title="Criar cabo BT (B) — escolha o cabo e clique em dois postes" aria-label="Criar cabo BT"><svg class="icon"><use href="#i-cable-bt"/></svg><span>Cabo BT</span></button>
                     </div>
                     <div class="ep-ribbon-cap">Rede</div>
                   </div>
@@ -885,6 +886,9 @@
                       <button class="ep-edit-btn" id="epBtnArruamento" type="button" title="Gerar arruamento OSM (polyline no DXF)" aria-label="Gerar arruamento"><svg class="icon"><use href="#i-road"/></svg><span>Arruamento</span></button>
                       <button class="ep-edit-btn" id="epBtnPonte" type="button" title="Ponte nanoCAD (monitorar DXF salvo)" aria-label="Ponte nanoCAD"><svg class="icon"><use href="#i-plug"/></svg><span>Ponte</span></button>
                       <button class="ep-edit-btn" id="epBtnDan" type="button" title="DAN — selecione duas linhas/cabos para ver o arco com o ângulo (e exibir angulação dos postes)" aria-label="DAN — medir ângulo entre linhas"><svg class="icon"><use href="#i-crosshair"/></svg><span>DAN ∠</span></button>
+                      <button class="ep-edit-btn" id="epBtnMoverBase" type="button" title="Mover a base capturada do mapa operacional (arraste no desenho; Enter/Esc encerra)" aria-label="Mover base do mapa"><svg class="icon"><use href="#i-move"/></svg><span>Mover base</span></button>
+                      <button class="ep-edit-btn" id="epBtnAtribuirPoste" type="button" title="Atribuir postes da base capturada aos postes do desenho para ajustar posição/rotação/escala da base" aria-label="Atribuir poste da base"><svg class="icon"><use href="#i-pole"/></svg><span>Atribuir poste</span></button>
+                      <button class="ep-edit-btn" id="epBtnRemoverBase" type="button" title="Remover a base capturada do mapa deste projeto" aria-label="Remover base do mapa"><svg class="icon"><use href="#i-trash"/></svg><span>Remover base</span></button>
                     </div>
                     <div class="ep-ribbon-cap">Mapa e medição</div>
                   </div>
@@ -960,8 +964,41 @@
                     <option value="osm">Ruas (OSM)</option>
                   </select>
                   <label title="Opacidade do mapa"><svg class="icon icon-sm"><use href="#i-eye"/></svg><input type="range" id="epMapOpacity" min="0" max="100" value="60"><span id="epMapOpacityVal">60%</span></label>
-                  <label title="Base operacional do NeoGrid (postes, BT, MT)"><input type="checkbox" id="epBaseOn"><svg class="icon icon-sm"><use href="#i-database"/></svg></label>
+                  <label title="Base operacional do NeoGrid (postes, equipamentos, BT, MT)"><input type="checkbox" id="epBaseOn"><svg class="icon icon-sm"><use href="#i-database"/></svg></label>
+                  <label title="Base capturada do mapa operacional (mostrar/ocultar)"><input type="checkbox" id="epBaseCapOn" checked><svg class="icon icon-sm"><use href="#i-image"/></svg></label>
                   <label title="Opacidade da base"><svg class="icon icon-sm"><use href="#i-layers"/></svg><input type="range" id="epBaseOpacity" min="0" max="100" value="55"><span id="epBaseOpacityVal">55%</span></label>
+                  <div class="ep-rotulos-wrap" id="epBaseRotulosWrap">
+                    <button class="ep-rotulos-btn" id="epBtnBaseRotulos" type="button" title="Escolher quais rótulos aparecem na base de fundo (postes e equipamentos)" aria-haspopup="true" aria-expanded="false"><svg class="icon icon-sm"><use href="#i-tag"/></svg><span>Rótulos</span><span class="ep-rotulos-caret" aria-hidden="true">▾</span></button>
+                    <div class="ep-rotulos-pop" id="epBaseRotulosPop" role="dialog" aria-label="Rótulos da base de fundo" hidden>
+                      <label class="ep-rotulos-master"><input type="checkbox" id="epBaseRotulos" checked> <b>Mostrar rótulos da base</b></label>
+                      <div class="ep-rotulos-cols">
+                        <fieldset class="ep-rotulos-group">
+                          <legend>Postes</legend>
+                          <label><input type="checkbox" data-base-campo="postes" value="id"> Nº do poste</label>
+                          <label><input type="checkbox" data-base-campo="postes" value="barramento"> Barramento</label>
+                          <label><input type="checkbox" data-base-campo="postes" value="tipo"> Tipo</label>
+                          <label><input type="checkbox" data-base-campo="postes" value="material"> Material</label>
+                          <label><input type="checkbox" data-base-campo="postes" value="altura"> Altura (m)</label>
+                          <label><input type="checkbox" data-base-campo="postes" value="esforco"> Esforço (daN)</label>
+                          <label><input type="checkbox" data-base-campo="postes" value="angulo"> Ângulo</label>
+                        </fieldset>
+                        <fieldset class="ep-rotulos-group">
+                          <legend>Equipamentos</legend>
+                          <label><input type="checkbox" data-base-campo="inst" value="tipo"> Tipo / sigla</label>
+                          <label><input type="checkbox" data-base-campo="inst" value="id"> Nº do equipamento</label>
+                          <label><input type="checkbox" data-base-campo="inst" value="placa"> Placa</label>
+                          <label><input type="checkbox" data-base-campo="inst" value="barramento"> Barramento</label>
+                          <label><input type="checkbox" data-base-campo="inst" value="kva"> Potência (kVA)</label>
+                          <label><input type="checkbox" data-base-campo="inst" value="posteId"> Poste vinculado</label>
+                          <label><input type="checkbox" data-base-campo="inst" value="angulo"> Ângulo</label>
+                        </fieldset>
+                      </div>
+                      <div class="ep-rotulos-acoes">
+                        <button class="ep-btn small" id="epBaseRotulosPadrao" type="button">Restaurar padrão</button>
+                        <button class="ep-btn small primary" id="epBaseRotulosOk" type="button">Fechar</button>
+                      </div>
+                    </div>
+                  </div>
                   <button class="ep-fundo-btn" id="epBtnFundo" type="button" title="Alternar fundo claro/escuro" aria-label="Alternar fundo claro/escuro"><svg class="icon icon-sm"><use id="epFundoIcon" href="#i-moon"/></svg></button>
                 </div>
                 <div class="ep-rotate-hud hidden" id="epRotateHud">

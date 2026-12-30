@@ -4,6 +4,8 @@
 import { S } from "./estado.js";
 import { utmParaLatLon, latLonParaUtm } from "./mapa.js";
 import { geoConfig, utmDeDesenho, desenhoDeUtm } from "./geo.js";
+import { classificarEquipamento } from "./base-capturada.js";
+export { classificarEquipamento };
 
 let carregando = null;
 
@@ -51,6 +53,11 @@ function pontoUtm(lat, lon, zona, sul) {
   return Number.isFinite(x) && Number.isFinite(y) ? [x, y] : null;
 }
 
+function numeroBase(valor) {
+  const n = Number(String(valor == null ? "" : valor).trim().replace(",", "."));
+  return Number.isFinite(n) ? n : 0;
+}
+
 export async function carregarBaseFundo(force = false) {
   const projeto = S.projeto;
   if (!projeto) throw new Error("Analise o projeto antes de usar a base de fundo.");
@@ -66,8 +73,8 @@ export async function carregarBaseFundo(force = false) {
   const sul = String(cfg.hemisferio || "S").toUpperCase() !== "N";
 
   carregando = (async () => {
-    const resultado = { postes: [], bt: [], mt: [], total: 0, projetoRevisao: 0 };
-    for (const type of ["poste", "bt", "mt"]) {
+    const resultado = { postes: [], bt: [], mt: [], inst: [], total: 0, projetoRevisao: 0 };
+    for (const type of ["poste", "bt", "mt", "inst"]) {
       const store = library.get(type);
       if (!store || !store.stats?.count) continue;
       let indices = [];
@@ -87,7 +94,7 @@ export async function carregarBaseFundo(force = false) {
           const xy = pontoUtm(pt[0], pt[1], zona, sul);
           if (!xy) continue;
           const dl = desenhoDeUtm(projeto, xy[0], xy[1]);
-          const barramento = String(store.field(row, ["DE_BARRAMENTO", "DE_BARRAMEN", "BARRAMENTO"]) || "").trim();
+          const barramento = String(store.field(row, ["DE_BARRAMEN", "DE_BARRAMENTO", "BARRAMENTO"]) || "").trim();
           const id = String(store.field(row, ["NU_PG_ID", "NU_POSTE", "ID"]) || "").trim();
           resultado.postes.push({
             x: dl[0], y: dl[1], lat: pt[0], lon: pt[1], utmX: xy[0], utmY: xy[1],
@@ -95,6 +102,26 @@ export async function carregarBaseFundo(force = false) {
             altura: String(store.field(row, ["NU_ALTURA"]) || "").trim(),
             esforco: String(store.field(row, ["NU_ESFORCO"]) || "").trim(),
             tipo: String(store.field(row, ["TIPO_PG", "CD_TIPO_PG_DESC"]) || "").trim(),
+            material: String(store.field(row, ["MATERIAL", "CD_INDD_MATERIAL_PG_DESC"]) || "").trim(),
+            angulo: numeroBase(store.field(row, ["NU_ANGULO"])),
+          });
+        } else if (type === "inst") {
+          const pt = store.getPoint?.(index);
+          if (!pt) continue;
+          const xy = pontoUtm(pt[0], pt[1], zona, sul);
+          if (!xy) continue;
+          const dl = desenhoDeUtm(projeto, xy[0], xy[1]);
+          const tipo = String(store.field(row, ["TIPO_INSTA", "NU_TIPO_INSTALACAO_MT_ID_DESC", "TIPO_SIGLA"]) || "").trim();
+          const sigla = String(store.field(row, ["TIPO_SIGLA"]) || "").trim();
+          const id = String(store.field(row, ["NU_INSTALA", "NU_INSTALACAO_MT_ID", "NU_INSTALACAO_BT_ID", "ID"]) || "").trim();
+          const placa = String(store.field(row, ["DE_PLACA", "PLACA"]) || "").trim();
+          const posteId = String(store.field(row, ["NU_PG_ID", "NU_POSTE"]) || "").trim();
+          const kva = String(store.field(row, ["KVA_TOTAL", "POTENCIA"]) || "").trim();
+          resultado.inst.push({
+            x: dl[0], y: dl[1], lat: pt[0], lon: pt[1], utmX: xy[0], utmY: xy[1],
+            id, placa, tipo, sigla, kva, kind: classificarEquipamento(tipo || sigla), posteId,
+            angulo: numeroBase(store.field(row, ["NU_ANGULO"])),
+            barramento: "",
           });
         } else {
           const rings = store.getGeometry?.(index) || [];
@@ -112,7 +139,20 @@ export async function carregarBaseFundo(force = false) {
         }
       }
     }
-    resultado.total = resultado.postes.length + resultado.bt.length + resultado.mt.length;
+    const postePorId = new Map();
+    for (const p of resultado.postes) {
+      const chave = String(p.id || "").trim().toUpperCase();
+      if (chave) postePorId.set(chave, p);
+    }
+    for (const e of resultado.inst) {
+      const p = e.posteId ? postePorId.get(String(e.posteId).trim().toUpperCase()) : null;
+      if (p) {
+        e.barramento = p.barramento || "";
+        if (!e.angulo && p.angulo) e.angulo = p.angulo;
+      }
+    }
+    resultado.total = resultado.postes.length + resultado.inst.length + resultado.bt.length + resultado.mt.length;
+    resultado.rev = (S._baseSeq = (S._baseSeq || 0) + 1);
     return resultado;
   })();
 

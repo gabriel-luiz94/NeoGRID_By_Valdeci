@@ -8,13 +8,18 @@ import {
   criarPoste, criarTrecho, clonarDados, snapshotsIguais,
 } from "./analise.js";
 import { descricaoFinal } from "./catalogo.js";
-import { anotacaoPoste, anotacaoCabo, bboxAnotacao, bboxAnotacaoCabo, contextoAnotacoesCabos, ANOT, larguraTexto } from "./anotacao.js";
+import { anotacaoPoste, anotacaoCabo, bboxAnotacao, bboxAnotacaoCabo, contextoAnotacoesCabos, ANOT, larguraTexto, segmentoAcertaCaixa } from "./anotacao.js";
 import { normalizarEstilo, normalizarHalign, normalizarValign } from "./texto.js";
 import { normalizarCor, parametrosCor } from "./cores.js";
 import { resolverBlocoPoste } from "./blocos-usuario.js";
 import {
   pontosTrechoProjeto, sincronizarAncoragensBT, pontosCaboNovo, marcarPontaManual, pontaManual,
+  posicaoPosteRemovido, posicaoPosteInstalado, definirPosicaoBlocoLivre,
+  trocarPosteCoordenadaPoste, coordenadaPosteRemovida, pontaTrechoAcompanhaCoordenada,
 } from "./ancoragem.js";
+import {
+  calcularDeslocamentoPorDirecoes, criarPrimsSetaDeslocamento, criarPrimTextoDeslocamento,
+} from "./deslocamento.js";
 
 const CAMPOS_T = ["rede", "origem", "destino", "operacao", "condutor", "fases", "condutorRemover",
   "fasesRemover", "metragem", "metragemRemover", "textoOriginal", "distanciaGps", "distanciaTrena",
@@ -81,14 +86,22 @@ export function resetarEditor() {
   ed.arrastandoCercaAnot = null;
   ed.dxfSel = null;
   ed.arrastandoRemovido = null;
+  ed.arrastandoEstrutura = null;
   ed.textoSelecionado = null;
   ed.textoDrag = null;
   ed.pendenteCabo = null;
+  ed.reancorarCabo = null;
+  ed.caboConfig = null;
+  ed.cabosCfg = { MT: null, BT: null };
   ed.pendenteDesenho = null;
   ed.espacoAtivo = "modelo";
   ed.viewsPorEspaco = {};
   ed.transacao = null;
   ed.desenhoExtra = [];
+  ed.moverCAD = null;
+  ed.deslocandoPoste = null;
+  ed.movendoBase = null;
+  ed.atribuindoPoste = null;
   if (S.projeto) {
     ed.historico = [{ desc: "Carga inicial", snap: snapshotEditavel(S.projeto) }];
     ed.histIdx = 0;
@@ -253,10 +266,11 @@ export function criarPosteEditor(x, y, opts = {}) {
   return p;
 }
 
-function condutorPadraoRede(rede) {
+export function condutorPadraoRede(rede) {
+  const r = String(rede || "MT").toUpperCase() === "BT" ? "BT" : "MT";
   const freq = new Map();
   for (const t of S.projeto?.trechos || []) {
-    if (t.rede !== rede) continue;
+    if (t.rede !== r) continue;
     const c = String(t.condutor || "").trim();
     if (c) freq.set(c, (freq.get(c) || 0) + 1);
   }
@@ -265,25 +279,128 @@ function condutorPadraoRede(rede) {
   return melhor;
 }
 
-export function criarCaboEditor(rede, origemNum, destinoNum, refs = {}) {
+export function normalizarConfigCabo(rede, config = {}) {
+  const r = String(rede || "MT").toUpperCase() === "BT" ? "BT" : "MT";
+  const cfg = config && typeof config === "object" ? config : {};
+  const operacoes = ["Instalando", "Removendo", "Existente", "Realocando", "Substituindo"];
+  const operacao = operacoes.includes(cfg.operacao) ? cfg.operacao : "Instalando";
+  let descricoes = [];
+  if (Array.isArray(cfg.descricoes)) {
+    descricoes = cfg.descricoes.map((d) => String(d ?? "").trim()).filter(Boolean);
+  } else if (cfg.descricao != null) {
+    const d = String(cfg.descricao).trim();
+    if (d) descricoes = [d];
+  }
+  const retira = operacao === "Realocando" || operacao === "Substituindo";
+  const descricaoRemover = retira ? String(cfg.descricaoRemover ?? "").trim() : "";
+  const escalaRaw = parseFloat(String(cfg.escalaAnotacao ?? "1").replace(",", "."));
+  const escalaAnotacao = Number.isFinite(escalaRaw) ? Math.max(0.25, Math.min(4, escalaRaw)) : 1;
+  return { rede: r, operacao, descricoes, descricaoRemover, escalaAnotacao };
+}
+
+export function configCaboPadrao(rede) {
+  const r = String(rede || "MT").toUpperCase() === "BT" ? "BT" : "MT";
+  const cond = condutorPadraoRede(r);
+  const auto = cond ? descricaoFinal(cond, r, "") : { descricao: "", mapeamento: "manual" };
+  return normalizarConfigCabo(r, { descricoes: auto.descricao ? [auto.descricao] : [] });
+}
+
+export function criarCaboEditor(rede, origemNum, destinoNum, refs = {}, dados = {}) {
   if (!S.projeto) return null;
+  const r = String(rede || "MT").toUpperCase() === "BT" ? "BT" : "MT";
   const a = acharPoste(origemNum), b = acharPoste(destinoNum);
   if (!a || !b || a.numero === b.numero) return null;
   const comp = Math.hypot(a.x - b.x, a.y - b.y);
   if (comp < 0.01) return null;
-  const cond = condutorPadraoRede(rede);
-  const auto = cond ? descricaoFinal(cond, rede, "") : { descricao: "", mapeamento: "manual" };
-  const pts = pontosCaboNovo(rede, a, b, S.projeto, refs || {}) || [[a.x, a.y], [b.x, b.y]];
+  const cfg = dados && typeof dados === "object" ? dados : {};
+  const operacoes = ["Instalando", "Removendo", "Existente", "Realocando", "Substituindo"];
+  const operacao = operacoes.includes(cfg.operacao) ? cfg.operacao : "Instalando";
+  const cond = cfg.condutor !== undefined ? String(cfg.condutor || "").trim() : condutorPadraoRede(r);
+  const fases = String(cfg.fases || "").trim();
+  const auto = cond ? descricaoFinal(cond, r, fases) : { descricao: "", mapeamento: "manual" };
+  const primeiraDesc = Array.isArray(cfg.descricoes) ? cfg.descricoes[0] : undefined;
+  const descricaoCfg = String((cfg.descricao ?? primeiraDesc) ?? "").trim();
+  const descricao = descricaoCfg || auto.descricao;
+  let mapeamento = "manual";
+  if (auto.descricao === descricao && auto.mapeamento === "exato") mapeamento = "exato";
+  else if (descricao === cond && auto.mapeamento === "original") mapeamento = "original";
+  else if (auto.descricao === descricao && auto.mapeamento === "original") mapeamento = "original";
+  const retira = operacao === "Realocando" || operacao === "Substituindo";
+  const descricaoRemover = retira ? String(cfg.descricaoRemover ?? "").trim() : "";
+  const escalaRaw = parseFloat(String(cfg.escalaAnotacao ?? "").replace(",", "."));
+  const escalaAnotacao = Number.isFinite(escalaRaw) ? Math.max(0.25, Math.min(4, escalaRaw)) : 1;
+  const avisoCondutor = (descricaoCfg && descricao !== auto.descricao) ? "" : (auto.aviso || "");
+  const pts = pontosCaboNovo(r, a, b, S.projeto, refs || {}) || [[a.x, a.y], [b.x, b.y]];
   const t = criarTrecho({
-    rede, origem: a.numero, destino: b.numero, operacao: "Instalando",
-    condutor: cond, fases: "", metragem: Math.max(1, Math.round(comp)),
+    rede: r, origem: a.numero, destino: b.numero, operacao,
+    condutor: cond, fases, metragem: Math.max(1, Math.round(comp)),
     fonte: "EDITOR", inicio: pts[0], fim: pts[1],
-    descricao: auto.descricao, mapeamento: auto.mapeamento, avisoCondutor: auto.aviso || "",
+    descricao, descricaoRemover, mapeamento, avisoCondutor,
+    escalaAnotacao,
   });
   S.projeto.trechos.push(t);
   sincronizarAncoragensBT(S.projeto);
   revalidarEstruturas(S.projeto);
   return t;
+}
+
+/* Cria um cabo por descricao escolhida no modal (varias redes no mesmo vao). */
+export function criarCabosEditor(rede, origemNum, destinoNum, refs = {}, config = {}) {
+  if (!S.projeto) return [];
+  const cfg = normalizarConfigCabo(rede, config);
+  const descricoes = cfg.descricoes.length ? cfg.descricoes : [""];
+  const criados = [];
+  for (const desc of descricoes) {
+    const t = criarCaboEditor(cfg.rede, origemNum, destinoNum, refs, {
+      operacao: cfg.operacao,
+      descricao: desc,
+      descricaoRemover: cfg.descricaoRemover,
+      escalaAnotacao: cfg.escalaAnotacao,
+    });
+    if (t) criados.push(t);
+  }
+  return criados;
+}
+
+/* Reancora uma ponta do cabo em outro poste (MT/BT no ponto do meio do
+   poste). Usado pelo menu de contexto "Desancorar rede" do poste e do cabo. */
+export function reancorarCaboEditor(idx, lado, alvoNum, alvoPonto) {
+  if (!S.projeto) return false;
+  const t = S.projeto.trechos[idx];
+  if (!t || !alvoPonto) return false;
+  const px = Number(alvoPonto[0]), py = Number(alvoPonto[1]);
+  if (!Number.isFinite(px) || !Number.isFinite(py)) return false;
+  const ladoNorm = lado === "fim" ? "fim" : "inicio";
+  if (ladoNorm === "inicio") { t.origem = alvoNum; t.inicio = [px, py]; }
+  else { t.destino = alvoNum; t.fim = [px, py]; }
+  if (t.extras && typeof t.extras === "object") {
+    if (ladoNorm === "inicio") delete t.extras.btInicioManual;
+    else delete t.extras.btFimManual;
+  }
+  t.anotacaoOriginal = false;
+  t.anotacaoPos = null;
+  t.anotacaoOffset = null;
+  t.anotacaoBBox = null;
+  recalcularMetragem(t);
+  sincronizarAncoragensBT(S.projeto);
+  revalidarEstruturas(S.projeto);
+  return true;
+}
+
+/* Leva o bloco "removendo" de um poste em substituicao para o ponto central
+   (coordenada) do poste. */
+/* Troca qual bloco ocupa o ponto de coordenada (ponto preto) no poste em
+   Substituir: o bloco que esta na coordenada vai para o lugar do bloco livre
+   (e vice-versa). O bloco livre continua com movimentacao independente. */
+export function trocarPosteCoordenada(numero, ctx) {
+  if (!S.projeto) return false;
+  let ok = false;
+  executar(`Trocar poste da coordenada P${numero}`, () => {
+    const p = S.projeto.postes.find((q) => q && q.numero === numero);
+    if (!p) return;
+    ok = trocarPosteCoordenadaPoste(p);
+  }, ctx);
+  return ok;
 }
 
 export function removerSelecionados() {
@@ -315,19 +432,44 @@ export function moverPostesComBase(snapBase, numeros, dx, dy) {
   for (const p of S.projeto.postes) {
     if (set.has(p.numero)) {
       deslocaAnot(p);
+      // Em Substituir, o bloco livre tem posicao propria: materializa o
+      // removendo antes de mover o poste da coordenada (quando o instalando e
+      // o da coordenada) para que o bloco livre nao seja arrastado junto.
+      if (p.operacao === "Substituir" && !coordenadaPosteRemovida(p)
+        && !(Array.isArray(p.blocoRemovidoPos) && p.blocoRemovidoPos.length === 2)) {
+        const rem = posicaoPosteRemovido(p);
+        if (rem) p.blocoRemovidoPos = [Math.round(rem[0] * 100) / 100, Math.round(rem[1] * 100) / 100];
+      }
       p.x += dx; p.y += dy;
     }
   }
+  const postesPorNum = new Map(S.projeto.postes.map((p) => [p.numero, p]));
   for (const t of S.projeto.trechos) {
-    const toca = set.has(t.origem) || set.has(t.destino);
-    if (!toca) continue;
+    const tocaIni = set.has(t.origem), tocaFim = set.has(t.destino);
+    if (!tocaIni && !tocaFim) continue;
     deslocaAnot(t);
-    if (set.has(t.origem) && t.inicio) t.inicio = [t.inicio[0] + dx, t.inicio[1] + dy];
-    if (set.has(t.destino) && t.fim) t.fim = [t.fim[0] + dx, t.fim[1] + dy];
+    const posteIni = postesPorNum.get(t.origem), posteFim = postesPorNum.get(t.destino);
+    const iniAcompanha = !posteIni || pontaTrechoAcompanhaCoordenada(t, posteIni);
+    const fimAcompanha = !posteFim || pontaTrechoAcompanhaCoordenada(t, posteFim);
+    if (tocaIni && t.inicio && iniAcompanha) t.inicio = [t.inicio[0] + dx, t.inicio[1] + dy];
+    if (tocaFim && t.fim && fimAcompanha) t.fim = [t.fim[0] + dx, t.fim[1] + dy];
     recalcularMetragem(t);
   }
   sincronizarAncoragensBT(S.projeto);
   revalidarEstruturas(S.projeto);
+}
+
+/* Move postes/trechos por um deslocamento absoluto preservando o snapshot atual
+   (usado pelo Mover numerico/coordenada). */
+export function moverPostesDelta(numeros, dx, dy) {
+  if (!S.projeto || !S.projeto.postes) return false;
+  const lista = Array.from(new Set((numeros || []).map(Number).filter((n) => Number.isFinite(n))));
+  if (!lista.length) return false;
+  const ddx = Number(dx), ddy = Number(dy);
+  if (!Number.isFinite(ddx) || !Number.isFinite(ddy) || Math.hypot(ddx, ddy) < 1e-9) return false;
+  const snap = snapshotEditavel(S.projeto);
+  moverPostesComBase(snap, lista, ddx, ddy);
+  return true;
 }
 
 function dadosPoste(p) {
@@ -564,7 +706,9 @@ export function deslocarParalelo(dist, lado = 1) {
     d.fonte = "EDITOR";
     d.guid = ""; d.anotacaoOriginal = false; d.anotacaoPos = null; d.anotacaoBBox = null;
     const copia = criarTrecho(d);
-    if (String(copia.rede || "").toUpperCase() === "BT") marcarPontaManual(copia, "ambas");
+    // O offset cria um cabo paralelo com pontas proprias (MT ou BT): marca as
+    // duas pontas como manuais para nao voltarem ao centro/ancora do poste.
+    marcarPontaManual(copia, "ambas");
     S.projeto.trechos.push(copia);
     criados++;
   }
@@ -644,7 +788,7 @@ function obstaculosAnotacao() {
     const bl = blocoOficial(p);
     const bb = (bl && bl.bbox) || [-2, -1.75, 2, 1.75];
     const r = bboxRotacionado(bb, p.x, p.y, p.rotacao || 0);
-    lista.push({ x1: r.x1 - 0.3, y1: r.y1 - 0.3, x2: r.x2 + 0.3, y2: r.y2 + 0.3 });
+    lista.push({ x1: r.x1 - 0.3, y1: r.y1 - 0.3, x2: r.x2 + 0.3, y2: r.y2 + 0.3, poste: p.numero });
   }
   const addDesenho = (ents) => {
     for (const ent of ents || []) {
@@ -669,7 +813,7 @@ export function organizarAnotacoes() {
   const colocadas = [];
   let total = 0;
   const caixaComFolga = (b, f = 0.35) => ({ x1: b.x1 - f, y1: b.y1 - f, x2: b.x2 + f, y2: b.y2 + f });
-  const pontuar = (box, custoExtra) => {
+  const pontuar = (box, custoExtra, an = null, posteNum = null) => {
     let score = custoExtra;
     const cx = caixaComFolga(box, 0.2);
     for (const ob of obstaculos) {
@@ -679,6 +823,20 @@ export function organizarAnotacoes() {
     for (const ob of colocadas) {
       const a = areaIntersec(cx, ob);
       if (a > 0) score += a * 60 + 8;
+    }
+    if (an) {
+      const segs = [];
+      if (an.guia) segs.push(an.guia);
+      for (const seg of an.guiaConexoes || []) segs.push(seg);
+      for (const seg of segs) {
+        for (const ob of obstaculos) {
+          if (ob.poste != null && ob.poste === posteNum) continue;
+          if (segmentoAcertaCaixa(seg.x1, seg.y1, seg.x2, seg.y2, ob)) score += 14;
+        }
+        for (const ob of colocadas) {
+          if (segmentoAcertaCaixa(seg.x1, seg.y1, seg.x2, seg.y2, ob)) score += 35;
+        }
+      }
     }
     return score;
   };
@@ -705,7 +863,7 @@ export function organizarAnotacoes() {
       const an = anotacaoPoste(p, { ...ctxBase, pos: [cand.cx, cand.cy] });
       const box = bboxAnotacao(an);
       if (!box) continue;
-      const score = pontuar(box, cand.custoExtra) + Math.hypot(cand.cx - p.x, cand.cy - p.y) * 0.08;
+      const score = pontuar(box, cand.custoExtra, an, p.numero) + Math.hypot(cand.cx - p.x, cand.cy - p.y) * 0.08;
       if (score < melhorScore) { melhorScore = score; melhor = { box, centro: [cand.cx, cand.cy], custoExtra: cand.custoExtra }; }
     }
     if (melhor) {
@@ -755,7 +913,7 @@ export function organizarAnotacoes() {
       if (!an) continue;
       const box = bboxAnotacaoCabo(an);
       if (!box) continue;
-      const score = pontuar(box, cand.custoExtra) + Math.hypot(cand.x - base[0], cand.y - base[1]) * 0.05;
+      const score = pontuar(box, cand.custoExtra, an, null) + Math.hypot(cand.x - base[0], cand.y - base[1]) * 0.05;
       if (score < melhorScore) { melhorScore = score; melhor = { box, pos: [cand.x, cand.y] }; }
     }
     if (melhor) {
@@ -916,6 +1074,65 @@ export function adicionarEntidadeDesenho(ent) {
   S.projeto.desenho.push(ent);
   S.projeto._desenhoRev = (S.projeto._desenhoRev || 0) + 1;
   return ent;
+}
+
+/* Seta de deslocamento do poste (LWPOLYLINE com haste + ponta em V) e o
+   MTEXT vermelho da metragem. Ficam no desenho do usuario para acompanhar
+   selecao, undo/redo, JSON e exportacao DXF. */
+export function criarEntidadeSetaDeslocamento(inicio, fim, opts = {}) {
+  const prims = criarPrimsSetaDeslocamento(inicio, fim, opts);
+  if (!prims.length) return null;
+  const ent = entidadeUsuario("LWPOLYLINE", prims);
+  ent.camada = "DESENHO";
+  ent.origemUsuario = "deslocamentoPoste";
+  if (opts.meta && typeof opts.meta === "object") ent.deslocamentoPoste = Object.assign({}, opts.meta);
+  return ent;
+}
+export function criarEntidadeMtextDeslocamento(passo, opts = {}) {
+  const pr = criarPrimTextoDeslocamento(passo, opts);
+  if (!pr) return null;
+  const ent = entidadeUsuario("MTEXT", [pr]);
+  ent.camada = "DESENHO";
+  ent.origemUsuario = "deslocamentoPoste";
+  if (opts.meta && typeof opts.meta === "object") ent.deslocamentoPoste = Object.assign({}, opts.meta);
+  return ent;
+}
+
+/* Desloca somente o bloco livre (instalando ou removendo) de um poste em
+   Substituir pelas direcoes informadas e cria, para cada direcao, uma seta e
+   um MTEXT com a metragem em vermelho (ACI 1). */
+export function deslocarBlocoLivrePoste(numero, papel, direcoes, ctx) {
+  if (!S.projeto) return null;
+  let resultado = null;
+  executar(`Deslocar poste P${numero}`, () => {
+    const p = S.projeto.postes.find((q) => q && q.numero === Number(numero));
+    if (!p || p.operacao !== "Substituir") return;
+    const papelNorm = papel === "instalado" ? "instalado" : "removido";
+    const pos0 = papelNorm === "instalado" ? posicaoPosteInstalado(p) : posicaoPosteRemovido(p);
+    if (!pos0) return;
+    const calc = calcularDeslocamentoPorDirecoes(pos0, direcoes);
+    if (!calc.ok || !calc.passos.length) return;
+    if (!definirPosicaoBlocoLivre(p, papelNorm, calc.fim[0], calc.fim[1])) return;
+    if (!Array.isArray(S.projeto.desenho)) S.projeto.desenho = [];
+    const criadas = [];
+    for (const passo of calc.passos) {
+      const meta = {
+        numero: p.numero, papel: papelNorm, indice: passo.indice,
+        direcao: passo.direcao, distancia: passo.distancia, angulo: passo.angulo,
+      };
+      const seta = criarEntidadeSetaDeslocamento(passo.inicio, passo.fim, { cor: 1, meta });
+      const texto = criarEntidadeMtextDeslocamento(passo, { cor: 1, meta });
+      if (seta) { S.projeto.desenho.push(seta); criadas.push(seta); }
+      if (texto) { S.projeto.desenho.push(texto); criadas.push(texto); }
+    }
+    S.projeto._desenhoRev = (S.projeto._desenhoRev || 0) + 1;
+    resultado = {
+      posteNumero: p.numero, posteId: p.id, papel: papelNorm,
+      pos0: pos0.slice(), posFim: calc.fim.slice(), delta: calc.delta.slice(),
+      passos: calc.passos.slice(), entidades: criadas,
+    };
+  }, ctx);
+  return resultado;
 }
 
 /* ------------------------------------------------- arruamento editavel ---- */
