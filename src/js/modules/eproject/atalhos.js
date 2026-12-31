@@ -18,6 +18,7 @@ export const ACOES_ATALHO = [
   { id: "circulo", label: "Desenhar circulo", padrao: "Ctrl+Shift+C" },
   { id: "arco", label: "Desenhar arco", padrao: "Ctrl+Shift+A" },
   { id: "ajuda", label: "Abrir guia rapido", padrao: "F1" },
+  { id: "salvar", label: "Salvar projeto (autosave)", padrao: "Ctrl+S" },
   { id: "desfazer", label: "Desfazer", padrao: "Ctrl+Z" },
   { id: "refazer", label: "Refazer", padrao: "Ctrl+Y" },
   { id: "copiar", label: "Copiar selecao", padrao: "Ctrl+C" },

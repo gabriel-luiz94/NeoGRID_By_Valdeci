@@ -4,7 +4,7 @@
 import BLOCOS_CADSUITE from "./blocos-template.js";
 import { ehCamadaRede } from "./dxf.js";
 import { resolverBlocoPoste, mapaBlocosEfetivo } from "./blocos-usuario.js";
-import { sincronizarAncoragensBT } from "./ancoragem.js";
+import { sincronizarAncoragensBT, pontosTrechoProjeto } from "./ancoragem.js";
 import { serializarBaseCapturada, baseCapturadaDeJson } from "./base-capturada.js";
 import {
   descricaoFinal, sugerirEstruturas, apontarDivergencias,
@@ -706,6 +706,51 @@ export function resumo(projeto) {
     erros: cont.erro || 0,
     avisos: (cont.aviso || 0) + projeto.avisos.length,
     infos: cont.info || 0,
+  };
+}
+
+function listaComConteudo(v) {
+  return Array.isArray(v) && v.some((x) => x != null && String(x).trim() !== "");
+}
+
+/* Indicadores do projeto para o rodapé do app:
+   - extensão total (soma das metragens dos trechos, com fallback geométrico);
+   - postes projetados (Instalar/Substituir);
+   - postes alterados (Remover, ou existentes com estruturas instalando/removendo/realocando);
+   - postes sem alteração (existentes/Manter sem instalação/remoção/realocação de estrutura). */
+export function resumoStatusProjeto(projeto) {
+  const postes = Array.isArray(projeto && projeto.postes) ? projeto.postes : [];
+  const trechos = Array.isArray(projeto && projeto.trechos) ? projeto.trechos : [];
+  let extensaoM = 0;
+  for (const t of trechos) {
+    if (!t) continue;
+    const m = Number(t.metragem);
+    if (Number.isFinite(m) && m > 0) { extensaoM += m; continue; }
+    const pts = pontosTrechoProjeto(t, projeto);
+    if (!pts) continue;
+    const d = Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]);
+    if (Number.isFinite(d) && d > 0) extensaoM += d;
+  }
+  let postesProjetados = 0, postesAlterados = 0, postesSemAlteracao = 0;
+  for (const p of postes) {
+    if (!p) continue;
+    const op = normalizarOperacaoPoste(p.operacao);
+    if (op === "Instalar" || op === "Substituir") { postesProjetados++; continue; }
+    if (op === "Remover") { postesAlterados++; continue; }
+    const alteraEstrutura = listaComConteudo(p.estruturasInstalar)
+      || listaComConteudo(p.estruturasRemover)
+      || listaComConteudo(p.estruturasRealoca)
+      || listaComConteudo(p.estruturasRealocarRemover)
+      || !!p.realocar || !!p.realocarRemover;
+    if (alteraEstrutura) postesAlterados++;
+    else postesSemAlteracao++;
+  }
+  return {
+    extensaoM,
+    postesProjetados,
+    postesAlterados,
+    postesSemAlteracao,
+    totalPostes: postes.length,
   };
 }
 

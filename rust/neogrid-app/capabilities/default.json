@@ -59,7 +59,10 @@
     "allow-eproject-mcp-stdio",
     "allow-eproject-calcular",
     "allow-eproject-blocks-load",
-    "allow-eproject-blocks-save"
+    "allow-eproject-blocks-save",
+    "allow-eproject-autosave-write",
+    "allow-eproject-autosave-read",
+    "allow-eproject-autosave-clear"
   ],
   "remote": {
     "urls": [

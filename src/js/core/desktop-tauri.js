@@ -152,6 +152,9 @@ import { listen } from '../../vendor/tauri/event.js';
       eprojectCalcular: (payload) => invoke('eproject_calcular', { payload: payload || '' }),
       eprojectBlocksLoad: () => invoke('eproject_blocks_load'),
       eprojectBlocksSave: (json) => invoke('eproject_blocks_save', { json: json == null ? '' : String(json) }),
+      eprojectAutosaveWrite: (json) => invoke('eproject_autosave_write', { json: json == null ? '' : String(json) }),
+      eprojectAutosaveRead: () => invoke('eproject_autosave_read'),
+      eprojectAutosaveClear: () => invoke('eproject_autosave_clear'),
       
       eprojectHttpPost: (url, headers, body, timeoutMs) => invoke('eproject_http_post', {
         url: url || '',

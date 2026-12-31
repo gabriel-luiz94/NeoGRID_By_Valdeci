@@ -59,6 +59,9 @@ fn main() {
             "eproject_calcular",
             "eproject_blocks_load",
             "eproject_blocks_save",
+            "eproject_autosave_write",
+            "eproject_autosave_read",
+            "eproject_autosave_clear",
         ])),
     )
     .expect("tauri build");

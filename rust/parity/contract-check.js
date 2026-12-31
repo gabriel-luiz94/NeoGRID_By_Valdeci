@@ -65,6 +65,9 @@ const EXPECTED = {
   eproject_calcular: ['payload'],
   eproject_blocks_load: [],
   eproject_blocks_save: ['json'],
+  eproject_autosave_write: ['json'],
+  eproject_autosave_read: [],
+  eproject_autosave_clear: [],
 };
 
 let fails = 0;

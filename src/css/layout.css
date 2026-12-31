@@ -473,6 +473,70 @@ html[data-platform='darwin'] .titlebar-right {
   flex: 1;
 }
 
+/* Resumo do projeto aberto (NeoCad): extensão e contagem de postes */
+.project-summary {
+  display: none;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+}
+body.ep-project-open[data-view="eproject"] .project-summary { display: flex; }
+body.ep-project-open[data-view="eproject"] .sidebar-footer .operator { display: none; }
+.pss-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+.pss-head span {
+  color: var(--faint);
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.pss-head strong {
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 750;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.pss-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+.pss-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 4px 5px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--surface-2) 72%, transparent);
+}
+.pss-item b {
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+.pss-item span {
+  color: var(--faint);
+  font-size: 7.5px;
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pss-proj b { color: var(--success); }
+.pss-alt b { color: var(--warning); }
+.pss-keep b { color: var(--muted); }
+
 .operator-avatar {
   display: grid;
   place-items: center;
@@ -589,6 +653,12 @@ html[data-platform='darwin'] .titlebar-right {
 
 .app-shell.is-collapsed .operator {
   flex: 0;
+}
+.app-shell.is-collapsed .project-summary {
+  display: none !important;
+}
+body.ep-project-open[data-view="eproject"] .app-shell.is-collapsed .sidebar-footer .operator {
+  display: flex !important;
 }
 
 /* Reexibe o botão de expandir como elemento flutuante */

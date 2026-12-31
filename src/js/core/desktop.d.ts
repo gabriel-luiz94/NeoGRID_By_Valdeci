@@ -59,6 +59,9 @@ export interface DesktopApi {
   eprojectSaveText(path: string, content: string): Promise<unknown>;
   eprojectBlocksLoad?(): Promise<any>;
   eprojectBlocksSave?(json: string): Promise<any>;
+  eprojectAutosaveWrite?(json: string): Promise<any>;
+  eprojectAutosaveRead?(): Promise<any>;
+  eprojectAutosaveClear?(): Promise<any>;
   eprojectHttpPost(
     url: string,
     headers: Record<string, string> | null,

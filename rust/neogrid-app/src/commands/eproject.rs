@@ -149,6 +149,100 @@ pub fn eproject_blocks_save(json: String) -> serde_json::Value {
     }
 }
 
+// ---- Autosave do Pre-processador eProject (abas/projetos em edicao) ----
+// Fica em app_data/eproject/autosave.json (fora da base: nao interfere no
+// snapshot do modulo Projeto). Gravacao atomica para sobreviver a fechamento
+// inesperado sem deixar JSON truncado.
+
+fn eproject_autosave_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    let mut dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("app-data: {e}"))?;
+    dir.push("eproject");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir: {e}"))?;
+    Ok(dir.join("autosave.json"))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn eproject_autosave_write(app: tauri::AppHandle, json: String) -> serde_json::Value {
+    if json.trim().is_empty() {
+        return serde_json::json!({"ok": false, "error": "JSON vazio."});
+    }
+    let arquivo = match eproject_autosave_path(&app) {
+        Ok(p) => p,
+        Err(e) => return serde_json::json!({"ok": false, "error": e}),
+    };
+    let bytes = json.as_bytes();
+    if bytes.len() > 512 * 1024 * 1024 {
+        return serde_json::json!({"ok": false, "error": "Autosave excede 512 MB."});
+    }
+    let tmp = arquivo.with_extension("json.tmp");
+    let gravado = std::fs::write(&tmp, bytes).map_err(|e| format!("write: {e}"))
+        .and_then(|_| std::fs::rename(&tmp, &arquivo).map_err(|e| format!("rename: {e}")));
+    if let Err(erro) = gravado {
+        let _ = std::fs::remove_file(&tmp);
+        // Fallback para sistemas que recusam rename sobre arquivo existente.
+        match std::fs::write(&arquivo, bytes) {
+            Ok(_) => serde_json::json!({
+                "ok": true,
+                "path": arquivo.to_string_lossy(),
+                "bytes": bytes.len()
+            }),
+            Err(e) => serde_json::json!({"ok": false, "error": format!("{erro}; {e}")}),
+        }
+    } else {
+        serde_json::json!({
+            "ok": true,
+            "path": arquivo.to_string_lossy(),
+            "bytes": bytes.len()
+        })
+    }
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn eproject_autosave_read(app: tauri::AppHandle) -> serde_json::Value {
+    let arquivo = match eproject_autosave_path(&app) {
+        Ok(p) => p,
+        Err(e) => return serde_json::json!({"ok": false, "found": false, "error": e}),
+    };
+    let caminho = arquivo.to_string_lossy().to_string();
+    match std::fs::read_to_string(&arquivo) {
+        Ok(texto) => serde_json::json!({
+            "ok": true,
+            "found": true,
+            "path": caminho,
+            "json": texto,
+            "bytes": texto.len(),
+            "mtime": std::fs::metadata(&arquivo).ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0)
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            serde_json::json!({"ok": true, "found": false, "path": caminho})
+        }
+        Err(e) => serde_json::json!({"ok": false, "found": false, "path": caminho, "error": format!("read: {e}")}),
+    }
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn eproject_autosave_clear(app: tauri::AppHandle) -> serde_json::Value {
+    match eproject_autosave_path(&app) {
+        Ok(arquivo) => {
+            match std::fs::remove_file(&arquivo) {
+                Ok(_) => serde_json::json!({"ok": true, "cleared": true}),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    serde_json::json!({"ok": true, "cleared": true})
+                }
+                Err(e) => serde_json::json!({"ok": false, "error": format!("remove: {e}")}),
+            }
+        }
+        Err(e) => serde_json::json!({"ok": false, "error": e}),
+    }
+}
+
 
 fn achar_conversor_dwg() -> Option<(String, &'static str)> {
     let nomes = ["ODAFileConverter.exe", "TeighaFileConverter.exe", "dwg2dxf.exe"];

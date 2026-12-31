@@ -185,6 +185,7 @@ const PROMPT_IA = "Você é um AGENTE AUTÔNOMO do NeoCAD do NeoGrid (eProject -
   "Regra do projeto: condutor sem equivalência exata no catálogo mantém a anotação original do eProject; não invente aproximações. " +
   "Depois de executar, diga em uma frase objetiva o que foi feito.";
 const MCP_PROTO = "2025-03-26";
+const WS_KEY_IA = "eproject:ia_config";
 
 function editarIA(desc, fn) {
   if (ctx.executarEdicao) return ctx.executarEdicao(desc, fn);
@@ -589,7 +590,73 @@ function servidoresMcpAtivos() {
   });
 }
 
-function salvarConfigIA(silencioso) {
+function ponteDesktopIA() {
+  try {
+    if (typeof window !== "undefined" && window.desktop) return window.desktop;
+    if (typeof globalThis !== "undefined" && globalThis.desktop) return globalThis.desktop;
+  } catch (e) { /* */ }
+  return null;
+}
+function preencherCamposConfigIA() {
+  const cfg = S.ia.cfg || {};
+  if ($("#epIaKey")) $("#epIaKey").value = cfg.apiKey || "";
+  if ($("#epIaModel")) $("#epIaModel").value = cfg.model || "deepseek-v4.1-flash";
+  if ($("#epIaBase")) $("#epIaBase").value = cfg.baseUrl || "https://opencode.ai/inference/openai/v1";
+  const mcpEl = $("#epIaMcp");
+  if (mcpEl && (typeof document === "undefined" || document.activeElement !== mcpEl)) {
+    const lista = Array.isArray(cfg.mcp) ? cfg.mcp : [];
+    mcpEl.value = lista.length ? JSON.stringify(lista, null, 2) : "";
+  }
+  if ($("#epIaModelBadge")) $("#epIaModelBadge").textContent = cfg.model ? "· " + cfg.model : "";
+}
+async function persistirConfigIA(cfg) {
+  const dados = JSON.stringify(cfg || {});
+  const desktop = ponteDesktopIA();
+  if (desktop && typeof desktop.wsPut === "function") {
+    try {
+      const r = await desktop.wsPut(WS_KEY_IA, dados);
+      return r !== false;
+    } catch (e) { /* tenta fallback abaixo */ }
+  }
+  try {
+    localStorage.setItem(WS_KEY_IA, dados);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+async function carregarConfigIADisco() {
+  const desktop = ponteDesktopIA();
+  let salvo = "";
+  try {
+    if (desktop && typeof desktop.wsGet === "function") salvo = (await desktop.wsGet(WS_KEY_IA)) || "";
+    else salvo = localStorage.getItem(WS_KEY_IA) || "";
+  } catch (e) { salvo = ""; }
+  if (!salvo) {
+    // Migra uma configuracao que so existia no localStorage da sessao atual.
+    const atual = S.ia.cfg || {};
+    if (atual.apiKey || atual.baseUrl || (Array.isArray(atual.mcp) && atual.mcp.length)) {
+      await persistirConfigIA(atual);
+    }
+    return false;
+  }
+  let cfg = null;
+  try { cfg = JSON.parse(salvo); } catch (e) { cfg = null; }
+  if (!cfg || typeof cfg !== "object") return false;
+  S.ia.cfg = Object.assign({}, S.ia.cfg, {
+    apiKey: typeof cfg.apiKey === "string" ? cfg.apiKey : "",
+    model: typeof cfg.model === "string" && cfg.model.trim() ? cfg.model.trim() : (S.ia.cfg.model || "deepseek-v4.1-flash"),
+    baseUrl: typeof cfg.baseUrl === "string" && cfg.baseUrl.trim() ? cfg.baseUrl.trim() : (S.ia.cfg.baseUrl || "https://opencode.ai/inference/openai/v1"),
+    mcp: Array.isArray(cfg.mcp) ? normalizarConfigMcp(cfg.mcp) : [],
+  });
+  S.ia.mcpDirty = true;
+  try { localStorage.setItem(LS.ia, JSON.stringify(S.ia.cfg)); } catch (e) { /* */ }
+  preencherCamposConfigIA();
+  renderStatusMcp();
+  return true;
+}
+
+async function salvarConfigIA(silencioso) {
   if ($("#epIaKey")) S.ia.cfg.apiKey = ($("#epIaKey").value || "").trim();
   if ($("#epIaModel")) S.ia.cfg.model = ($("#epIaModel").value || "deepseek-v4.1-flash").trim();
   if ($("#epIaBase")) S.ia.cfg.baseUrl = ($("#epIaBase").value || "https://opencode.ai/inference/openai/v1").trim();
@@ -601,13 +668,18 @@ function salvarConfigIA(silencioso) {
   }
   S.ia.mcpDirty = true;
   try { localStorage.setItem(LS.ia, JSON.stringify(S.ia.cfg)); } catch (e) { /* */ }
+  const salvoDisco = await persistirConfigIA(S.ia.cfg);
   if ($("#epIaModelBadge")) $("#epIaModelBadge").textContent = S.ia.cfg.model ? "· " + S.ia.cfg.model : "";
   renderStatusMcp();
   if (!silencioso) {
     const n = (S.ia.cfg.mcp || []).length;
-    toast.success("Configuração da IA salva", n ? `${n} servidor(es) MCP configurado(s)` : "Sem servidores MCP");
+    if (salvoDisco) {
+      toast.success("Configuração da IA salva", (n ? `${n} servidor(es) MCP configurado(s)` : "Sem servidores MCP") + " · salva na máquina do usuário");
+    } else {
+      toast.warning("Configuração da IA", "Não foi possível gravar no disco do usuário; ela vale só nesta sessão.");
+    }
   }
-  return true;
+  return salvoDisco;
 }
 
 async function postJsonIA(url, headers, body, timeoutMs) {
@@ -778,7 +850,7 @@ async function executarFerramentaMcp(nomeComp, args) {
   }
 }
 async function atualizarMcpIA() {
-  if (!salvarConfigIA(true)) return;
+  if (!(await salvarConfigIA(true))) return;
   S.ia.mcpStatus = null;
   if (!servidoresMcpAtivos().length) {
     S.ia.mcpFerramentas = []; S.ia.mcpMapa = {}; S.ia.mcpDirty = false;
@@ -1505,19 +1577,14 @@ function iniciarIA() {
   S.ia.mcpMapa = S.ia.mcpMapa || {};
   S.ia.mcpStatus = S.ia.mcpStatus || null;
   if (!S.ia.mcpDirty) S.ia.mcpDirty = true;
-  const cfg = S.ia.cfg || {};
-  if ($("#epIaKey")) $("#epIaKey").value = cfg.apiKey || "";
-  if ($("#epIaModel")) $("#epIaModel").value = cfg.model || "deepseek-v4.1-flash";
-  if ($("#epIaBase")) $("#epIaBase").value = cfg.baseUrl || "https://opencode.ai/inference/openai/v1";
-  if ($("#epIaMcp")) {
-    const lista = Array.isArray(cfg.mcp) ? cfg.mcp : [];
-    $("#epIaMcp").value = lista.length ? JSON.stringify(lista, null, 2) : "";
-  }
-  if ($("#epIaModelBadge")) $("#epIaModelBadge").textContent = cfg.model ? "· " + cfg.model : "";
+  preencherCamposConfigIA();
   renderChatIA();
   renderStatusMcp();
   atualizarBotaoMic();
-  $("#epIaSave")?.addEventListener("click", () => salvarConfigIA());
+  // A URL do frontend usa porta efemera a cada abertura; por isso a config
+  // da IA tambem vai para o armazenamento persistente do app (wsPut/wsGet).
+  Promise.resolve(carregarConfigIADisco()).catch(() => {});
+  $("#epIaSave")?.addEventListener("click", () => { void salvarConfigIA(); });
   $("#epIaMcpAtualizar")?.addEventListener("click", () => { atualizarMcpIA(); });
   $("#epIaSend")?.addEventListener("click", enviarIA);
   $("#epIaMic")?.addEventListener("click", alternarMicrofoneIA);

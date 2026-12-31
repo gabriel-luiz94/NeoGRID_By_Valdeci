@@ -216,6 +216,23 @@
       </div>
 
       <div class="sidebar-footer">
+        <div class="project-summary" id="epSidebarSummary" aria-label="Resumo do projeto">
+          <div class="pss-head">
+            <span>Extensão total</span>
+            <strong id="epSideExtensao" title="Extensão total do projeto">0 m</strong>
+          </div>
+          <div class="pss-grid">
+            <div class="pss-item pss-proj" title="Postes projetados: instalando ou substituindo">
+              <b id="epSideProjetados">0</b><span>Projetados</span>
+            </div>
+            <div class="pss-item pss-alt" title="Postes alterados: existentes com estruturas instalando, removendo ou realocando; ou postes removendo">
+              <b id="epSideAlterados">0</b><span>Alterados</span>
+            </div>
+            <div class="pss-item pss-keep" title="Postes sem alteração: existentes sem instalação, remoção ou realocação de estrutura">
+              <b id="epSideSemAlteracao">0</b><span>Sem alteração</span>
+            </div>
+          </div>
+        </div>
         <div class="operator">
           <span class="operator-avatar">PE</span>
           <div class="operator-copy">
@@ -783,6 +800,7 @@
                       <button class="ep-edit-btn" id="epBtnLayout" type="button" title="Abrir layout de DWG/DXF em aba própria" aria-label="Abrir layout DWG/DXF"><svg class="icon"><use href="#i-layers"/></svg><span>Layout</span></button>
                       <button class="ep-edit-btn" id="epBtnGeo" type="button" title="Georreferenciar desenho (UTM) para mapa, arruamento e base" aria-label="Georreferenciar"><svg class="icon"><use href="#i-pin"/></svg><span>Georreferenciar</span></button>
                       <button class="ep-edit-btn" id="epBtnBlocos" type="button" title="Biblioteca de blocos: importar DXF com preview, escala 1:1, códigos por operação, onde usar e exportação JSON/DXF" aria-label="Biblioteca de blocos"><svg class="icon"><use href="#i-grid"/></svg><span>Blocos</span></button>
+                      <button class="ep-edit-btn" id="epBtnInserirBlocos" type="button" title="Inserir bloco (INSERT): abre a paleta lateral com todos os blocos do projeto e da biblioteca" aria-label="Inserir bloco"><svg class="icon"><use href="#i-plus"/></svg><span>Inserir bloco</span></button>
                       <button class="ep-edit-btn" id="epBtnPadronizar" type="button" title="Padronizar anotações, cabos e estruturas vindas do eProject pelo padrão CadSuite" aria-label="Padronizar projeto"><svg class="icon"><use href="#i-shield"/></svg><span>Padronizar...</span></button>
                     </div>
                     <div class="ep-ribbon-cap">Projeto e layout</div>
@@ -851,7 +869,7 @@
                       <button class="ep-edit-btn" id="epBtnCopiar" type="button" title="Copiar seleção (Ctrl+C)" aria-label="Copiar"><svg class="icon"><use href="#i-copy"/></svg><span>Copiar</span></button>
                       <button class="ep-edit-btn" id="epBtnColar" type="button" title="Colar (Ctrl+V)" aria-label="Colar"><svg class="icon"><use href="#i-paste"/></svg><span>Colar</span></button>
                       <button class="ep-edit-btn" id="epBtnExcluir" type="button" title="Excluir seleção (Del)" aria-label="Excluir"><svg class="icon"><use href="#i-trash"/></svg><span>Excluir</span></button>
-                      <button class="ep-edit-btn" id="epBtnExplodir" type="button" title="Explodir bloco selecionado em elementos independentes (EXPLODIR)" aria-label="Explodir bloco"><svg class="icon"><use href="#i-layers"/></svg><span>Explodir</span></button>
+                      <button class="ep-edit-btn" id="epBtnExplodir" type="button" title="Explodir blocos, polylines e hachuras selecionados em elementos independentes (EXPLODIR)" aria-label="Explodir elementos"><svg class="icon"><use href="#i-layers"/></svg><span>Explodir</span></button>
                       <button class="ep-edit-btn" id="epBtnFind" type="button" title="Localizar e substituir (Ctrl+F)" aria-label="Localizar e substituir"><svg class="icon"><use href="#i-search"/></svg><span>Localizar</span></button>
                     </div>
                     <div class="ep-ribbon-cap">Geral</div>
@@ -957,50 +975,6 @@
                   </div>
                   <div class="ep-text-props-resize" id="epTextoPropsResize" title="Arraste para ajustar a largura da barra" role="separator" aria-orientation="vertical"></div>
                 </div>
-                <div class="ep-map-controls" id="epMapControls">
-                  <label title="Ligar mapa"><input type="checkbox" id="epMapOn"><svg class="icon icon-sm"><use href="#i-map"/></svg></label>
-                  <select id="epMapSource" title="Fonte do mapa">
-                    <option value="esri">Satélite (Esri)</option>
-                    <option value="osm">Ruas (OSM)</option>
-                  </select>
-                  <label title="Opacidade do mapa"><svg class="icon icon-sm"><use href="#i-eye"/></svg><input type="range" id="epMapOpacity" min="0" max="100" value="60"><span id="epMapOpacityVal">60%</span></label>
-                  <label title="Base operacional do NeoGrid (postes, equipamentos, BT, MT)"><input type="checkbox" id="epBaseOn"><svg class="icon icon-sm"><use href="#i-database"/></svg></label>
-                  <label title="Base capturada do mapa operacional (mostrar/ocultar)"><input type="checkbox" id="epBaseCapOn" checked><svg class="icon icon-sm"><use href="#i-image"/></svg></label>
-                  <label title="Opacidade da base"><svg class="icon icon-sm"><use href="#i-layers"/></svg><input type="range" id="epBaseOpacity" min="0" max="100" value="55"><span id="epBaseOpacityVal">55%</span></label>
-                  <div class="ep-rotulos-wrap" id="epBaseRotulosWrap">
-                    <button class="ep-rotulos-btn" id="epBtnBaseRotulos" type="button" title="Escolher quais rótulos aparecem na base de fundo (postes e equipamentos)" aria-haspopup="true" aria-expanded="false"><svg class="icon icon-sm"><use href="#i-tag"/></svg><span>Rótulos</span><span class="ep-rotulos-caret" aria-hidden="true">▾</span></button>
-                    <div class="ep-rotulos-pop" id="epBaseRotulosPop" role="dialog" aria-label="Rótulos da base de fundo" hidden>
-                      <label class="ep-rotulos-master"><input type="checkbox" id="epBaseRotulos" checked> <b>Mostrar rótulos da base</b></label>
-                      <div class="ep-rotulos-cols">
-                        <fieldset class="ep-rotulos-group">
-                          <legend>Postes</legend>
-                          <label><input type="checkbox" data-base-campo="postes" value="id"> Nº do poste</label>
-                          <label><input type="checkbox" data-base-campo="postes" value="barramento"> Barramento</label>
-                          <label><input type="checkbox" data-base-campo="postes" value="tipo"> Tipo</label>
-                          <label><input type="checkbox" data-base-campo="postes" value="material"> Material</label>
-                          <label><input type="checkbox" data-base-campo="postes" value="altura"> Altura (m)</label>
-                          <label><input type="checkbox" data-base-campo="postes" value="esforco"> Esforço (daN)</label>
-                          <label><input type="checkbox" data-base-campo="postes" value="angulo"> Ângulo</label>
-                        </fieldset>
-                        <fieldset class="ep-rotulos-group">
-                          <legend>Equipamentos</legend>
-                          <label><input type="checkbox" data-base-campo="inst" value="tipo"> Tipo / sigla</label>
-                          <label><input type="checkbox" data-base-campo="inst" value="id"> Nº do equipamento</label>
-                          <label><input type="checkbox" data-base-campo="inst" value="placa"> Placa</label>
-                          <label><input type="checkbox" data-base-campo="inst" value="barramento"> Barramento</label>
-                          <label><input type="checkbox" data-base-campo="inst" value="kva"> Potência (kVA)</label>
-                          <label><input type="checkbox" data-base-campo="inst" value="posteId"> Poste vinculado</label>
-                          <label><input type="checkbox" data-base-campo="inst" value="angulo"> Ângulo</label>
-                        </fieldset>
-                      </div>
-                      <div class="ep-rotulos-acoes">
-                        <button class="ep-btn small" id="epBaseRotulosPadrao" type="button">Restaurar padrão</button>
-                        <button class="ep-btn small primary" id="epBaseRotulosOk" type="button">Fechar</button>
-                      </div>
-                    </div>
-                  </div>
-                  <button class="ep-fundo-btn" id="epBtnFundo" type="button" title="Alternar fundo claro/escuro" aria-label="Alternar fundo claro/escuro"><svg class="icon icon-sm"><use id="epFundoIcon" href="#i-moon"/></svg></button>
-                </div>
                 <div class="ep-rotate-hud hidden" id="epRotateHud">
                   <div class="ep-rotate-title" id="epRotateTitle">Girando poste</div>
                   <div class="ep-rotate-text" id="epRotateText"></div>
@@ -1031,17 +1005,6 @@
                 </div>
                 <div class="ep-selection-bar" id="epSelectionBar" hidden aria-hidden="true"></div>
                 <div class="ep-layout-tabs" id="epLayoutTabs" role="tablist" aria-label="Modelo e layouts"></div>
-                <div class="ep-statusbar" id="epStatusBar" role="status" aria-label="Status do desenho">
-                  <span class="ep-status-item" id="epStatusTool">Selecionar</span>
-                  <span class="ep-status-sep"></span>
-                  <span class="ep-status-coord" id="epCoord">X —  Y —</span>
-                  <span class="ep-status-sep"></span>
-                  <button class="ep-status-toggle" id="epStSnap" type="button" title="Snap em postes/cabos (F3)" aria-pressed="true">SNAP</button>
-                  <button class="ep-status-toggle" id="epStGrade" type="button" title="Snap na grade (F7)" aria-pressed="true">GRADE</button>
-                  <button class="ep-status-toggle" id="epStOrto" type="button" title="Orto (F8)" aria-pressed="false">ORTO</button>
-                  <span class="ep-status-sep"></span>
-                  <span class="ep-status-zoom" id="epZoom">1 m = 1.00 px</span>
-                </div>
                 <button class="ep-side-abrir hidden" id="epBtnSideAbrir" type="button" title="Mostrar painel lateral (Ctrl+B)" aria-label="Mostrar painel lateral"><svg class="icon icon-sm"><use href="#i-panel-right"/></svg></button>
                 <div class="ep-loading hidden" id="epLoading"><div class="ep-spinner"></div><div id="epLoadingText">Processando…</div></div>
               </section>
@@ -1050,6 +1013,7 @@
               <aside class="ep-side">
                 <nav class="ep-tabs" id="epTabs">
                   <button class="ep-tab active" data-ep-tab="detalhes" type="button" title="Propriedades do elemento" aria-label="Propriedades"><svg class="icon icon-sm"><use href="#i-palette"/></svg><span class="ep-badge">P</span></button>
+                  <button class="ep-tab" data-ep-tab="inserir" type="button" title="Inserir blocos (INSERT): biblioteca + projeto com busca" aria-label="Inserir blocos"><svg class="icon icon-sm"><use href="#i-grid"/></svg><span class="ep-badge">B</span></button>
                   <button class="ep-tab" data-ep-tab="ia" type="button" title="Assistente IA" aria-label="Assistente IA"><svg class="icon icon-sm"><use href="#i-zap"/></svg><span class="ep-badge">IA</span></button>
                   <button class="ep-tab-collapse" id="epBtnSideFechar" type="button" title="Recolher painel lateral (Ctrl+B)" aria-label="Recolher painel lateral"><svg class="icon icon-sm"><use href="#i-chevron-right"/></svg></button>
                 </nav>
@@ -1104,6 +1068,22 @@
                     </div>
                   </div>
                   <div class="ep-list" id="epListCabos"></div>
+                </section>
+
+                <section class="ep-panel" id="epPanelInserir">
+                  <div class="ep-insert-head">
+                    <div class="ep-insert-search">
+                      <svg class="icon icon-sm"><use href="#i-search"/></svg>
+                      <input class="ep-input" id="epInserirBusca" type="search" placeholder="Buscar bloco por nome, código ou família..." autocomplete="off" aria-label="Buscar bloco por nome">
+                    </div>
+                    <div class="ep-chips" id="epInserirFiltros">
+                      <button class="ep-chip active" data-ins-filtro="todos" type="button">Todos</button>
+                      <button class="ep-chip" data-ins-filtro="projeto" type="button">Projeto</button>
+                      <button class="ep-chip" data-ins-filtro="biblioteca" type="button">Biblioteca</button>
+                    </div>
+                    <div class="hint ep-insert-count" id="epInserirCount"></div>
+                  </div>
+                  <div class="ep-insert-grid" id="epInserirLista"></div>
                 </section>
 
                 <section class="ep-panel" id="epPanelIa">
@@ -1330,12 +1310,76 @@
         
       </main>
 
-      <footer class="statusbar">
+      <footer class="statusbar" id="globalStatusBar">
         <div class="status-left">
           <span class="status-dot" id="statusDot"></span>
           <span id="statusText">Pronto</span>
         </div>
         <div class="status-center" id="statusData">Nenhum dado carregado</div>
+        <div class="ep-statusbar" id="epStatusBar" role="status" aria-label="Status do desenho">
+          <span class="ep-status-item" id="epStatusTool">Selecionar</span>
+          <span class="ep-status-sep"></span>
+          <span class="ep-status-coord" id="epCoord">X —  Y —</span>
+          <span class="ep-status-sep"></span>
+          <button class="ep-status-toggle" id="epStSnap" type="button" title="Snap em postes/cabos (F3)" aria-pressed="true">SNAP</button>
+          <button class="ep-status-toggle" id="epStGrade" type="button" title="Snap na grade (F7)" aria-pressed="true">GRADE</button>
+          <button class="ep-status-toggle" id="epStOrto" type="button" title="Orto (F8)" aria-pressed="false">ORTO</button>
+          <span class="ep-status-sep"></span>
+                      <div class="ep-map-menu" id="epMapMenu">
+                        <button class="ep-map-toggle" id="epBtnMapMenu" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="epMapControls" title="Mapa e base de fundo">
+                          <svg class="icon icon-sm"><use href="#i-map"/></svg>
+                          <span>Mapa/Base</span>
+                          <span class="ep-map-state-dot" id="epMapStateDot" aria-hidden="true"></span>
+                          <span class="ep-rotulos-caret" aria-hidden="true">▾</span>
+                        </button>
+                        <div class="ep-map-controls" id="epMapControls" role="dialog" aria-label="Mapa e base de fundo" hidden>
+                          <label class="ep-map-field" title="Ligar mapa"><input type="checkbox" id="epMapOn"><svg class="icon icon-sm"><use href="#i-map"/></svg><span>Mapa</span></label>
+                          <select id="epMapSource" title="Fonte do mapa">
+                            <option value="esri">Satélite (Esri)</option>
+                            <option value="osm">Ruas (OSM)</option>
+                          </select>
+                          <label class="ep-map-field ep-map-slider" title="Opacidade do mapa"><svg class="icon icon-sm"><use href="#i-eye"/></svg><input type="range" id="epMapOpacity" min="0" max="100" value="60"><span id="epMapOpacityVal">60%</span></label>
+                          <label class="ep-map-field" title="Base operacional do NeoGrid (postes, equipamentos, BT, MT)"><input type="checkbox" id="epBaseOn"><svg class="icon icon-sm"><use href="#i-database"/></svg><span>Base operacional</span></label>
+                          <label class="ep-map-field" title="Base capturada do mapa operacional (mostrar/ocultar)"><input type="checkbox" id="epBaseCapOn" checked><svg class="icon icon-sm"><use href="#i-image"/></svg><span>Base capturada</span></label>
+                          <label class="ep-map-field ep-map-slider" title="Opacidade da base"><svg class="icon icon-sm"><use href="#i-layers"/></svg><input type="range" id="epBaseOpacity" min="0" max="100" value="55"><span id="epBaseOpacityVal">55%</span></label>
+                        <div class="ep-rotulos-wrap" id="epBaseRotulosWrap">
+                          <button class="ep-rotulos-btn" id="epBtnBaseRotulos" type="button" title="Escolher quais rótulos aparecem na base de fundo (postes e equipamentos)" aria-haspopup="true" aria-expanded="false"><svg class="icon icon-sm"><use href="#i-tag"/></svg><span>Rótulos</span><span class="ep-rotulos-caret" aria-hidden="true">▾</span></button>
+                          <div class="ep-rotulos-pop" id="epBaseRotulosPop" role="dialog" aria-label="Rótulos da base de fundo" hidden>
+                            <label class="ep-rotulos-master"><input type="checkbox" id="epBaseRotulos" checked> <b>Mostrar rótulos da base</b></label>
+                            <div class="ep-rotulos-cols">
+                              <fieldset class="ep-rotulos-group">
+                                <legend>Postes</legend>
+                                <label><input type="checkbox" data-base-campo="postes" value="id"> Nº do poste</label>
+                                <label><input type="checkbox" data-base-campo="postes" value="barramento"> Barramento</label>
+                                <label><input type="checkbox" data-base-campo="postes" value="tipo"> Tipo</label>
+                                <label><input type="checkbox" data-base-campo="postes" value="material"> Material</label>
+                                <label><input type="checkbox" data-base-campo="postes" value="altura"> Altura (m)</label>
+                                <label><input type="checkbox" data-base-campo="postes" value="esforco"> Esforço (daN)</label>
+                                <label><input type="checkbox" data-base-campo="postes" value="angulo"> Ângulo</label>
+                              </fieldset>
+                              <fieldset class="ep-rotulos-group">
+                                <legend>Equipamentos</legend>
+                                <label><input type="checkbox" data-base-campo="inst" value="tipo"> Tipo / sigla</label>
+                                <label><input type="checkbox" data-base-campo="inst" value="id"> Nº do equipamento</label>
+                                <label><input type="checkbox" data-base-campo="inst" value="placa"> Placa</label>
+                                <label><input type="checkbox" data-base-campo="inst" value="barramento"> Barramento</label>
+                                <label><input type="checkbox" data-base-campo="inst" value="kva"> Potência (kVA)</label>
+                                <label><input type="checkbox" data-base-campo="inst" value="posteId"> Poste vinculado</label>
+                                <label><input type="checkbox" data-base-campo="inst" value="angulo"> Ângulo</label>
+                              </fieldset>
+                            </div>
+                            <div class="ep-rotulos-acoes">
+                              <button class="ep-btn small" id="epBaseRotulosPadrao" type="button">Restaurar padrão</button>
+                              <button class="ep-btn small primary" id="epBaseRotulosOk" type="button">Fechar</button>
+                            </div>
+                          </div>
+                        </div>
+                          <button class="ep-fundo-btn" id="epBtnFundo" type="button" title="Alternar fundo claro/escuro" aria-label="Alternar fundo claro/escuro"><svg class="icon icon-sm"><use id="epFundoIcon" href="#i-moon"/></svg></button>
+                        </div>
+                      </div>
+          <span class="ep-status-sep"></span>
+          <span class="ep-status-zoom" id="epZoom">1 m = 1.00 px</span>
+        </div>
         <div class="status-right">
           <span id="statusCoords" class="status-mono">—</span>
           <span class="status-sep"></span>

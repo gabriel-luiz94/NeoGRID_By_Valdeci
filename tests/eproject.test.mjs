@@ -11,10 +11,12 @@ import {
   listarBlocosUsuario, listarBibliotecaBlocos,
   resolverBloco, resolverBlocoUsuario, resolverBlocoPoste, blocosEstruturaPoste,
   transformEstruturaPoste, transformEstruturaMundo, definirTransformEstruturaPoste,
-  carregarBlocosUsuario, salvarBlocosUsuario, exportarJsonBlocos, removerBlocoUsuario,
+  carregarBlocosUsuario, salvarBlocosUsuario, exportarJsonBlocos, importarJsonBlocos, removerBlocoUsuario,
+  removerBlocoBiblioteca, listarBlocosOcultos, formatarFatorEscala, limparBlocosUsuario,
   listarFamiliasUsuario, estadoBibliotecaBlocos, mapaBlocosEfetivo, listarBlocosCadSuite,
   resolverBlocoEstrutura, testarRegraEstrutura,
 } from "../src/js/modules/eproject/blocos-usuario.js";
+import { listarBlocosDoProjeto, escalarPrimsBloco, instanciarBlocoDoProjeto } from "../src/js/modules/eproject/blocos-projeto.js";
 import {
   perfilAtivo, definirPerfilAtivo, atualizarPerfil, restaurarPerfilEmbutido, perfilTemRascunho,
   salvarPadronizacaoCabo, padronizacaoCaboUsuario, exportarPerfilJson, exportarCodigoPerfil,
@@ -30,7 +32,7 @@ import { diagnosticarCompatibilidade } from "../src/js/modules/eproject/diagnost
 import { caixaTexto, envolverTexto, localParaMundo, mundoParaLocal, normalizarEstilo, ESTILOS_TEXTO, parseMtextDxf, layoutTextoMundo, layoutTextoMundoCache, bboxTextoPrim, larguraMtextTexto } from "../src/js/modules/eproject/texto.js";
 import { definirGeo, utmDeDesenho, desenhoDeUtm, temGeo, geoConfig } from "../src/js/modules/eproject/geo.js";
 import { calcularGeom } from "../src/js/modules/eproject/mapa.js";
-import { analisar, resumo, snapshotEditavel, restaurarEditavel, criarPoste, criarTrecho, normalizarOperacaoCabo as normalizarOpCabo, clonarDados, snapshotsIguais, projetoParaJson, projetoDeJson } from "../src/js/modules/eproject/analise.js";
+import { analisar, resumo, resumoStatusProjeto, snapshotEditavel, restaurarEditavel, criarPoste, criarTrecho, normalizarOperacaoCabo as normalizarOpCabo, clonarDados, snapshotsIguais, projetoParaJson, projetoDeJson } from "../src/js/modules/eproject/analise.js";
 import { normalizarOperacaoCabo as normalizarOpCaboXlsx } from "../src/js/modules/eproject/xlsx.js";
 import { utmParaLatLon, latLonParaUtm } from "../src/js/modules/eproject/mapa.js";
 import { corAciAdaptativa } from "../src/js/modules/eproject/dxf.js";
@@ -60,7 +62,7 @@ import {
   serializarBaseCapturada, baseCapturadaDeJson, transformBase, bboxMundoBaseCapturada,
   normalizarRotulosBase, linhasRotuloPosteBase, linhasRotuloInstBase, BASE_ROTULOS_PADRAO, BASE_ROTULOS_CAMPOS,
 } from "../src/js/modules/eproject/base-capturada.js";
-import { pickEntidadeDxfAt, sequenciaDxf } from "../src/js/modules/eproject/index.js";
+import { pickEntidadeDxfAt, sequenciaDxf, transladarEntidade, escalarBlocoEntidade, entidadesExplodidasDe, serializarProjetoAutosave, restaurarProjetoAutosave } from "../src/js/modules/eproject/index.js";
 import { obterDisplayListDxf, invalidarDisplayListDxf } from "../src/js/modules/eproject/display-list.js";
 import {
   CERCA, CERCA_CFG_PADRAO, normalizarOpcoesCerca, criarEntidadeCercaPolilinha,
@@ -1707,6 +1709,9 @@ test("compatibilidade: diagnostico DWG/DXF/XLSX, comandos de desenho e round-tri
   assert.equal(resolverComando("LAYOUT").acao, "layout");
   assert.equal(resolverComando("LAYOUT A1").acao, "layout");
   assert.deepEqual(resolverComando("LAYOUT A1").args, ["A1"]);
+  assert.equal(resolverComando("INSERT").acao, "insert");
+  assert.equal(resolverComando("INSERT CHAVE").resto, "CHAVE");
+  assert.equal(resolverComando("I").acao, "insert");
   assert.equal(resolverComando("CALCULOPOSTE").acao, "calculoPoste");
   assert.equal(resolverComando("PORPOSTE").acao, "calculoPoste");
   assert.equal(resolverComando("VRCALC").acao, "calculoPoste");
@@ -2432,6 +2437,162 @@ function dxfBlocosSintetico() {
   return L.join("\n");
 }
 
+test("blocos do projeto: lista definicoes/INSERTs unicos e instancia bloco avulso com escala", () => {
+  const projeto = {
+    blocosDesenho: {
+      SIMBOLO: { prims: [{ t: "poly", pts: [[0, 0], [10, 0]], closed: false, aci: 3 }], bbox: [0, 0, 10, 0] },
+      VAZIO: { prims: [] },
+    },
+    desenho: [
+      { tipo: "INSERT", bloco: "SIMBOLO", insercao: [100, 50], prims: [{ t: "poly", pts: [[100, 50], [110, 50]], closed: false }] },
+      { tipo: "INSERT", bloco: "SO_NO_MODELO", insercao: [20, 30], prims: [{ t: "circle", c: [22, 30], r: 2, aci: 1 }] },
+      { tipo: "LINE", camada: "0", prims: [{ t: "poly", pts: [[0, 0], [1, 0]], closed: false }] },
+    ],
+    layouts: [{ id: "l1", nome: "Layout", desenho: [
+      { tipo: "INSERT", bloco: "SO_NO_LAYOUT", insercao: [5, 5], prims: [{ t: "poly", pts: [[5, 5], [8, 9]], closed: false }] },
+      { tipo: "INSERT", bloco: "SIMBOLO", insercao: [0, 0], prims: [] },
+    ] }],
+  };
+  const blocos = listarBlocosDoProjeto(projeto);
+  assert.deepEqual(blocos.map((b) => b.nome), ["SIMBOLO", "SO_NO_LAYOUT", "SO_NO_MODELO"]);
+  const sim = blocos.find((b) => b.nome === "SIMBOLO");
+  assert.equal(sim.usos, 2);
+  assert.equal(sim.origem, "definição");
+  const soModelo = blocos.find((b) => b.nome === "SO_NO_MODELO");
+  assert.equal(soModelo.origem, "desenho");
+  assert.deepEqual(soModelo.prims[0].c, [2, 0], "INSERT derivado fica relativo ao ponto de insercao");
+  assert.equal(soModelo.usos, 1);
+
+  const inst = instanciarBlocoDoProjeto(sim, 50, 80, 0.7);
+  assert.equal(inst.tipo, "INSERT");
+  assert.equal(inst.bloco, "SIMBOLO");
+  assert.deepEqual(inst.insercao, [50, 80]);
+  assert.equal(inst.origemUsuario, "blocoProjeto");
+  assert.ok(Math.abs(inst.escalaX - 0.7) < 1e-9 && Math.abs(inst.escalaY - 0.7) < 1e-9);
+  assert.ok(Math.abs(inst.prims[0].pts[0][0] - 50) < 1e-9 && Math.abs(inst.prims[0].pts[0][1] - 80) < 1e-9);
+  assert.ok(Math.abs(inst.prims[0].pts[1][0] - 57) < 1e-9 && Math.abs(inst.prims[0].pts[1][1] - 80) < 1e-9);
+  assert.equal(inst.prims[0].aci, 3);
+
+  const esc = escalarPrimsBloco([
+    { t: "circle", c: [10, 0], r: 2 },
+    { t: "text", p: [4, 5], h: 2, boxW: 10, txt: "A" },
+    { t: "hatch", loops: [[[0, 0], [2, 0], [2, 2]]], scale: 1, lines: [{ base: [1, 1], offset: [2, 0] }] },
+  ], 0.5);
+  assert.deepEqual(esc[0].c, [5, 0]);
+  assert.equal(esc[0].r, 1);
+  assert.deepEqual(esc[1].p, [2, 2.5]);
+  assert.equal(esc[1].h, 1);
+  assert.equal(esc[1].boxW, 5);
+  assert.deepEqual(esc[2].loops[0][2], [1, 1]);
+  assert.deepEqual(esc[2].lines[0].base, [0.5, 0.5]);
+  assert.deepEqual(esc[2].lines[0].offset, [1, 0]);
+  assert.equal(esc[2].scale, 0.5);
+  assert.equal(formatarFatorEscala(0.7), "0,7");
+  assert.equal(formatarFatorEscala(1), "1");
+});
+
+test("blocos do usuario: editar escala, excluir bloco especifico e restaurar padrao", async () => {
+  _resetarBibliotecaBlocos();
+  try {
+    const b = criarBlocoUsuario({ nome: "MEU_BLOCO", origem: "dxf", escalaPadrao: 1, prims: [{ t: "poly", pts: [[0, 0], [4, 0]], closed: false }] });
+    await adicionarBlocosUsuario([b], { salvar: false });
+    const id = listarBlocosUsuario()[0].id;
+    let r = await atualizarBlocoUsuario(id, { escalaPadrao: 0.7, nome: "MEU_BLOCO", codigo: "MEU_BLOCO", variante: "", generico: true, camada: "SIMBOLOS", linetype: "DASHED" }, { salvar: false });
+    assert.equal(r.ok, true);
+    const atualizado = listarBlocosUsuario()[0];
+    assert.ok(Math.abs(atualizado.escalaPadrao - 0.7) < 1e-9);
+    assert.equal(atualizado.camada, "SIMBOLOS");
+    assert.equal(atualizado.linetype, "DASHED");
+
+    // Excluir um bloco padrao especifico somente da biblioteca ativa
+    const totalAntes = listarBibliotecaBlocos({ incluirSubstituidos: true }).length;
+    r = await removerBlocoBiblioteca("cadsuite:POSTE_DT_E", { salvar: false });
+    assert.equal(r.ok, true);
+    assert.equal(r.padrao, true);
+    assert.ok(listarBlocosOcultos().includes("POSTE_DT_E"));
+    const nomes = listarBibliotecaBlocos({ incluirSubstituidos: true }).map((x) => x.nome);
+    assert.ok(!nomes.includes("POSTE_DT_E"));
+    assert.ok(nomes.includes("POSTE_DT_I"), "outros padroes continuam");
+    assert.ok(listarBlocosCadSuite().some((x) => x.nome === "POSTE_DT_E"), "padrao continua disponivel para restauracao");
+
+    // Personalizar padrao com escala 0.7 cria override do usuario e passa a valer no desenho
+    const base = listarBlocosCadSuite().find((x) => x.nome === "POSTE_DT_I");
+    const override = criarBlocoUsuario({
+      nome: "POSTE_DT_I", codigo: "POSTE_DT", familia: "POSTE_DT", variante: "I", generico: false,
+      escalaPadrao: 0.7, origem: "edicao", operacoes: base.operacoes, contextos: base.contextos,
+      prims: base.prims, bbox: base.bbox,
+    });
+    r = await adicionarBlocosUsuario([override], { salvar: false });
+    assert.equal(r.ok, true);
+    const resolvido = resolverBlocoPoste({ tipo: "DT", operacao: "Instalar" }, "Instalar");
+    assert.equal(resolvido.nome, "POSTE_DT_I");
+    assert.ok(Math.abs(resolvido.escalaPadrao - 0.7) < 1e-9);
+
+    // Restaurar padrao traz de volta o bloco oculto
+    await limparBlocosUsuario({ salvar: false });
+    assert.equal(listarBlocosOcultos().length, 0);
+    assert.ok(listarBibliotecaBlocos({ incluirSubstituidos: true }).some((x) => x.nome === "POSTE_DT_E"));
+    void totalAntes;
+  } finally {
+    _resetarBibliotecaBlocos();
+  }
+});
+
+test("biblioteca de blocos: exportar/importar JSON restaura blocos, escala, uso e ocultos", async () => {
+  _resetarBibliotecaBlocos();
+  try {
+    const b = criarBlocoUsuario({
+      nome: "N3_I", codigo: "N3", familia: "N3", variante: "I", generico: false,
+      escalaPadrao: 0.7, camada: "SIMBOLOS", linetype: "DASHED",
+      operacoes: ["Instalando"], contextos: ["cerca"], origem: "dxf",
+      prims: [{ t: "circle", c: [0, 0], r: 2, aci: 3 }],
+    });
+    await adicionarBlocosUsuario([b], { salvar: false });
+    await removerBlocoBiblioteca("POSTE_DT_E", { salvar: false });
+    const json = exportarJsonBlocos();
+    _resetarBibliotecaBlocos();
+    const r = await importarJsonBlocos(json, { salvar: false });
+    assert.equal(r.ok, true);
+    assert.equal(r.importados, 1);
+    assert.equal(r.ignorados, 0);
+    const lista = listarBlocosUsuario();
+    assert.equal(lista.length, 1);
+    const lido = lista[0];
+    assert.equal(lido.nome, "N3_I");
+    assert.ok(Math.abs(lido.escalaPadrao - 0.7) < 1e-9);
+    assert.equal(lido.camada, "SIMBOLOS");
+    assert.equal(lido.linetype, "DASHED");
+    assert.deepEqual(lido.operacoes, ["Instalando"]);
+    assert.deepEqual(lido.contextos, ["cerca"]);
+    assert.equal(lido.prims[0].t, "circle");
+    assert.equal(listarBlocosOcultos().includes("POSTE_DT_E"), true, "ocultos do JSON restaurados");
+    assert.ok(!listarBibliotecaBlocos({ incluirSubstituidos: true }).some((x) => x.nome === "POSTE_DT_E"));
+
+    // Merge: mantem bloco existente e adiciona novos; ignora padroes CadSuite
+    await adicionarBlocosUsuario([criarBlocoUsuario({ nome: "JA_EXISTE", origem: "dxf", prims: [{ t: "poly", pts: [[0, 0], [1, 0]], closed: false }] })], { salvar: false });
+    const extra = JSON.stringify({
+      usuario: [
+        { nome: "NOVO_BLOCO", origem: "dxf", prims: [{ t: "poly", pts: [[0, 0], [2, 0]], closed: false }] },
+        { nome: "NAO_IMPORTAR", origem: "cadSuite", prims: [{ t: "poly", pts: [[0, 0], [1, 0]], closed: false }] },
+      ],
+    });
+    const r2 = await importarJsonBlocos(extra, { salvar: false });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.importados, 1);
+    assert.equal(r2.ignorados, 1);
+    const nomes = listarBlocosUsuario().map((x) => x.nome).sort();
+    assert.ok(nomes.includes("JA_EXISTE") && nomes.includes("N3_I") && nomes.includes("NOVO_BLOCO"));
+    assert.ok(!nomes.includes("NAO_IMPORTAR"), "CadSuite nunca sobrescreve usuario");
+
+    const invalido = await importarJsonBlocos("{nao e json", { salvar: false });
+    assert.equal(invalido.ok, false);
+    const vazio = await importarJsonBlocos(JSON.stringify({ usuario: [] }), { salvar: false });
+    assert.equal(vazio.ok, false);
+  } finally {
+    _resetarBibliotecaBlocos();
+  }
+});
+
 test("blocos do usuario: leitura de todos os blocos do DXF com base, aninhado e bbox", () => {
   const res = lerBlocosDxf(dxfBlocosSintetico());
   assert.equal(res.ok, true);
@@ -2655,6 +2816,159 @@ test("desempenho: indice espacial limita o desenho ao viewport e preserva a orde
   } finally {
     S.view = oldView; S.canvas = oldCanvas; S.projeto = oldProjeto;
   }
+});
+
+test("colar bloco do layout no Model: transladar invalida bbox em cache e nao some do desenho", () => {
+  const oldEditor = S.editor, oldProj = S.projeto, oldView = S.view, oldCanvas = S.canvas;
+  try {
+    S.canvas = { w: 800, h: 600, dpr: 1 };
+    S.editor = { layersOcultas: new Set(), filtros: {}, espacoAtivo: "modelo", mostrarAncoras: true };
+    S.projeto = { _desenhoRev: 1 };
+    const ent = {
+      tipo: "INSERT", camada: "DESENHO", bloco: "BLOCO_TESTE", insercao: [0, 0],
+      prims: [{ t: "poly", pts: [[0, 5], [5, 5]], closed: false }],
+    };
+    const lista = [ent];
+    S.view = { scale: 10, ox: 400, oy: 300 };
+    assert.deepEqual(sequenciaDxf(lista, "fundo"), [0], "entidade visivel na posicao original (cacheia bbox)");
+    // Simula o colar no Model: bbox e usado para centralizar e depois a
+    // entidade e transladada para o ponto do mouse.
+    transladarEntidade(ent, 1000, 0);
+    S.projeto._desenhoRev++;
+    S.view = { scale: 10, ox: 400 - 1000 * 10, oy: 300 };
+    assert.deepEqual(sequenciaDxf(lista, "fundo"), [0], "bbox atualizado acompanha a entidade colada");
+    assert.deepEqual(ent.insercao, [1000, 0], "ponto de insercao do bloco acompanha o deslocamento");
+  } finally {
+    S.editor = oldEditor; S.projeto = oldProj; S.view = oldView; S.canvas = oldCanvas;
+  }
+});
+
+test("rodape do projeto: extensao total e classificacao de postes", () => {
+  const projeto = {
+    postes: [
+      { numero: 1, operacao: "Instalar" },
+      { numero: 2, operacao: "Substituir", estruturasInstalar: ["N3"] },
+      { numero: 3, operacao: "Manter" },
+      { numero: 4, operacao: "Manter", estruturasManter: ["N3"] },
+      { numero: 5, operacao: "Manter", estruturasInstalar: ["N4"] },
+      { numero: 6, operacao: "Manter", estruturasRemover: ["B1"] },
+      { numero: 7, operacao: "Manter", estruturasRealoca: ["LD"] },
+      { numero: 8, operacao: "Remover", estruturasRemover: ["N3"] },
+      { numero: 9, operacao: "Manter", realocar: true },
+    ],
+    trechos: [
+      { rede: "MT", operacao: "Instalando", metragem: 120.5, origem: 1, destino: 2 },
+      { rede: "MT", operacao: "Instalando", metragem: null, inicio: [0, 0], fim: [30, 40] },
+      { rede: "BT", operacao: "Removendo", metragem: 80, origem: 2, destino: 3 },
+    ],
+  };
+  const r = resumoStatusProjeto(projeto);
+  assert.ok(Math.abs(r.extensaoM - 250.5) < 1e-9, "soma metragem e usa distancia geometrica quando falta metragem");
+  assert.equal(r.postesProjetados, 2, "Instalar + Substituir");
+  assert.equal(r.postesAlterados, 5, "Remover + Manter com instalacao/remocao/realocacao");
+  assert.equal(r.postesSemAlteracao, 2, "Manter sem alteracao de estruturas");
+  assert.equal(r.totalPostes, 9);
+});
+
+test("autosave do NeoCAD: serializa abas e restaura projeto com layouts, arruamento e vinculos", () => {
+  const base = projetoDeJson({
+    postes: [{ numero: 1, x: 0, y: 0, operacao: "Instalar" }, { numero: 2, x: 100, y: 0, operacao: "Manter" }],
+    trechos: [{ rede: "MT", origem: 1, destino: 2, operacao: "Instalando", metragem: 100 }],
+    textos: [], desenhoUsuario: [],
+  });
+  base.layouts = [{ id: "lay1", nome: "Blocos", arquivo: "a.dxf", bloco: "*Paper_Space", desenho: [
+    { tipo: "LINE", camada: "0", espacoLayout: true, prims: [{ t: "poly", pts: [[0, 0], [1, 1]], closed: false }] },
+  ] }];
+  base.arruamento = { fonte: "osm", vias: 2, extensaoKm: 1.5, nomesCount: 1, polylines: [[[0, 0], [5, 0], [5, 5]]], nomes: [{ x: 1, y: 2, texto: "RUA A" }] };
+  base.desenho.push({ tipo: "LINE", camada: "0", vinculoProjeto: { tipo: "poste", numero: 1 }, prims: [{ t: "poly", pts: [[0, 0], [1, 0]], closed: false }] });
+  const salvo = JSON.parse(JSON.stringify(serializarProjetoAutosave(base)));
+  const restored = restaurarProjetoAutosave(salvo);
+  assert.ok(restored);
+  assert.equal(restored.postes.length, 2);
+  assert.equal(restored.trechos.length, 1);
+  assert.equal(restored.layouts.length, 1);
+  assert.equal(restored.layouts[0].id, "lay1");
+  assert.equal(restored.layouts[0].desenho[0].espacoLayout, true);
+  assert.deepEqual(restored.arruamento.polylines[0], [[0, 0], [5, 0], [5, 5]]);
+  assert.equal(restored.arruamento.nomes[0].texto, "RUA A");
+  assert.equal(restored.desenho.filter((e) => e.vinculoProjeto).length, 1);
+  assert.equal(typeof restored.postes[0].resumoEstruturas, "function", "metodos do modelo recriados");
+});
+
+test("explodir: polylines viram segmentos LINE, bloco vira primitivas e hachura vira contorno", () => {
+  const poly = {
+    tipo: "LWPOLYLINE", camada: "DESENHO", usuario: true,
+    prims: [{ t: "poly", pts: [[0, 0], [10, 0], [10, 5], [0, 5]], closed: true, aci: 3, lt: "DASHED", ltS: 2 }],
+  };
+  const segs = entidadesExplodidasDe(poly);
+  assert.equal(segs.length, 4, "polilinha fechada de 4 vertices gera 4 segmentos");
+  for (const s of segs) {
+    assert.equal(s.tipo, "LINE");
+    assert.equal(s.camada, "DESENHO");
+    assert.equal(s.usuario, true);
+    assert.equal(s.origemUsuario, "explodir");
+    assert.equal(s.prims.length, 1);
+    assert.equal(s.prims[0].t, "poly");
+    assert.equal(s.prims[0].pts.length, 2);
+    assert.equal(s.prims[0].closed, false);
+    assert.equal(s.prims[0].aci, 3);
+    assert.equal(s.prims[0].lt, "DASHED");
+    assert.equal(s.prims[0].ltS, 2);
+  }
+  assert.deepEqual(segs[3].prims[0].pts, [[0, 5], [0, 0]], "aresta de fechamento incluida");
+
+  const aberta = { tipo: "LWPOLYLINE", camada: "0", prims: [{ t: "poly", pts: [[0, 0], [5, 0], [5, 5]], closed: false }] };
+  assert.equal(entidadesExplodidasDe(aberta).length, 2, "polilinha aberta gera N-1 segmentos");
+
+  const bloco = {
+    tipo: "INSERT", camada: "0", bloco: "B",
+    prims: [{ t: "circle", c: [0, 0], r: 2 }, { t: "poly", pts: [[0, 0], [2, 0], [2, 2]], closed: true }],
+  };
+  const partes = entidadesExplodidasDe(bloco);
+  assert.equal(partes.length, 2);
+  assert.equal(partes[0].tipo, "CIRCLE");
+  assert.equal(partes[1].tipo, "LWPOLYLINE", "polilinha dentro do bloco sai inteira na primeira explosao");
+
+  const hatch = { tipo: "HATCH", camada: "HACH", prims: [{ t: "hatch", loops: [[[0, 0], [4, 0], [4, 4], [0, 4]]], solid: true }] };
+  const hs = entidadesExplodidasDe(hatch);
+  assert.equal(hs.length, 1);
+  assert.equal(hs[0].tipo, "LWPOLYLINE");
+  assert.equal(hs[0].prims[0].closed, true);
+
+  assert.deepEqual(entidadesExplodidasDe({ tipo: "CIRCLE", prims: [{ t: "circle", c: [0, 0], r: 1 }] }), []);
+  assert.deepEqual(entidadesExplodidasDe({ ...poly, vinculoProjeto: { tipo: "poste", numero: 1 } }), []);
+});
+
+test("bloco: propriedade de escala redimensiona primitivas em torno da insercao", () => {
+  const ent = {
+    tipo: "INSERT", bloco: "BLOCO", insercao: [10, 10], escalaX: 1, escalaY: 1,
+    prims: [
+      { t: "poly", pts: [[10, 10], [20, 10], [20, 20], [10, 20]], closed: true },
+      { t: "circle", c: [15, 10], r: 1 },
+      { t: "text", p: [15, 15], h: 2, rot: 0, txt: "X" },
+    ],
+  };
+  escalarBlocoEntidade(ent, 2, 3);
+  assert.equal(ent.escalaX, 2);
+  assert.equal(ent.escalaY, 3);
+  assert.deepEqual(ent.insercao, [10, 10], "ancora permanece no ponto de insercao");
+  assert.deepEqual(ent.prims[0].pts, [[10, 10], [30, 10], [30, 40], [10, 40]]);
+  assert.ok(Math.abs(ent.prims[1].c[0] - 20) < 1e-9 && Math.abs(ent.prims[1].c[1] - 10) < 1e-9);
+  assert.ok(Math.abs(ent.prims[1].r - Math.sqrt(6)) < 1e-9, "raio acompanha a escala da area");
+  assert.ok(Math.abs(ent.prims[2].p[0] - 20) < 1e-9 && Math.abs(ent.prims[2].p[1] - 25) < 1e-9);
+  assert.ok(Math.abs(ent.prims[2].h - 6) < 1e-9, "altura do texto acompanha a escala Y");
+  // Voltar para 1:1 deve restaurar a geometria original.
+  escalarBlocoEntidade(ent, 1, 1);
+  assert.equal(ent.escalaX, 1);
+  assert.equal(ent.escalaY, 1);
+  for (let i = 0; i < ent.prims[0].pts.length; i++) {
+    assert.ok(Math.abs(ent.prims[0].pts[i][0] - [[10, 10], [20, 10], [20, 20], [10, 20]][i][0]) < 1e-9);
+    assert.ok(Math.abs(ent.prims[0].pts[i][1] - [[10, 10], [20, 10], [20, 20], [10, 20]][i][1]) < 1e-9);
+  }
+  assert.ok(Math.abs(ent.prims[1].r - 1) < 1e-9);
+  // Escala invalida (zero) e ignorada.
+  escalarBlocoEntidade(ent, 0, 2);
+  assert.equal(ent.escalaX, 1);
 });
 
 test("DXF grande: mais de 6000 primitivas de um bloco nao sao truncadas", () => {

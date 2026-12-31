@@ -65,6 +65,7 @@ export function resetarEditor() {
   ed.alteracoes = [];
   ed.clipboard = null;
   ed.clipboardDesenho = null;
+  ed.blocoInserir = null;
   ed.layersOcultas = new Set();
   ed.mostrarDesenho = true;
   ed.mostrarAngulacao = false;

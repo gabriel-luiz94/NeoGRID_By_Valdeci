@@ -21,12 +21,14 @@ import { latLonParaUtm, utmParaLatLon } from "./mapa.js";
 import { CERCA, CERCA_CFG_PADRAO, normalizarOpcoesCerca } from "./cerca.js";
 import { lerBlocosDxf, escreverDxfBlocos } from "./dxf.js";
 import {
-  derivarCodigoVariante, normalizarEscalaBloco, formatarEscalaBloco,
-  criarBlocoUsuario, adicionarBlocosUsuario, atualizarBlocoUsuario, removerBlocoUsuario, listarBibliotecaBlocos,
-  exportarJsonBlocos, estadoBibliotecaBlocos, carregarBlocosUsuario, codigosEstruturasUsuario,
+  derivarCodigoVariante, normalizarEscalaBloco, formatarEscalaBloco, formatarFatorEscala,
+  criarBlocoUsuario, adicionarBlocosUsuario, atualizarBlocoUsuario, removerBlocoUsuario, removerBlocoBiblioteca,
+  listarBibliotecaBlocos, listarBlocosOcultos,
+  exportarJsonBlocos, importarJsonBlocos, estadoBibliotecaBlocos, carregarBlocosUsuario, codigosEstruturasUsuario,
   registrarOuvinteBlocos, bboxPrimsBloco, descreverUsoBloco, OPERACOES_BLOCO, CONTEXTOS_BLOCO,
   limparBlocosUsuario, testarRegraEstrutura,
 } from "./blocos-usuario.js";
+import { listarBlocosDoProjeto } from "./blocos-projeto.js";
 import { preverPadronizacao, OPCOES_PADRONIZACAO_PADRAO } from "./padronizacao.js";
 import {
   perfilAtivo, perfilEmbutido, perfisEmbutidos, atualizarPerfil, restaurarPerfilEmbutido,
@@ -2939,12 +2941,13 @@ function desenharPreviewBloco(canvas, bloco) {
 function abrirModalBlocos() {
   const html = `
     <h2>Biblioteca de blocos</h2>
-    <div class="ep-modal-sub">Importe um <b>DXF</b> para listar todos os blocos com preview e embuta no usuário (sem depender do DXF externo).
-      A escala padrão é <b>1:1</b>. Códigos de família ganham sufixo por operação
+    <div class="ep-modal-sub">Importe um <b>DXF</b>, edite propriedades e escala de qualquer bloco, exclua blocos específicos ou use a paleta de <b>Blocos do projeto</b> para inserir símbolos avulsos no desenho.
+      A escala padrão aceita fator numérico (ex.: <b>0.7</b>) ou razão (<b>1:50</b>). Códigos de família ganham sufixo por operação
       (<b>PR_I</b> Instalando/Substituindo, <b>PR_E</b> Existente/Manter, <b>PR_R</b> Removendo) ou podem ser símbolos soltos.
-      Blocos do usuário prevalecem sobre os padrões CadSuite; os blocos originais de DWG/DXF do projeto continuam dinâmicos.</div>
+      Blocos do usuário prevalecem sobre os padrões CadSuite; ao personalizar um padrão, é criada uma cópia do usuário.</div>
     <div class="ep-blocos-toolbar">
       <button class="ep-btn small primary" id="epBlocosEscolher" type="button">Escolher DXF</button>
+      <button class="ep-btn small" id="epBlocosImportJson" type="button" title="Importar biblioteca de blocos de um arquivo JSON exportado">Importar JSON</button>
       <button class="ep-btn small" id="epBlocosExportJson" type="button">Exportar JSON</button>
       <button class="ep-btn small" id="epBlocosExportDxf" type="button">Exportar DXF</button>
       <span class="ep-blocos-arq" id="epBlocosArquivoNome">Nenhum DXF selecionado</span>
@@ -2958,9 +2961,14 @@ function abrirModalBlocos() {
       </div>
       <div class="ep-blocos-import-list" id="epBlocosImportList"></div>
     </div>
+    <div class="ep-blocos-section" id="epBlocosProjetoWrap">
+      <div class="ep-blocos-head"><span>Blocos do projeto</span> <span class="ep-blocos-meta" id="epBlocosProjetoQtd"></span></div>
+      <div class="ep-blocos-hint">Todos os blocos encontrados nas definições do DXF/DWG e no desenho/layouts do projeto ativo. Use <b>Inserir no desenho</b> para posicionar um bloco avulso no NeoCAD ou <b>+ Biblioteca</b> para transformá-lo em bloco padronizado reutilizável.</div>
+      <div class="ep-blocos-grid ep-blocos-proj-grid" id="epBlocosProjetoLista"></div>
+    </div>
     <div class="ep-blocos-section">
       <div class="ep-blocos-head"><span>Biblioteca ativa (usuário + CadSuite)</span> <span class="ep-blocos-meta" id="epBlocosTotal"></span></div>
-      <div class="ep-info-box">Em <b>Onde usar</b> (blocos do usuário) escolha em quais operações e contextos o bloco deve aparecer — ex.: <b>ATR_I</b> somente em <b>Instalando</b> / <b>Cerca</b>. Vazio = qualquer operação/contexto.</div>
+      <div class="ep-info-box">Em <b>Editar</b> ajuste nome, código/família, escala padrão, camada e linetype de qualquer bloco (padrões CadSuite viram personalização do usuário). Em <b>Onde usar</b> escolha operações e contextos — ex.: <b>ATR_I</b> somente em <b>Instalando</b> / <b>Cerca</b>. Vazio = qualquer operação/contexto.</div>
       <div class="ep-blocos-grid" id="epBlocosLista"></div>
     </div>
     <div class="ep-info-box" id="epBlocosStatus"></div>
@@ -2990,28 +2998,55 @@ function abrirModalBlocos() {
       const onde = st.persistencia === "arquivo" ? ("arquivo: " + (st.caminho || "%LOCALAPPDATA%\\NeoGrid\\blocos\\blocos-usuario.json"))
         : st.persistencia === "localStorage" ? "armazenamento local do app (modo web/preview)"
         : "memória da sessão";
+      const ocultos = listarBlocosOcultos().length;
       el.innerHTML = `<b>${st.total}</b> bloco(s) do usuário · persistência: ${escapeHtml(onde)}` +
+        (ocultos ? ` · ${ocultos} padrão(ões) excluído(s) da biblioteca` : "") +
         (st.erro ? ` · <span class="ep-blocos-warn">${escapeHtml(st.erro)}</span>` : "");
     };
 
     let blocoCfgAberto = null;
+    let blocoEditAberto = null;
     const renderBiblioteca = () => {
       const grid = q("epBlocosLista");
       if (!grid) return;
       const lista = listarBibliotecaBlocos();
       const usr = lista.filter((b) => b.origem !== "cadSuite").length;
       if (q("epBlocosTotal")) q("epBlocosTotal").textContent = `${usr} usuário · ${lista.length - usr} CadSuite`;
-      const btnRest = q("epBlocosRestaurar"); if (btnRest) btnRest.disabled = usr === 0;
+      const btnRest = q("epBlocosRestaurar"); if (btnRest) btnRest.disabled = usr === 0 && listarBlocosOcultos().length === 0;
       grid.innerHTML = lista.length ? lista.map((b, i) => {
         const ehUsr = b.origem !== "cadSuite";
         const badge = ehUsr ? "Usuário" : "CadSuite";
         const fam = b.generico ? `${b.codigo} (solto)` : `${b.codigo}_${b.variante}`;
         const esc = formatarEscalaBloco(b.escalaPadrao);
+        const escFator = formatarFatorEscala(b.escalaPadrao);
         const bb = b.bbox ? `${b.bbox[0].toFixed(2)}, ${b.bbox[1].toFixed(2)} → ${b.bbox[2].toFixed(2)}, ${b.bbox[3].toFixed(2)}` : "sem geometria";
         const cfgAberto = ehUsr && blocoCfgAberto === b.id;
+        const editAberto = blocoEditAberto === b.id;
         const ops = Array.isArray(b.operacoes) ? b.operacoes : [];
         const ctxs = Array.isArray(b.contextos) ? b.contextos : [];
         let cfgHtml = "";
+        let editHtml = "";
+        if (editAberto) {
+          const variantes = [["", "Automático / solto"], ["I", "I · Instalando/Substituindo"], ["E", "E · Existente/Manter"], ["R", "R · Removendo"], ["S", "S · Substituindo"]];
+          const varAtual = b.generico ? "" : (b.variante || "");
+          editHtml = `<div class="ep-bloc-edicao" data-edit-box>
+            <div class="ep-bloc-uso-title">Editar bloco${ehUsr ? "" : " — salvar cria uma personalização do usuário"}</div>
+            <div class="ep-bloc-edit-grid">
+              <label>Nome <input type="text" data-edit-nome value="${escapeHtml(b.nome)}" autocomplete="off"></label>
+              <label>Código/família <input type="text" data-edit-codigo value="${escapeHtml(b.codigo || "")}" autocomplete="off"></label>
+              <label>Variante <select data-edit-variante>${variantes.map(([v, n]) => `<option value="${v}"${varAtual === v ? " selected" : ""}>${escapeHtml(n)}</option>`).join("")}</select></label>
+              <label>Escala padrão <input type="text" data-edit-escala value="${escapeHtml(escFator)}" title="Fator numérico (ex.: 0.7) ou razão (ex.: 1:2 / 1:50)"></label>
+              <label>Camada <input type="text" data-edit-camada value="${escapeHtml(b.camada || "")}" placeholder="(automática)" autocomplete="off"></label>
+              <label>Linetype <input type="text" data-edit-linetype value="${escapeHtml(b.linetype || "CONTINUOUS")}" autocomplete="off"></label>
+              <label class="ep-bloc-chk"><input type="checkbox" data-edit-generico${b.generico ? " checked" : ""}> Símbolo solto (qualquer operação)</label>
+            </div>
+            ${ehUsr ? "" : `<div class="ep-bloc-uso-hint">Bloco padrão CadSuite: mantenha o nome para substituí-lo pelo seu ajuste (ex.: escala 0.7). Você poderá excluir ou restaurar o padrão depois.</div>`}
+            <div class="ep-bloc-card-actions">
+              <button type="button" class="ep-btn small primary ep-bloc-edit-save" data-id="${escapeHtml(b.id)}" data-cadsuite="${ehUsr ? "0" : "1"}">Salvar alterações</button>
+              <button type="button" class="ep-btn small ep-bloc-edit-cancel">Cancelar</button>
+            </div>
+          </div>`;
+        }
         if (cfgAberto) {
           const opsHtml = OPERACOES_BLOCO.map((o) =>
             `<label class="ep-bloc-chk"><input type="checkbox" data-cfg-op value="${escapeHtml(o)}"${ops.includes(o) ? " checked" : ""}> ${escapeHtml(o)}</label>`
@@ -3031,30 +3066,93 @@ function abrirModalBlocos() {
             </div>
           </div>`;
         }
-        const acoes = ehUsr
-          ? `<button type="button" class="ep-btn small ep-bloc-cfg" data-id="${escapeHtml(b.id)}" title="Configurar operações e contextos em que o bloco aparece">Onde usar</button>` +
-            `<button type="button" class="ep-btn small ep-bloc-remove" data-nome="${escapeHtml(b.nome)}">Remover</button>`
-          : "";
-        return `<div class="ep-bloc-card${ehUsr ? " usuario" : ""}${cfgAberto ? " cfg-open" : ""}">
+        const acoes = `<button type="button" class="ep-btn small ep-bloc-inserir" data-id="${escapeHtml(b.id)}" title="Inserir este bloco avulso no desenho (com a escala padrão)">Inserir</button>` +
+          `<button type="button" class="ep-btn small ep-bloc-edit" data-id="${escapeHtml(b.id)}" title="Editar nome, código/família, escala padrão, camada e linetype">Editar</button>` +
+          (ehUsr
+            ? `<button type="button" class="ep-btn small ep-bloc-cfg" data-id="${escapeHtml(b.id)}" title="Configurar operações e contextos em que o bloco aparece">Onde usar</button>` +
+              `<button type="button" class="ep-btn small ep-bloc-remove" data-id="${escapeHtml(b.id)}" data-nome="${escapeHtml(b.nome)}" title="Remover bloco do usuário">Remover</button>`
+            : `<button type="button" class="ep-btn small ep-bloc-remove" data-id="${escapeHtml(b.id)}" data-nome="${escapeHtml(b.nome)}" title="Excluir este bloco padrão da biblioteca (pode restaurar depois)">Excluir</button>`);
+        return `<div class="ep-bloc-card${ehUsr ? " usuario" : ""}${cfgAberto || editAberto ? " cfg-open" : ""}">
           <canvas class="ep-bloc-canvas" data-preview="${i}"></canvas>
           <div class="ep-bloc-info">
             <div class="ep-bloc-name" title="${escapeHtml(b.nome)}">${escapeHtml(b.nome)}</div>
             <div class="ep-bloc-tags"><span class="ep-bloc-badge ${ehUsr ? "user" : "cs"}">${badge}</span>
-              <span class="ep-bloc-meta">${escapeHtml(fam)} · escala ${escapeHtml(esc)}</span></div>
+              <span class="ep-bloc-meta" title="Escala padrão: ${escapeHtml(esc)}">${escapeHtml(fam)} · escala ${escapeHtml(escFator)}x</span></div>
             <div class="ep-bloc-meta">${escapeHtml(bb)} · ${(b.prims || []).length} prim.</div>
             <div class="ep-bloc-meta ep-bloc-uso-resumo" title="${escapeHtml(descreverUsoBloco(b))}">Onde usar: ${escapeHtml(descreverUsoBloco(b))}</div>
             <div class="ep-bloc-card-actions">${acoes}</div>
-            ${cfgHtml}
           </div>
+          ${editHtml}
+          ${cfgHtml}
         </div>`;
       }).join("") : '<div class="ep-empty-list">Nenhum bloco na biblioteca.</div>';
       grid.querySelectorAll("[data-preview]").forEach((cv) => {
         const b = lista[Number(cv.dataset.preview)];
         desenharPreviewBloco(cv, b);
       });
+      grid.querySelectorAll(".ep-bloc-inserir").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const card = btn.closest(".ep-bloc-card");
+          const b = lista[Number(card?.querySelector("[data-preview]")?.dataset.preview || -1)];
+          if (!b) return;
+          const ok = typeof ctx.inserirBlocoProjeto === "function"
+            && ctx.inserirBlocoProjeto({ nome: b.nome, prims: b.prims, bbox: b.bbox, origem: b.origem }, normalizarEscalaBloco(b.escalaPadrao));
+          if (ok) fecharModal();
+          else toast.warning("Inserir bloco", "Não foi possível iniciar a inserção.");
+        });
+      });
+      grid.querySelectorAll(".ep-bloc-edit").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          blocoEditAberto = blocoEditAberto === btn.dataset.id ? null : btn.dataset.id;
+          blocoCfgAberto = null;
+          renderBiblioteca();
+        });
+      });
+      grid.querySelectorAll(".ep-bloc-edit-cancel").forEach((btn) => {
+        btn.addEventListener("click", () => { blocoEditAberto = null; renderBiblioteca(); });
+      });
+      grid.querySelectorAll(".ep-bloc-edit-save").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const card = btn.closest(".ep-bloc-card");
+          const box = card?.querySelector("[data-edit-box]");
+          if (!box) return;
+          const b = lista[Number((card.querySelector("[data-preview]")?.dataset.preview) || -1)];
+          if (!b) return;
+          const val = (sel) => box.querySelector(sel)?.value;
+          const generico = !!box.querySelector("[data-edit-generico]")?.checked;
+          const variante = generico ? "" : String(val("[data-edit-variante]") || "");
+          const codigo = String(val("[data-edit-codigo]") || "").trim().toUpperCase() || b.codigo;
+          const nome = String(val("[data-edit-nome]") || "").trim() || b.nome;
+          const escala = normalizarEscalaBloco(val("[data-edit-escala]") || "1");
+          const camada = String(val("[data-edit-camada]") || "").trim();
+          const linetype = String(val("[data-edit-linetype]") || "CONTINUOUS").trim().toUpperCase() || "CONTINUOUS";
+          const dados = { nome, codigo, familia: codigo, variante, generico, escalaPadrao: escala, camada, linetype };
+          let r;
+          if (btn.dataset.cadsuite === "1") {
+            const novo = criarBlocoUsuario(Object.assign({}, dados, {
+              origem: "edicao",
+              arquivoOrigem: b.arquivoOrigem || "",
+              operacoes: Array.isArray(b.operacoes) ? b.operacoes : [],
+              contextos: Array.isArray(b.contextos) ? b.contextos : [],
+              prims: b.prims,
+              bbox: b.bbox,
+            }));
+            if (!novo) { toast.warning("Blocos", "Dados inválidos para o bloco."); return; }
+            r = await adicionarBlocosUsuario([novo]);
+          } else {
+            r = await atualizarBlocoUsuario(b.id, dados);
+          }
+          if (r && r.ok) {
+            toast.success("Bloco atualizado", `${nome} · escala ${formatarFatorEscala(escala)}x`);
+            blocoEditAberto = null;
+            renderBiblioteca();
+          } else toast.warning("Blocos", (r && r.error) || "falha ao salvar alterações");
+        });
+      });
       grid.querySelectorAll(".ep-bloc-cfg").forEach((btn) => {
         btn.addEventListener("click", () => {
           blocoCfgAberto = blocoCfgAberto === btn.dataset.id ? null : btn.dataset.id;
+          blocoEditAberto = null;
           renderBiblioteca();
         });
       });
@@ -3077,15 +3175,87 @@ function abrirModalBlocos() {
       });
       grid.querySelectorAll(".ep-bloc-remove").forEach((btn) => {
         btn.addEventListener("click", async () => {
-          const r = await removerBlocoUsuario(btn.dataset.nome);
+          const r = await removerBlocoBiblioteca(btn.dataset.id || btn.dataset.nome);
           if (r && r.ok) {
-            toast.success("Bloco removido", btn.dataset.nome);
+            toast.success(r.padrao ? "Bloco padrão excluído da biblioteca" : "Bloco removido", btn.dataset.nome);
+            if (blocoEditAberto === btn.dataset.id) blocoEditAberto = null;
             renderBiblioteca();
             renderStatus();
           } else toast.warning("Blocos", (r && r.error) || "falha ao remover");
         });
       });
       renderStatus();
+    };
+
+    let blocosProjeto = [];
+    const renderProjeto = () => {
+      const grid = q("epBlocosProjetoLista");
+      if (!grid) return;
+      blocosProjeto = (typeof ctx.listarBlocosProjeto === "function")
+        ? ctx.listarBlocosProjeto() : listarBlocosDoProjeto(S.projeto);
+      if (q("epBlocosProjetoQtd")) q("epBlocosProjetoQtd").textContent = S.projeto ? `(${blocosProjeto.length})` : "";
+      if (!S.projeto) { grid.innerHTML = '<div class="ep-empty-list">Abra um projeto para listar os blocos do desenho.</div>'; return; }
+      if (!blocosProjeto.length) { grid.innerHTML = '<div class="ep-empty-list">Nenhum bloco (INSERT/definição) encontrado no projeto ativo.</div>'; return; }
+      grid.innerHTML = blocosProjeto.map((b, i) => `<div class="ep-bloc-card ep-bloc-proj-card" data-proj-idx="${i}">
+        <canvas class="ep-bloc-canvas" data-preview-proj="${i}"></canvas>
+        <div class="ep-bloc-info">
+          <div class="ep-bloc-name" title="${escapeHtml(b.nome)}">${escapeHtml(b.nome)}</div>
+          <div class="ep-bloc-tags"><span class="ep-bloc-badge proj">Projeto</span>
+            <span class="ep-bloc-meta">${(b.prims || []).length} prim. · ${b.usos || 0} uso(s) · ${escapeHtml(b.origem || "projeto")}</span></div>
+          <div class="ep-bloc-proj-scale">
+            <label>Escala <input type="text" class="ep-bloc-proj-esc" value="1" title="Fator numérico (ex.: 0.7) ou razão (ex.: 1:2 / 1:50)"></label>
+          </div>
+          <div class="ep-bloc-card-actions">
+            <button type="button" class="ep-btn small primary ep-bloc-proj-inserir" data-idx="${i}" title="Clique e depois clique no desenho para posicionar o bloco">Inserir no desenho</button>
+            <button type="button" class="ep-btn small ep-bloc-proj-bib" data-idx="${i}" title="Adicionar este bloco à biblioteca do usuário">+ Biblioteca</button>
+          </div>
+        </div>
+      </div>`).join("");
+      grid.querySelectorAll("[data-preview-proj]").forEach((cv) => {
+        const b = blocosProjeto[Number(cv.dataset.previewProj)];
+        desenharPreviewBloco(cv, b);
+      });
+      grid.querySelectorAll(".ep-bloc-proj-inserir").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const idx = Number(btn.dataset.idx);
+          const b = blocosProjeto[idx];
+          if (!b) return;
+          const row = btn.closest(".ep-bloc-proj-card");
+          const escala = normalizarEscalaBloco(row?.querySelector(".ep-bloc-proj-esc")?.value || "1");
+          const ok = typeof ctx.inserirBlocoProjeto === "function" && ctx.inserirBlocoProjeto(b, escala);
+          if (ok) fecharModal();
+          else toast.warning("Inserir bloco", "Não foi possível iniciar a inserção.");
+        });
+      });
+      grid.querySelectorAll(".ep-bloc-proj-bib").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const idx = Number(btn.dataset.idx);
+          const b = blocosProjeto[idx];
+          if (!b) return;
+          const row = btn.closest(".ep-bloc-proj-card");
+          const escala = normalizarEscalaBloco(row?.querySelector(".ep-bloc-proj-esc")?.value || "1");
+          const dv = derivarCodigoVariante(b.nome);
+          const novo = criarBlocoUsuario({
+            nome: b.nome,
+            codigo: dv.codigo,
+            familia: dv.codigo,
+            variante: dv.variante,
+            generico: dv.generico,
+            escalaPadrao: escala,
+            origem: "projeto",
+            arquivoOrigem: (S.projeto && (S.projeto.origemDxf || "")) || "",
+            contextos: ["desenho"],
+            prims: b.prims,
+            bbox: b.bbox,
+          });
+          if (!novo) { toast.warning("Blocos", "Bloco inválido para a biblioteca."); return; }
+          const r = await adicionarBlocosUsuario([novo]);
+          if (r && r.ok) {
+            toast.success("Bloco adicionado à biblioteca", `${b.nome} · escala ${formatarFatorEscala(escala)}x`);
+            renderBiblioteca();
+          } else toast.warning("Blocos", (r && r.error) || "falha ao adicionar à biblioteca");
+        });
+      });
     };
 
     const renderImportacao = () => {
@@ -3215,6 +3385,37 @@ function abrirModalBlocos() {
       }
     });
 
+    const lerJsonFallback = () => new Promise((resolve) => {
+      const inp = document.createElement("input");
+      inp.type = "file"; inp.accept = ".json,application/json"; inp.style.display = "none";
+      document.body.appendChild(inp);
+      inp.onchange = async () => {
+        const f = inp.files && inp.files[0];
+        inp.remove();
+        if (!f) { resolve({ canceled: true }); return; }
+        try { resolve({ ok: true, name: f.name, text: await f.text() }); }
+        catch (e) { resolve({ error: e.message || String(e) }); }
+      };
+      inp.click();
+    });
+    q("epBlocosImportJson")?.addEventListener("click", async () => {
+      try {
+        const r = typeof ctx.lerArquivoBlocosJson === "function" ? await ctx.lerArquivoBlocosJson() : await lerJsonFallback();
+        if (!r || r.canceled) return;
+        if (r.error) throw new Error(r.error);
+        const res = await importarJsonBlocos(r.text || r.conteudo || "");
+        if (!res || !res.ok) { toast.warning("Importar JSON", (res && res.error) || "Falha ao importar biblioteca."); return; }
+        let msg = `${res.importados} bloco(s) importado(s) · ${res.total} no total`;
+        if (res.ignorados) msg += ` · ${res.ignorados} ignorado(s)`;
+        if (res.salvo && !res.salvo.ok) msg += " · aviso: JSON não gravado (" + (res.salvo.error || "sem persistência") + ")";
+        else if (res.salvo && res.salvo.persistencia) msg += " · " + res.salvo.persistencia;
+        toast.success("Biblioteca importada", msg);
+        blocoEditAberto = null;
+        renderBiblioteca();
+        renderStatus();
+      } catch (e) { toast.error("Importar JSON", e.message || String(e)); }
+    });
+
     q("epBlocosExportJson")?.addEventListener("click", async () => {
       try {
         const conteudo = exportarJsonBlocos();
@@ -3270,6 +3471,7 @@ function abrirModalBlocos() {
     const pararOuvinte = registrarOuvinteBlocos(() => { renderBiblioteca(); });
     S._modalCleanup = () => { try { pararOuvinte(); } catch (e) { /* */ } };
     renderBiblioteca();
+    renderProjeto();
     renderImportacao();
   });
 }

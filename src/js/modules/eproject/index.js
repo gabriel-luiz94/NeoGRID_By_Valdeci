@@ -10,13 +10,14 @@ import { toast } from "../../ui/toast.js";
 import { escreverDxf, corAciAdaptativa } from "./dxf.js";
 import { lerDxfAsync } from "./dxf-async.js";
 import { lerXlsx } from "./xlsx.js";
-import { analisar, revalidarEstruturas, resumo, projetoParaJson, projetoDeJson } from "./analise.js";
+import { analisar, revalidarEstruturas, resumo, resumoStatusProjeto, projetoParaJson, projetoDeJson } from "./analise.js";
 import { desenharMapa, CacheTiles } from "./mapa.js";
 import {
   S, LS, escapeHtml, baseName, mostrarLoading, ocultarLoading, b64ParaBuffer, criarEditorEstado,
   acharPoste, acharTrecho, carregarPreferencias, salvarOpcoes, sincronizarPreferenciasUI,
 } from "./estado.js";
 import { criarModais } from "./modais.js";
+import { desenharPreviewBloco } from "./blocos-preview.js";
 import { criarIA } from "./ia.js";
 import { carregarBaseFundo } from "./base.js";
 import {
@@ -41,10 +42,12 @@ import { padronizarProjeto, OPCOES_PADRONIZACAO_PADRAO } from "./padronizacao.js
 import { perfilAtivo, registrarOuvintePerfil, atualizarPerfil, exportarCodigoPerfil, perfilEmbutido } from "./perfil.js";
 import { ACOES_BARRA, barraAcoesIds, carregarBarraAcoes, salvarBarraAcoes, restaurarBarraAcoesPadrao, carregarPosicaoBarra, posicaoBarraAtual } from "./barra-acoes.js";
 import {
-  resolverBlocoPoste, blocosEstruturaPoste, normalizarEscalaBloco,
+  resolverBlocoPoste, blocosEstruturaPoste, normalizarEscalaBloco, formatarFatorEscala,
   transformEstruturaPoste, transformEstruturaMundo, definirTransformEstruturaPoste, chaveEstrutura,
   carregarBlocosUsuario, registrarOuvinteBlocos, mapaBlocosEfetivo, codigosEstruturasUsuario,
+  listarBibliotecaBlocos,
 } from "./blocos-usuario.js";
+import { listarBlocosDoProjeto, instanciarBlocoDoProjeto } from "./blocos-projeto.js";
 import {
   CERCA, CERCA_CFG_PADRAO, limparPontosCerca, comprimentoCaminho,
   entidadeCercaConvertevel, desenharPadraoCerca, converterSelecaoEmCercaPadrao,
@@ -277,6 +280,8 @@ function trocarEspacoLayout(id) {
   S.editor.viewsPorEspaco = S.editor.viewsPorEspaco || {};
   S.editor.viewsPorEspaco[atual] = { scale: S.view.scale, ox: S.view.ox, oy: S.view.oy, fitted: S.view.fitted };
   S.editor.espacoAtivo = id;
+  S.editor.mouseMundo = null;
+  S.editor.mouseScreen = null;
   S.editor.dxfSel = null;
   S.editor.selecionados = new Set();
   S.editor.textoSelecionado = null;
@@ -288,6 +293,7 @@ function trocarEspacoLayout(id) {
   S.editor.cercaDesenho = null;
   S.editor.cercaMarquee = null;
   S.editor.cercaSel = [];
+  S.editor.blocoInserir = null;
   S.editor.viewportAtivo = null;
   S.editor.arrastandoVp = null;
   S.editor.arrastandoMulti = null;
@@ -318,6 +324,7 @@ function trocarEspacoLayout(id) {
   atualizarToolbarEditor();
   draw();
   if ($("#epHud")) $("#epHud").textContent = layoutAtivo() ? ("Layout " + layoutAtivo().nome) : "Modelo";
+  agendarAutosaveProjeto();
 }
 function removerLayout(id) {
   const lista = layoutsProjeto();
@@ -426,6 +433,7 @@ function fecharProjeto(id) {
     S.sidebarManual = false;
     S._projToken = (S._projToken || 0) + 1; S._bgKey = null;
     renderProjTabs(); atualizarArquivosUI(); renderTudo(); atualizarToolbarEditor(); draw();
+    if (epAutosavePronto) { epAutosaveSujo = true; void salvarAutosaveAgora(); }
     return;
   }
   if (eraAtivo) {
@@ -434,6 +442,7 @@ function fecharProjeto(id) {
     carregarProjetoNaTela(prox);
   } else {
     renderProjTabs();
+    agendarAutosaveProjeto();
   }
 }
 function nomeProjetoSugerido(dxf, xlsx) {
@@ -512,6 +521,25 @@ function lerArquivoEscolhidoProjeto(kind) {
   });
 }
 
+/* Le um JSON de biblioteca de blocos escolhido pelo usuario. */
+async function lerArquivoBlocosJson() {
+  try {
+    const r = await lerArquivoEscolhidoProjeto("json");
+    if (!r || r.canceled) return { canceled: true };
+    if (r.error) throw new Error(r.error);
+    const buffer = r.buffer instanceof ArrayBuffer ? r.buffer
+      : new Uint8Array(b64ParaBuffer(r.base64 || "")).buffer;
+    return {
+      ok: true,
+      canceled: false,
+      name: r.name || baseName(r.path || "") || "blocos.json",
+      text: new TextDecoder("utf-8").decode(buffer),
+    };
+  } catch (e) {
+    toast.error("Leitura do JSON", e && e.message ? e.message : String(e));
+    return { canceled: false, error: e && e.message ? e.message : String(e) };
+  }
+}
 /* Le um DXF/DWG escolhido para a biblioteca de blocos (sem alterar o projeto). */
 async function lerArquivoBlocosDxf() {
   try {
@@ -912,7 +940,447 @@ async function salvarJson(caminhoDireto) {
   }
 }
 
+/* ------------------------------------------ autosave / recuperacao -------- */
+// O frontend usa porta fixa em producao, mas o progresso do NeoCAD precisa
+// sobreviver a fechamento inesperado. O snapshot completo das abas fica em
+// app_data/eproject/autosave.json (escrita atomica no processo Rust).
+const EP_AUTOSAVE_SCHEMA = "neogrid-eproject-autosave-v1";
+const EP_AUTOSAVE_LOCAL_KEY = "neogrid_eproject_autosave_v1";
+const EP_AUTOSAVE_DEBOUNCE_MS = 700;
+let epAutosavePronto = false;
+let epAutosaveTimer = 0;
+let epAutosaveSujo = false;
+let epAutosaveSalvando = false;
+let epAutosaveUltimoJson = "";
+
+export function serializarProjetoAutosave(projeto) {
+  if (!projeto) return null;
+  const dados = projetoParaJson(projeto);
+  return {
+    dados,
+    extras: {
+      layouts: clonarEntidade(projeto.layouts || []),
+      arruamento: clonarEntidade(projeto.arruamento || null),
+      blocosOriginais: clonarEntidade(projeto.blocosOriginais || {}),
+      temXdataCadsuite: !!projeto.temXdataCadsuite,
+      desenhoVinculado: clonarEntidade((projeto.desenho || []).filter((e) => e && e.vinculoProjeto)),
+    },
+  };
+}
+export function restaurarProjetoAutosave(saved) {
+  if (!saved || typeof saved !== "object") return null;
+  const dados = saved.dados || saved;
+  const projeto = projetoDeJson(clonarEntidade(dados));
+  const extras = saved.extras || {};
+  if (Array.isArray(extras.layouts)) projeto.layouts = clonarEntidade(extras.layouts);
+  if (extras.arruamento) projeto.arruamento = clonarEntidade(extras.arruamento);
+  if (extras.blocosOriginais && typeof extras.blocosOriginais === "object") {
+    projeto.blocosOriginais = clonarEntidade(extras.blocosOriginais);
+  }
+  projeto.temXdataCadsuite = !!extras.temXdataCadsuite;
+  if (Array.isArray(extras.desenhoVinculado) && extras.desenhoVinculado.length) {
+    const existentes = Array.isArray(projeto.desenho) ? projeto.desenho : [];
+    projeto.desenho = existentes.concat(clonarEntidade(extras.desenhoVinculado));
+  }
+  projeto._desenhoRev = 1;
+  return projeto;
+}
+function serializarEditorAutosave(ed) {
+  const e = ed || {};
+  const filtros = {};
+  if (e.filtros && typeof e.filtros === "object") {
+    for (const k of Object.keys(e.filtros)) filtros[k] = !!e.filtros[k];
+  }
+  return {
+    snapOn: e.snapOn !== false,
+    gridOn: e.gridOn !== false,
+    gridPasso: Number(e.gridPasso) || 1,
+    orto: !!e.orto,
+    layersOcultas: e.layersOcultas ? Array.from(e.layersOcultas) : [],
+    mostrarDesenho: e.mostrarDesenho !== false,
+    mostrarAngulacao: !!e.mostrarAngulacao,
+    mostrarAncoras: e.mostrarAncoras !== false,
+    filtros,
+    corDesenho: Number(e.corDesenho) || 7,
+    espacoAtivo: e.espacoAtivo || "modelo",
+    viewsPorEspaco: clonarEntidade(e.viewsPorEspaco || {}),
+    desenhoExtra: clonarEntidade(e.desenhoExtra || []),
+  };
+}
+function criarEditorDeAutosave(data, atalhos) {
+  const ed = criarEditorEstado();
+  ed.atalhos = atalhos || {};
+  if (!data || typeof data !== "object") return ed;
+  ed.snapOn = data.snapOn !== false;
+  ed.gridOn = data.gridOn !== false;
+  if (Number(data.gridPasso) > 0) ed.gridPasso = Number(data.gridPasso);
+  ed.orto = !!data.orto;
+  ed.layersOcultas = new Set(Array.isArray(data.layersOcultas) ? data.layersOcultas : []);
+  ed.mostrarDesenho = data.mostrarDesenho !== false;
+  ed.mostrarAngulacao = !!data.mostrarAngulacao;
+  ed.mostrarAncoras = data.mostrarAncoras !== false;
+  if (data.filtros && typeof data.filtros === "object") ed.filtros = Object.assign(ed.filtros, data.filtros);
+  if (Number(data.corDesenho)) ed.corDesenho = Number(data.corDesenho);
+  ed.espacoAtivo = data.espacoAtivo || "modelo";
+  ed.viewsPorEspaco = data.viewsPorEspaco && typeof data.viewsPorEspaco === "object" ? data.viewsPorEspaco : {};
+  ed.desenhoExtra = Array.isArray(data.desenhoExtra) ? data.desenhoExtra : [];
+  return ed;
+}
+export function serializarEstadoProjetoAutosave() {
+  if (S.projetoAtivoId) salvarEstadoProjetoAtivo();
+  return {
+    schema: EP_AUTOSAVE_SCHEMA,
+    savedAt: Date.now(),
+    activeId: S.projetoAtivoId,
+    seqProjeto,
+    tabs: (S.projetos || []).map((tab) => ({
+      id: tab.id,
+      nome: tab.nome || "",
+      arquivoSalvo: tab.arquivoSalvo || "",
+      projeto: serializarProjetoAutosave(tab.projeto),
+      dxf: tab.dxf ? { name: tab.dxf.name || "", path: tab.dxf.path || "" } : null,
+      dwgInfo: tab.dwgInfo || null,
+      xlsx: tab.xlsx ? { name: tab.xlsx.name || "", path: tab.xlsx.path || "" } : null,
+      view: tab.view ? {
+        scale: Number(tab.view.scale) || 1,
+        ox: Number(tab.view.ox) || 0,
+        oy: Number(tab.view.oy) || 0,
+        fitted: !!tab.view.fitted,
+      } : null,
+      editor: serializarEditorAutosave(tab.editor),
+      calculo: tab.calculo ? {
+        area: tab.calculo.area === "rural" ? "rural" : "urbana",
+        mostrarVisual: tab.calculo.mostrarVisual !== false,
+        mostrarAngulos: tab.calculo.mostrarAngulos !== false,
+        mostrarVetor: tab.calculo.mostrarVetor !== false,
+      } : null,
+      selecionado: tab.selecionado ? clonarEntidade(tab.selecionado) : null,
+      tab: tab.tab || "detalhes",
+      filtroProb: tab.filtroProb || "todos",
+      filtroCabo: tab.filtroCabo || "todos",
+      filtroCaboTexto: tab.filtroCaboTexto || "",
+      selecaoCabos: tab.selecaoCabos ? Array.from(tab.selecaoCabos) : [],
+    })),
+  };
+}
+export function restaurarEstadoProjetoAutosave(estado) {
+  if (!estado || estado.schema !== EP_AUTOSAVE_SCHEMA || !Array.isArray(estado.tabs) || !estado.tabs.length) return false;
+  const atalhos = S.editor ? S.editor.atalhos : {};
+  const tabs = [];
+  for (const item of estado.tabs) {
+    let projeto = null;
+    try { projeto = restaurarProjetoAutosave(item.projeto); } catch (e) { projeto = null; }
+    if (!projeto) continue;
+    const id = item.id || ("proj" + (++seqProjeto));
+    const tab = {
+      id,
+      nome: item.nome || id,
+      projeto,
+      arquivoSalvo: item.arquivoSalvo || "",
+      dxf: item.dxf ? { name: item.dxf.name || "", path: item.dxf.path || "", text: "", dwgInfo: item.dwgInfo || null } : null,
+      xlsx: item.xlsx ? { name: item.xlsx.name || "", path: item.xlsx.path || "" } : null,
+      xlsRes: null, dxfRes: null, dwgInfo: item.dwgInfo || null,
+      view: item.view ? {
+        scale: Number(item.view.scale) || 1,
+        ox: Number(item.view.ox) || 0,
+        oy: Number(item.view.oy) || 0,
+        fitted: !!item.view.fitted,
+      } : null,
+      editor: criarEditorDeAutosave(item.editor, atalhos),
+      calculo: Object.assign(estadoCalculoInicial(), item.calculo || {}),
+      selecionado: item.selecionado ? clonarEntidade(item.selecionado) : null,
+      base: null, baseRevisao: null,
+      filtroProb: item.filtroProb || "todos",
+      filtroCabo: item.filtroCabo || "todos",
+      filtroCaboTexto: item.filtroCaboTexto || "",
+      selecaoCabos: new Set(Array.isArray(item.selecaoCabos) ? item.selecaoCabos : []),
+      tab: item.tab || "detalhes",
+    };
+    if (tab.selecionado && tab.selecionado.tipo === "poste" && !acharPosteEm(projeto, tab.selecionado.numero)) tab.selecionado = null;
+    if (tab.selecionado && tab.selecionado.tipo === "trecho" && !(projeto.trechos || [])[tab.selecionado.idx]) tab.selecionado = null;
+    const mid = /^proj(\d+)$/.exec(id);
+    if (mid) seqProjeto = Math.max(seqProjeto, Number(mid[1]) || 0);
+    tabs.push(tab);
+  }
+  if (!tabs.length) return false;
+  S.projetos = tabs;
+  if (Number.isFinite(Number(estado.seqProjeto))) seqProjeto = Math.max(seqProjeto, Number(estado.seqProjeto));
+  S.projetoAtivoId = null;
+  const ativo = tabs.find((t) => t.id === estado.activeId) || tabs[0];
+  carregarProjetoNaTela(ativo);
+  return true;
+}
+function acharPosteEm(projeto, numero) {
+  return !!(projeto && Array.isArray(projeto.postes) && projeto.postes.some((p) => p && p.numero === Number(numero)));
+}
+async function lerAutosaveProjeto() {
+  const d = typeof window !== "undefined" ? window.desktop : null;
+  if (d && typeof d.eprojectAutosaveRead === "function") {
+    const r = await d.eprojectAutosaveRead();
+    if (r && r.found && typeof r.json === "string" && r.json) return { found: true, json: r.json, path: r.path || "" };
+    return { found: false };
+  }
+  try {
+    const json = localStorage.getItem(EP_AUTOSAVE_LOCAL_KEY);
+    return json ? { found: true, json, path: "localStorage" } : { found: false };
+  } catch (e) { return { found: false }; }
+}
+async function gravarAutosaveProjeto(json) {
+  const d = typeof window !== "undefined" ? window.desktop : null;
+  if (d && typeof d.eprojectAutosaveWrite === "function") {
+    const r = await d.eprojectAutosaveWrite(json);
+    if (r && r.ok) return { ok: true, path: r.path || "" };
+    return { ok: false, erro: (r && r.error) || "falha ao gravar autosave" };
+  }
+  try {
+    localStorage.setItem(EP_AUTOSAVE_LOCAL_KEY, json);
+    return { ok: true, path: "localStorage" };
+  } catch (e) {
+    return { ok: false, erro: e && e.message ? e.message : String(e) };
+  }
+}
+async function limparAutosaveProjeto() {
+  const d = typeof window !== "undefined" ? window.desktop : null;
+  try {
+    if (d && typeof d.eprojectAutosaveClear === "function") await d.eprojectAutosaveClear();
+    else localStorage.removeItem(EP_AUTOSAVE_LOCAL_KEY);
+  } catch (e) { /* */ }
+}
+export async function salvarAutosaveAgora(opcoes) {
+  const opt = opcoes || {};
+  const manual = !!opt.manual;
+  clearTimeout(epAutosaveTimer);
+  epAutosaveTimer = 0;
+  if (!epAutosavePronto) {
+    if (manual) toast.info("Salvar", "Aguarde a restauração inicial do projeto.");
+    return { ok: false, msg: "autosave ainda inicializando" };
+  }
+  if (!S.projetos || !S.projetos.length) {
+    epAutosaveSujo = false;
+    epAutosaveUltimoJson = "";
+    await limparAutosaveProjeto();
+    if (manual) toast.info("Salvar", "Nenhum projeto aberto para salvar.");
+    return { ok: true, vazio: true };
+  }
+  if (epAutosaveSalvando) {
+    epAutosaveSujo = true;
+    return { ok: false, msg: "salvamento em andamento" };
+  }
+  epAutosaveSalvando = true;
+  let sucesso = false;
+  try {
+    const estado = serializarEstadoProjetoAutosave();
+    const json = JSON.stringify(estado);
+    if (!manual && json === epAutosaveUltimoJson) {
+      epAutosaveSujo = false;
+      sucesso = true;
+      return { ok: true, semMudanca: true };
+    }
+    const r = await gravarAutosaveProjeto(json);
+    if (!r.ok) throw new Error(r.erro || "falha ao gravar autosave");
+    epAutosaveUltimoJson = json;
+    epAutosaveSujo = false;
+    sucesso = true;
+    const hora = new Date(estado.savedAt).toLocaleTimeString("pt-BR", { hour12: false });
+    if (manual) {
+      toast.success("Projeto salvo", `${S.projetos.length} aba(s) · ${hora} · recuperação automática atualizada`);
+    }
+    return { ok: true, savedAt: estado.savedAt, path: r.path || "", bytes: json.length };
+  } catch (e) {
+    if (manual) toast.error("Falha ao salvar", e && e.message ? e.message : String(e));
+    return { ok: false, erro: e && e.message ? e.message : String(e) };
+  } finally {
+    epAutosaveSalvando = false;
+    // Em falha nao entra em laco curto: o heartbeat de 15 s tenta novamente.
+    if (epAutosaveSujo && sucesso) ensureAutosaveTimer();
+  }
+}
+function ensureAutosaveTimer() {
+  if (!epAutosavePronto || epAutosaveTimer) return;
+  epAutosaveTimer = setTimeout(() => {
+    epAutosaveTimer = 0;
+    if (epAutosavePronto && epAutosaveSujo) void salvarAutosaveAgora();
+  }, EP_AUTOSAVE_DEBOUNCE_MS);
+}
+export function agendarAutosaveProjeto() {
+  if (!epAutosavePronto) return;
+  epAutosaveSujo = true;
+  clearTimeout(epAutosaveTimer);
+  epAutosaveTimer = setTimeout(() => {
+    epAutosaveTimer = 0;
+    if (epAutosavePronto && epAutosaveSujo) void salvarAutosaveAgora();
+  }, EP_AUTOSAVE_DEBOUNCE_MS);
+}
+async function restaurarAutosaveInicial() {
+  let restaurou = false;
+  try {
+    const r = await lerAutosaveProjeto();
+    if (!r || !r.found) return;
+    let estado = null;
+    try { estado = JSON.parse(r.json); } catch (e) { estado = null; }
+    if (!estado || estado.schema !== EP_AUTOSAVE_SCHEMA) {
+      console.warn("[eproject] autosave ignorado: formato desconhecido");
+      return;
+    }
+    if (!Array.isArray(estado.tabs) || !estado.tabs.length) return;
+    restaurou = restaurarEstadoProjetoAutosave(estado);
+    if (restaurou) {
+      const quando = Number(estado.savedAt) > 0 ? new Date(Number(estado.savedAt)).toLocaleString("pt-BR") : "";
+      toast.info("Projeto restaurado", `${S.projetos.length} aba(s) recuperada(s)${quando ? " · salvo em " + quando : ""}`);
+    }
+  } catch (e) {
+    console.warn("[eproject] falha ao restaurar autosave", e);
+  } finally {
+    epAutosavePronto = true;
+    if (restaurou) {
+      epAutosaveSujo = false;
+      epAutosaveUltimoJson = "";
+    }
+    try { renderProjTabs(); } catch (e) { /* */ }
+    if (restaurou) {
+      // Abre o NeoCAD para o usuario ver o projeto recuperado.
+      setTimeout(() => {
+        try {
+          if (document.body?.dataset?.view !== "eproject") {
+            document.querySelector('.sidebar-nav .nav-item[data-view="eproject"]')?.click();
+          }
+        } catch (e) { /* */ }
+      }, 180);
+    }
+  }
+}
+function salvarAutosaveAntesDeFechar() {
+  if (!epAutosavePronto || !epAutosaveSujo) return;
+  void salvarAutosaveAgora();
+}
+
+/* ---------------------------------------- painel lateral: Inserir bloco -- */
+let epInserirFiltro = "todos";
+let epInserirBusca = "";
+function normalizarBuscaBloco(s) {
+  return String(s || "").toUpperCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
+}
+function listarBlocosParaInserir() {
+  const out = [];
+  if (S.projeto) {
+    for (const b of listarBlocosDoProjeto(S.projeto)) {
+      const key = String(b.nome || "").toUpperCase();
+      out.push({
+        chave: "projeto:" + key,
+        fonte: "projeto",
+        badge: "Projeto",
+        badgeCls: "proj",
+        nome: b.nome,
+        codigo: b.origem || "projeto",
+        detalhe: `${(b.prims || []).length} prim. · ${b.usos || 0} uso(s) · ${b.origem || "projeto"}`,
+        prims: b.prims,
+        bbox: b.bbox,
+        escalaPadrao: 1,
+      });
+    }
+  }
+  for (const b of listarBibliotecaBlocos()) {
+    const ehCs = b.origem === "cadSuite";
+    const variante = b.generico ? "" : (b.variante ? "_" + b.variante : "");
+    out.push({
+      chave: "bib:" + (b.id || b.nome),
+      fonte: "biblioteca",
+      badge: ehCs ? "CadSuite" : "Biblioteca",
+      badgeCls: ehCs ? "cs" : "user",
+      nome: b.nome,
+      codigo: (b.codigo || "") + variante,
+      detalhe: `escala ${formatarFatorEscala(b.escalaPadrao)}x · ${b.generico ? "símbolo solto" : ((b.codigo || "") + variante)}`,
+      prims: b.prims,
+      bbox: b.bbox,
+      escalaPadrao: b.escalaPadrao || 1,
+    });
+  }
+  return out;
+}
+function renderInserirBlocos() {
+  const grid = $("#epInserirLista");
+  if (!grid) return;
+  const todos = listarBlocosParaInserir();
+  const q = normalizarBuscaBloco(epInserirBusca);
+  const filtrados = todos.filter((b) => {
+    if (epInserirFiltro === "projeto" && b.fonte !== "projeto") return false;
+    if (epInserirFiltro === "biblioteca" && b.fonte !== "biblioteca") return false;
+    if (!q) return true;
+    const texto = normalizarBuscaBloco(`${b.nome} ${b.badge} ${b.codigo} ${b.detalhe}`);
+    return texto.includes(q);
+  });
+  const count = $("#epInserirCount");
+  if (count) count.textContent = `${filtrados.length} de ${todos.length} bloco(s)` + (q ? ` · busca "${epInserirBusca}"` : "");
+  if (!filtrados.length) {
+    grid.innerHTML = `<div class="ep-ins-empty">${todos.length ? "Nenhum bloco encontrado para a busca/filtro." : "Nenhum bloco no projeto ou na biblioteca."}</div>`;
+    return;
+  }
+  grid.innerHTML = filtrados.map((b, i) => `<div class="ep-ins-card" data-ins-idx="${i}">
+    <canvas class="ep-bloc-canvas" data-ins-preview="${i}"></canvas>
+    <div class="ep-ins-name" title="${escapeHtml(b.nome)}">${escapeHtml(b.nome)}</div>
+    <div class="ep-ins-meta"><span class="ep-bloc-badge ${b.badgeCls}">${escapeHtml(b.badge)}</span><span title="${escapeHtml(b.detalhe)}">${escapeHtml(b.detalhe)}</span></div>
+    <div class="ep-ins-actions">
+      <label class="ep-ins-scale" title="Escala de inserção: fator numérico (ex.: 0.7) ou razão (1:2)">Escala <input type="text" value="${escapeHtml(formatarFatorEscala(b.escalaPadrao))}" aria-label="Escala de inserção de ${escapeHtml(b.nome)}"></label>
+      <button type="button" class="ep-btn small primary ep-ins-add" data-ins-add="${i}" title="Inserir ${escapeHtml(b.nome)} no desenho (clique depois no ponto desejado)">Inserir</button>
+    </div>
+  </div>`).join("");
+  grid.querySelectorAll("[data-ins-preview]").forEach((cv) => {
+    const b = filtrados[Number(cv.dataset.insPreview)];
+    if (b) desenharPreviewBloco(cv, b);
+  });
+  grid.querySelectorAll("[data-ins-add]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.insAdd);
+      const b = filtrados[idx];
+      if (!b) return;
+      const card = btn.closest(".ep-ins-card");
+      const escala = normalizarEscalaBloco(card?.querySelector(".ep-ins-scale input")?.value || "1");
+      const ok = iniciarInsercaoBlocoProjeto({ nome: b.nome, prims: b.prims, bbox: b.bbox }, escala);
+      if (!ok) toast.warning("Inserir bloco", "Não foi possível iniciar a inserção.");
+    });
+  });
+}
+function abrirPainelInserirBlocos(termo) {
+  if (!S.projeto) { toast.warning("Inserir bloco", "Abra ou crie um projeto antes de inserir blocos."); return false; }
+  S.sidebarOculta = false;
+  S.sidebarManual = true;
+  if (termo != null) {
+    epInserirBusca = String(termo || "");
+    const inp = $("#epInserirBusca");
+    if (inp) inp.value = epInserirBusca;
+  }
+  epInserirFiltro = "todos";
+  $$("#epInserirFiltros .ep-chip").forEach((b) => b.classList.toggle("active", b.dataset.insFiltro === "todos"));
+  selecionarAbaSidebar("inserir");
+  renderInserirBlocos();
+  setTimeout(() => {
+    try {
+      if (S.tab !== "inserir") return;
+      const inp = $("#epInserirBusca");
+      if (inp) { inp.focus(); if (epInserirBusca) inp.select(); }
+    } catch (e) { /* */ }
+  }, 0);
+  return true;
+}
+
 /* ------------------------------------------------------ render lateral ---- */
+function renderResumoRodapeProjeto() {
+  const temProjeto = !!S.projeto;
+  if (typeof document !== "undefined") document.body.classList.toggle("ep-project-open", temProjeto);
+  const box = $("#epSidebarSummary");
+  if (!box || !temProjeto) return;
+  const r = resumoStatusProjeto(S.projeto);
+  const extTxt = r.extensaoM >= 1000 ? `${fmtProp(r.extensaoM / 1000, 2)} km` : `${fmtProp(r.extensaoM, 1)} m`;
+  const ext = $("#epSideExtensao");
+  if (ext) {
+    ext.textContent = extTxt;
+    ext.title = `Extensão total do projeto: ${fmtProp(r.extensaoM, 2)} m`;
+  }
+  const proj = $("#epSideProjetados"); if (proj) proj.textContent = String(r.postesProjetados);
+  const alt = $("#epSideAlterados"); if (alt) alt.textContent = String(r.postesAlterados);
+  const sem = $("#epSideSemAlteracao"); if (sem) sem.textContent = String(r.postesSemAlteracao);
+}
+
 function renderTudo() {
   if (S.projeto) sincronizarAncoragensBT(S.projeto);
   renderLayoutTabs();
@@ -925,6 +1393,10 @@ function renderTudo() {
   renderCalculo();
   if (!detalhesTemFoco()) renderDetalhes();
   renderSelectionBar();
+  renderResumoRodapeProjeto();
+  atualizarEstadoMapaMenu();
+  if (S.tab === "inserir") { try { renderInserirBlocos(); } catch (e) { /* */ } }
+  agendarAutosaveProjeto();
 }
 function detalhesTemFoco() {
   const box = $("#epDetalhesBox");
@@ -1354,12 +1826,16 @@ function renderPropriedadesEntidade(box) {
   if (ehBloco) {
     const ins = Array.isArray(ent.insercao) ? ent.insercao : (bbox ? [(bbox.x1 + bbox.x2) / 2, (bbox.y1 + bbox.y2) / 2] : [0, 0]);
     const attrs = Array.isArray(ent.atributos) ? ent.atributos : [];
+    const escX = Number(ent.escalaX) || 1;
+    const escY = Number(ent.escalaY) || 1;
     secoes += `<div class="ep-prop-sec"><div class="ep-sec-head"><div class="ep-prop-title">Bloco</div><span class="ep-sec-hint">INSERT</span></div>
       <div class="ep-form-grid ep-det-grid">
         <div class="ep-field"><span>Nome do bloco</span><div class="ep-prop-val">${escapeHtml(ent.bloco || "—")}</div></div>
         <div class="ep-field"><span>Inserções</span><div class="ep-prop-val">${prims.length} primitiva(s)</div></div>
         <label class="ep-field"><span>Âncora X</span><input type="number" step="0.01" data-prop-ent="ancoraX" value="${fmtIn(ins[0], 2)}"></label>
         <label class="ep-field"><span>Âncora Y</span><input type="number" step="0.01" data-prop-ent="ancoraY" value="${fmtIn(ins[1], 2)}"></label>
+        <label class="ep-field"><span>Escala X</span><input type="number" step="0.01" data-prop-ent="escalaX" title="Fator de escala do bloco no eixo X (negativo espelha)" value="${fmtIn(escX, 4)}"></label>
+        <label class="ep-field"><span>Escala Y</span><input type="number" step="0.01" data-prop-ent="escalaY" title="Fator de escala do bloco no eixo Y (negativo espelha)" value="${fmtIn(escY, 4)}"></label>
       </div>
       <div class="ep-det-actions">
         <button type="button" class="ep-btn small" data-prop-acao="explodir" title="Explodir o bloco em elementos independentes (comando EXPLODIR)">Explodir bloco</button>
@@ -1400,6 +1876,9 @@ function renderPropriedadesEntidade(box) {
           ${propRow("Área", fechada ? fmtProp(geo.area, 2) + " m²" : "—")}
           ${bbox ? propRow("X mín / máx", `${fmtProp(bbox.x1, 2)} / ${fmtProp(bbox.x2, 2)} m`) : ""}
           ${bbox ? propRow("Y mín / máx", `${fmtProp(bbox.y1, 2)} / ${fmtProp(bbox.y2, 2)} m`) : ""}
+        </div>
+        <div class="ep-det-actions">
+          <button type="button" class="ep-btn small" data-prop-acao="explodir" title="Explodir a polilinha em segmentos de reta independentes (comando EXPLODIR)">Explodir polilinha</button>
         </div></div>`;
     }
   } else if (pr0 && pr0.t === "circle") {
@@ -1428,6 +1907,13 @@ function renderPropriedadesEntidade(box) {
       <div class="ep-form-grid ep-det-grid">
         <label class="ep-field"><span>X</span><input type="number" step="0.01" data-prop-ent="px" value="${fmtIn(pr0.p[0], 2)}"></label>
         <label class="ep-field"><span>Y</span><input type="number" step="0.01" data-prop-ent="py" value="${fmtIn(pr0.p[1], 2)}"></label>
+      </div></div>`;
+  } else if (pr0 && pr0.t === "hatch") {
+    const loops = (pr0.loops || []).filter((l) => Array.isArray(l) && l.length >= 3).length;
+    secoes += `<div class="ep-prop-sec"><div class="ep-prop-title">Geometria — hachura</div>
+      <div class="ep-prop-rows">${propRow("Contornos", String(loops))}${propRow("Padrão", pr0.solid ? "Sólido" : (pr0.patternName || "—"))}</div>
+      <div class="ep-det-actions">
+        <button type="button" class="ep-btn small" data-prop-acao="explodir" title="Explodir a hachura em contornos independentes (comando EXPLODIR)">Explodir hachura</button>
       </div></div>`;
   } else if (!ehBloco && !(pr0 && pr0.t === "viewport")) {
     const geos = prims.filter((p) => p.t === "poly").map((p) => geometriaPoly(p.pts || [], p.closed));
@@ -1588,6 +2074,14 @@ function aplicarPropEntidade(el) {
       const dy = campo === "ancoraY" ? v - atual[1] : 0;
       transladarEntidade(novo, dx, dy);
       novo.insercao = [campo === "ancoraX" ? v : atual[0], campo === "ancoraY" ? v : atual[1]];
+      return;
+    }
+    if ((campo === "escalaX" || campo === "escalaY") && novo.tipo === "INSERT") {
+      const v = num(valor);
+      if (v == null || Math.abs(v) < 1e-9) return;
+      const atualX = Number(novo.escalaX) || 1;
+      const atualY = Number(novo.escalaY) || 1;
+      escalarBlocoEntidade(novo, campo === "escalaX" ? v : atualX, campo === "escalaY" ? v : atualY);
       return;
     }
     if (campo === "txt" || campo === "th" || campo === "trot" || campo === "testilo" || campo === "thalign" || campo === "tvalign") {
@@ -3309,7 +3803,7 @@ function renderSelectionBar() {
       const qtd = (ent.prims || []).length;
       const titulo = ehBloco ? ("BLOCO " + ent.bloco) : (ent.usuario ? ("DESENHO " + (ent.tipo || "")) : (ent.tipo || "DXF"));
       const detalhe = ehBloco
-        ? `camada ${escapeHtml(ent.camada || "0")} — arraste para mover — Ctrl+E gira — Del exclui — use Explodir no card/comando EXPLODIR`
+        ? `camada ${escapeHtml(ent.camada || "0")} — arraste para mover — Ctrl+E gira — Del exclui — use Explodir no card/comando EXPLODIR (blocos, polylines, hachuras)`
         : `${ent.usuario ? "criado no editor" : "camada " + escapeHtml(ent.camada || "0")} — ${qtd} primitiva(s)${temTxt ? " — contém texto" : ""} — clique nos pontos (grips) para editar — arraste para mover — Ctrl+E gira${temTxt ? " — duplo clique edita o texto — MTEXT: arraste a régua para mudar a largura" : ""} — Del exclui`;
       bar.innerHTML = `<span class="ep-tag">${escapeHtml(titulo)}</span><strong>${detalhe}</strong>`;
       return;
@@ -4756,6 +5250,22 @@ function atualizarRotulosBaseUI() {
 function salvarMapaPreferencias() {
   try { localStorage.setItem(LS.mapa, JSON.stringify(S.mapa)); } catch (e) { /* */ }
 }
+function atualizarEstadoMapaMenu() {
+  const dot = $("#epMapStateDot");
+  if (!dot) return;
+  const temBaseCapturada = !!(S.projeto && S.projeto.baseCapturada);
+  const ativo = !!(S.mapa.on || S.mapa.baseOn || (temBaseCapturada && S.mapa.baseCapOn !== false));
+  dot.classList.toggle("on", ativo);
+}
+function fecharMenuMapa() {
+  const pop = $("#epMapControls");
+  const btn = $("#epBtnMapMenu");
+  if (pop) pop.hidden = true;
+  if (btn) btn.setAttribute("aria-expanded", "false");
+  const rot = $("#epBaseRotulosPop");
+  if (rot) rot.hidden = true;
+  try { atualizarRotulosBaseUI(); } catch (e) { /* */ }
+}
 function _baseIconeEquipamento(ctx, sx, sy, kind, angulo, cor, contorno) {
   ctx.save();
   ctx.translate(sx, sy);
@@ -5231,9 +5741,15 @@ function rotacionarEntidade(ent, pivot, graus) {
     }
   }
   if (Array.isArray(ent.insercao)) ent.insercao = rotacionarPonto(ent.insercao[0], ent.insercao[1], pivot, graus);
+  invalidarCacheGeometriaEntidade(ent);
   return ent;
 }
 const BBOX_ENT = new WeakMap();
+function invalidarCacheGeometriaEntidade(ent) {
+  if (!ent) return;
+  BBOX_ENT.delete(ent);
+  for (const pr of ent.prims || []) BBOX_PRIM.delete(pr);
+}
 
 // Indice espacial por array de entidades: o desenho de fundo passa a percorrer
 // apenas o que cabe no viewport, sem recriar o indice a cada frame/zoom.
@@ -7570,6 +8086,56 @@ function desenharPreviaBaseCapturada(ctx, cl) {
   ctx.restore();
 }
 
+function iniciarInsercaoBlocoProjeto(bloco, escala) {
+  if (!S.projeto || !bloco || !Array.isArray(bloco.prims) || !bloco.prims.length) {
+    toast.warning("Inserir bloco", "Bloco sem geometria para inserir.");
+    return false;
+  }
+  const ed = S.editor;
+  if (ed.movendoBase) finalizarMoverBase(true);
+  if (ed.atribuindoPoste) finalizarAtribuicaoPoste();
+  if (ed.deslocandoPoste) finalizarDeslocamentoPoste();
+  finalizarMoverCAD();
+  ed.ferramenta = "select";
+  ed.pendenteDesenho = null; ed.pendenteCabo = null; ed.pendenteViewport = null;
+  ed.marquee = null; ed.dxfSel = null; ed.selecionados = new Set(); ed.cercaSel = [];
+  ed.textoSelecionado = null; S.selecionado = null;
+  ed.blocoInserir = {
+    nome: String(bloco.nome || "BLOCO"),
+    prims: clonarEntidade(bloco.prims || []),
+    bbox: Array.isArray(bloco.bbox) ? bloco.bbox.slice() : null,
+    escala: normalizarEscalaBloco(escala),
+  };
+  ed.moverCAD = null;
+  const cv = $("#epCanvas"); if (cv) cv.style.cursor = "crosshair";
+  if ($("#epHud")) $("#epHud").textContent = `Inserir bloco ${ed.blocoInserir.nome} (escala ${formatarFatorEscala(ed.blocoInserir.escala)}x): clique no desenho · Esc cancela`;
+  try { atualizarToolbarEditor(); } catch (e) { /* */ }
+  renderSelectionBar();
+  draw();
+  toast.info("Inserir bloco", `${ed.blocoInserir.nome} · clique no ponto de inserção (Esc cancela)`);
+  return true;
+}
+function desenharPreviaBlocoInserir(ctx, cl) {
+  const ed = S.editor;
+  const b = ed && ed.blocoInserir;
+  if (!b || !S.projeto) return;
+  const mouse = ed.mouseMundo;
+  if (!mouse) return;
+  const sp = editor.snapMundo(mouse);
+  desenharBloco(ctx, { prims: b.prims, bbox: b.bbox }, sp.x, sp.y, 0, b.escala, b.escala, {
+    k: 1, highlight: corDestaqueCanvas(), shadow: true, shadowColor: corDestaqueCanvas(), shadowBlur: 8,
+  });
+  const [sx, sy] = w2s(sp.x, sp.y);
+  ctx.save();
+  ctx.strokeStyle = corDestaqueCanvas();
+  ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.arc(sx, sy, 5, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(sx - 9, sy); ctx.lineTo(sx + 9, sy);
+  ctx.moveTo(sx, sy - 9); ctx.lineTo(sx, sy + 9);
+  ctx.stroke();
+  ctx.restore();
+}
 function desenharPreviaMoverCAD(ctx, cl) {
   const ed = S.editor;
   if (!ed || ed.ferramenta !== "mover" || !ed.moverCAD || !S.projeto) return;
@@ -7820,6 +8386,7 @@ function desenharOverlay(ctx, cl) {
   desenharPreviaDesenho(ctx, cl);
   desenharPreviaCerca(ctx, cl);
   desenharPreviaMoverCAD(ctx, cl);
+  desenharPreviaBlocoInserir(ctx, cl);
   desenharPreviaDeslocamentoPoste(ctx, cl);
   desenharPreviaBaseCapturada(ctx, cl);
 
@@ -8168,7 +8735,63 @@ export function pickEntidadeDxfAt(sx, sy) {
   return null;
 }
 function clonarEntidade(ent) { return typeof structuredClone === "function" ? structuredClone(ent) : JSON.parse(JSON.stringify(ent)); }
-function transladarEntidade(ent, dx, dy) {
+/* Altera a escala de um bloco (INSERT) em torno do ponto de insercao. As
+   primitivas ja ficam em coordenadas de mundo, por isso sao redimensionadas
+   pelo fator relativo a escala atual; escalaX/escalaY guardam a escala
+   resultante (preservada na exportacao DXF). */
+export function escalarBlocoEntidade(ent, novoEscX, novoEscY) {
+  if (!ent) return ent;
+  const ax0 = Number(novoEscX), ay0 = Number(novoEscY);
+  if (!Number.isFinite(ax0) || !Number.isFinite(ay0) || Math.abs(ax0) < 1e-9 || Math.abs(ay0) < 1e-9) return ent;
+  let ax, ay;
+  if (Array.isArray(ent.insercao) && Number.isFinite(Number(ent.insercao[0])) && Number.isFinite(Number(ent.insercao[1]))) {
+    ax = Number(ent.insercao[0]); ay = Number(ent.insercao[1]);
+  } else {
+    const b = bboxEntidadeMundo(ent);
+    ax = b ? (b.x1 + b.x2) / 2 : 0;
+    ay = b ? (b.y1 + b.y2) / 2 : 0;
+    ent.insercao = [ax, ay];
+  }
+  const atualX = Number(ent.escalaX) || 1;
+  const atualY = Number(ent.escalaY) || 1;
+  const fx = ax0 / atualX;
+  const fy = ay0 / atualY;
+  const sx = (x) => ax + (x - ax) * fx;
+  const sy = (y) => ay + (y - ay) * fy;
+  const fArea = Math.sqrt(Math.abs(fx * fy));
+  for (const pr of ent.prims || []) {
+    if (!pr) continue;
+    if (pr.t === "poly") {
+      pr.pts = (pr.pts || []).map((q) => [sx(q[0]), sy(q[1])]);
+    } else if (pr.t === "circle") {
+      pr.c = [sx(pr.c[0]), sy(pr.c[1])];
+      pr.r = Math.max(0.001, (Number(pr.r) || 0) * fArea);
+    } else if (pr.t === "point" || pr.t === "text") {
+      pr.p = [sx(pr.p[0]), sy(pr.p[1])];
+      if (pr.t === "text") {
+        if (Number(pr.h) > 0) pr.h = pr.h * Math.abs(fy);
+        if (Number(pr.boxW) > 0) pr.boxW = pr.boxW * Math.abs(fx);
+      }
+    } else if (pr.t === "hatch") {
+      pr.loops = (pr.loops || []).map((loop) => (loop || []).map((q) => [sx(q[0]), sy(q[1])]));
+      for (const pl of pr.lines || []) {
+        if (pl && Array.isArray(pl.base)) pl.base = [sx(pl.base[0]), sy(pl.base[1])];
+        if (pl && Array.isArray(pl.offset)) pl.offset = [pl.offset[0] * Math.abs(fx), pl.offset[1] * Math.abs(fy)];
+      }
+      if (Number(pr.scale) > 0) pr.scale *= fArea;
+    } else if (pr.t === "viewport") {
+      pr.x = sx(pr.x); pr.y = sy(pr.y);
+      pr.w = Math.max(0.01, (Number(pr.w) || 0) * Math.abs(fx));
+      pr.h = Math.max(0.01, (Number(pr.h) || 0) * Math.abs(fy));
+    }
+  }
+  ent.escalaX = ax0;
+  ent.escalaY = ay0;
+  invalidarCacheGeometriaEntidade(ent);
+  return ent;
+}
+
+export function transladarEntidade(ent, dx, dy) {
   for (const pr of ent.prims || []) {
     if (pr.t === "poly") for (const q of pr.pts || []) { q[0] += dx; q[1] += dy; }
     else if (pr.t === "circle") { pr.c[0] += dx; pr.c[1] += dy; }
@@ -8180,6 +8803,7 @@ function transladarEntidade(ent, dx, dy) {
     }
   }
   if (Array.isArray(ent.insercao)) { ent.insercao[0] += dx; ent.insercao[1] += dy; }
+  invalidarCacheGeometriaEntidade(ent);
   return ent;
 }
 function substituirEntidadeDxf(escopo, entIdx, novo) {
@@ -8244,24 +8868,91 @@ function entidadeDePrimExplodido(ent, pr, lote) {
   if (ent.layoutRef) nova.layoutRef = ent.layoutRef;
   return nova;
 }
-function explodirSelecaoAtual() {
+/* Como EXPLODE do CAD: blocos viram suas primitivas; polylines (abertas ou
+   fechadas) viram segmentos LINE independentes; hachuras viram seus contornos
+   como polylines fechadas. */
+export function entidadesExplodidasDe(ent) {
+  if (!ent || ent.vinculoProjeto) return [];
+  const prims = ent.prims || [];
+  const tipo = String(ent.tipo || "").toUpperCase();
+  if (tipo === "INSERT") {
+    return prims.filter(Boolean).map((pr) => entidadeDePrimExplodido(ent, pr, ""));
+  }
+  if (tipo === "LWPOLYLINE" || tipo === "POLYLINE") {
+    const out = [];
+    for (const pr of prims) {
+      if (!pr) continue;
+      if (pr.t !== "poly") {
+        out.push(entidadeDePrimExplodido(ent, pr, ""));
+        continue;
+      }
+      const pts = Array.isArray(pr.pts) ? pr.pts : [];
+      if (pts.length < 2) continue;
+      const total = pr.closed ? pts.length : pts.length - 1;
+      for (let i = 0; i < total; i++) {
+        const a = pts[i];
+        const b = pts[(i + 1) % pts.length];
+        if (!a || !b) continue;
+        const x1 = Number(a[0]) || 0, y1 = Number(a[1]) || 0;
+        const x2 = Number(b[0]) || 0, y2 = Number(b[1]) || 0;
+        if (Math.hypot(x2 - x1, y2 - y1) < 1e-9) continue;
+        const prNovo = clonarEntidade(pr);
+        prNovo.pts = [[x1, y1], [x2, y2]];
+        prNovo.closed = false;
+        prNovo.fill = false;
+        delete prNovo.bulge;
+        out.push(entidadeDePrimExplodido(ent, prNovo, ""));
+      }
+    }
+    return out;
+  }
+  if (tipo === "HATCH") {
+    const out = [];
+    for (const pr of prims) {
+      if (!pr) continue;
+      if (pr.t !== "hatch") {
+        out.push(entidadeDePrimExplodido(ent, pr, ""));
+        continue;
+      }
+      for (const loop of pr.loops || []) {
+        const pts = (loop || []).map((q) => [Number(q[0]) || 0, Number(q[1]) || 0]);
+        if (pts.length < 3) continue;
+        const prNovo = {
+          t: "poly", pts, closed: true, fill: false,
+          aci: pr.aci, color: pr.color, rgb: pr.rgb, trueColor: pr.trueColor,
+          corModo: pr.corModo, lt: pr.lt, ltModo: pr.ltModo, ltS: pr.ltS,
+          lw: pr.lw, layer: pr.layer,
+        };
+        out.push(entidadeDePrimExplodido(ent, prNovo, ""));
+      }
+    }
+    return out;
+  }
+  return [];
+}
+export function explodirSelecaoAtual() {
   if (!S.projeto) return 0;
   const ed = S.editor;
   const arrAtual = listaDesenhoAtiva() || [];
   const idxSet = new Set();
   if (ed.dxfSel && (ed.dxfSel.escopo || "desenho") === "desenho") idxSet.add(ed.dxfSel.entIdx);
   for (const i of ed.cercaSel || []) if (Number.isInteger(i)) idxSet.add(i);
-  const alvos = Array.from(idxSet).filter((i) => arrAtual[i] && arrAtual[i].tipo === "INSERT" && !arrAtual[i].vinculoProjeto);
+  const alvos = Array.from(idxSet).filter((i) => {
+    const ent = arrAtual[i];
+    if (!ent || ent.vinculoProjeto) return false;
+    const tipo = String(ent.tipo || "").toUpperCase();
+    return tipo === "INSERT" || tipo === "LWPOLYLINE" || tipo === "POLYLINE" || tipo === "HATCH";
+  });
   if (!alvos.length) {
-    toast.warning("Explodir", "Selecione um bloco (INSERT) para explodir em primitivas.");
+    toast.warning("Explodir", "Selecione um bloco, polilinha ou hachura para explodir.");
     return 0;
   }
   const plan = alvos.slice().sort((a, b) => b - a).map((idx) => ({
     idx,
-    novas: (arrAtual[idx].prims || []).map((pr) => entidadeDePrimExplodido(arrAtual[idx], pr, "")),
+    novas: entidadesExplodidasDe(arrAtual[idx]),
   }));
   if (!plan.some((p) => p.novas.length)) {
-    toast.warning("Explodir", "O bloco selecionado não possui geometria para explodir.");
+    toast.warning("Explodir", "O elemento selecionado não possui geometria para explodir.");
     return 0;
   }
   const lote = "ex" + Date.now().toString(36) + "_" + Math.floor(Math.random() * 10000).toString(36);
@@ -8289,11 +8980,11 @@ function explodirSelecaoAtual() {
     aplicar();
     renderTudo();
   } else {
-    total = editor.executar("Explodir bloco", aplicar, editorCtx) || 0;
+    total = editor.executar("Explodir elementos", aplicar, editorCtx) || 0;
   }
   const qtd = lay ? (ed.cercaSel || []).length : total;
   if (qtd) {
-    toast.success("Bloco explodido", `${qtd} primitiva(s) viraram elementos editáveis.`);
+    toast.success("Explodido", `${qtd} elemento(s) gerado(s) e selecionado(s).`);
     selecionarAbaSidebar("detalhes");
     atualizarSelecaoListas(); renderSelectionBar(); renderDetalhes(); draw();
   }
@@ -8712,6 +9403,7 @@ function agendarDraw(forcarFundo) {
 }
 
 function cursorFerramenta() {
+  if (S.editor && S.editor.blocoInserir) return "crosshair";
   const f = S.editor.ferramenta;
   if (f === "poste" || f === "cabo-mt" || f === "cabo-bt" || f === "dividir" || f === "aparar" || f === "estender" || f === "viewport" || f === "cerca" || f === "cerca-padrao" || f === "cerca-converter" || f === "cerca-converter-padrao" || f === "trim" || f === "dan" || FERRAMENTAS_DESENHO.has(f)) return "crosshair";
   if (f === "texto") return "text";
@@ -8922,6 +9614,34 @@ function ligarCanvas() {
     if (!S.projeto) return;
     const ed = S.editor;
     const mundo = s2w(mx, my);
+    if (ed.blocoInserir) {
+      ev.preventDefault();
+      const spec = ed.blocoInserir;
+      const sp = editor.snapMundo(mundo);
+      const ent = instanciarBlocoDoProjeto({ nome: spec.nome, prims: spec.prims, bbox: spec.bbox }, sp.x, sp.y, spec.escala);
+      ed.blocoInserir = null;
+      const cvb = $("#epCanvas"); if (cvb) cvb.style.cursor = cursorFerramenta();
+      if (ent) {
+        let criado = null;
+        editor.executar("Inserir bloco " + ent.bloco, () => {
+          criado = editor.adicionarEntidadeDesenho(ent);
+        }, editorCtx);
+        const arr = listaDesenhoAtiva() || [];
+        const idx = criado ? arr.indexOf(criado) : -1;
+        ed.selecionados = new Set();
+        ed.textoSelecionado = null;
+        ed.cercaSel = idx >= 0 ? [idx] : [];
+        ed.dxfSel = idx >= 0 ? { escopo: "desenho", entIdx: idx } : null;
+        S.selecionado = null;
+        if ($("#epHud")) $("#epHud").textContent = `Bloco ${ent.bloco} inserido em X ${fmtMover(sp.x)}, Y ${fmtMover(sp.y)} m`;
+        atualizarSelecaoListas();
+        renderSelectionBar();
+        renderDetalhes();
+        draw();
+        toast.success("Bloco inserido", `${ent.bloco} · escala ${formatarFatorEscala(spec.escala)}x`);
+      }
+      return;
+    }
     if (ed.deslocandoPoste) {
       ev.preventDefault();
       aplicarPontoDeslocamentoPoste(mx, my, ev);
@@ -10992,6 +11712,7 @@ function mudarFerramenta(f) {
   ed.caboConfig = null;
   ed.pendenteDesenho = null;
   ed.pendenteViewport = null;
+  ed.blocoInserir = null;
   ed.marquee = null;
   ed.cercaDesenho = null;
   ed.cercaMarquee = null;
@@ -11183,14 +11904,16 @@ function colarSelecaoUI() {
       novo.usuario = true;
       novo.origemUsuario = "copia";
       novo.camada = "DESENHO";
-      delete novo.layoutRef;
-      delete novo.espacoLayout;
-      delete novo.vinculoProjeto;
       delete novo.papel;
       delete novo.elemento;
       delete novo.guid;
       delete novo.idXdata;
     }
+    // O destino e sempre o Model: remove marcas do espaco de papel e vinculos
+    // antigos para a entidade ser desenhada/selecionada como desenho livre.
+    delete novo.layoutRef;
+    delete novo.espacoLayout;
+    delete novo.vinculoProjeto;
     const b = bboxEntidadeMundo(novo);
     if (b) transladarEntidade(novo, sp.x - (b.x1 + b.x2) / 2, sp.y - (b.y1 + b.y2) / 2);
     editor.executar("Colar desenho", () => editor.adicionarEntidadeDesenho(novo), editorCtx);
@@ -11371,7 +12094,7 @@ async function executarComando(res, api) {
     }
     case "explodir": {
       const n = explodirSelecaoAtual();
-      log(n ? `${n} primitiva(s) gerada(s) ao explodir o bloco.` : "Selecione um bloco (INSERT) para explodir.", n ? "ok" : "err");
+      log(n ? `${n} elemento(s) gerado(s) ao explodir.` : "Selecione um bloco, polilinha ou hachura para explodir.", n ? "ok" : "err");
       return;
     }
     case "padronizar": {
@@ -11472,6 +12195,17 @@ async function executarComando(res, api) {
       return;
     }
     case "analisar": await analisarProjeto(); return;
+    case "salvar": {
+      const r = await salvarAutosaveAgora({ manual: true });
+      if (r && r.ok) log("Projeto salvo (autosave atualizado).", "ok");
+      else log("Nao foi possivel salvar agora.", "err");
+      return;
+    }
+    case "insert": {
+      const ok = abrirPainelInserirBlocos(res.resto || "");
+      log(ok ? "Painel Inserir bloco aberto (busque pelo nome e clique em Inserir)." : "Abra um projeto antes de inserir blocos.", ok ? "ok" : "err");
+      return;
+    }
     case "dxf": { const r = await exportarDxf(null); log(r && r.ok ? "DXF final gerado." : "DXF nao gerado.", r && r.ok ? "ok" : "info"); return; }
     case "json": { const r = await salvarJson(null); log(r && r.ok ? "JSON salvo." : "JSON nao salvo.", r && r.ok ? "ok" : "info"); return; }
     case "sidebar": alternarSidebar(); log("Painel lateral alternado.", "ok"); return;
@@ -11634,7 +12368,7 @@ function temSelecaoParaCard() {
 }
 function sidebarDeveMostrar() {
   if (S.sidebarOculta) return false;
-  return temSelecaoParaCard() || !!S.sidebarManual;
+  return S.tab === "inserir" || temSelecaoParaCard() || !!S.sidebarManual;
 }
 function aplicarSidebarUI() {
   const main = $(".ep-main");
@@ -11782,6 +12516,18 @@ function ligarEventos() {
   });
   $("#epBtnGeo")?.addEventListener("click", () => iniciarGeoPorPoste());
   $("#epBtnBlocos")?.addEventListener("click", () => modaisApi?.abrirModalBlocos());
+  $("#epBtnInserirBlocos")?.addEventListener("click", () => abrirPainelInserirBlocos(""));
+  $("#epInserirBusca")?.addEventListener("input", () => {
+    epInserirBusca = $("#epInserirBusca")?.value || "";
+    renderInserirBlocos();
+  });
+  $$("#epInserirFiltros .ep-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      epInserirFiltro = btn.dataset.insFiltro || "todos";
+      $$("#epInserirFiltros .ep-chip").forEach((b) => b.classList.toggle("active", b === btn));
+      renderInserirBlocos();
+    });
+  });
   $("#epBtnPadronizar")?.addEventListener("click", () => modaisApi?.abrirModalPadronizar());
   $("#epBtnSubstituirCabos")?.addEventListener("click", () => modaisApi?.abrirModalSubstituirCabosEmLote());
   $("#epBtnExplodir")?.addEventListener("click", () => explodirSelecaoAtual());
@@ -11947,6 +12693,32 @@ function ligarEventos() {
     modaisApi?.abrirModalCabosLote(ids);
   });
 
+  $("#epBtnMapMenu")?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const pop = $("#epMapControls");
+    if (!pop) return;
+    pop.hidden = !pop.hidden;
+    $("#epBtnMapMenu")?.setAttribute("aria-expanded", pop.hidden ? "false" : "true");
+    if (pop.hidden) {
+      const rot = $("#epBaseRotulosPop");
+      if (rot) rot.hidden = true;
+      atualizarRotulosBaseUI();
+    }
+  });
+  document.addEventListener("mousedown", (ev) => {
+    const pop = $("#epMapControls");
+    if (!pop || pop.hidden) return;
+    const menu = $("#epMapMenu");
+    if (menu && menu.contains(ev.target)) return;
+    fecharMenuMapa();
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape") return;
+    const pop = $("#epMapControls");
+    if (pop && !pop.hidden) fecharMenuMapa();
+  });
+  atualizarEstadoMapaMenu();
+
   $("#epMapOn")?.addEventListener("change", () => {
     const marcar = $("#epMapOn").checked;
     if (marcar && (!S.projeto || !temGeo(S.projeto))) {
@@ -11958,6 +12730,7 @@ function ligarEventos() {
     }
     S.mapa.on = marcar;
     try { localStorage.setItem(LS.mapa, JSON.stringify(S.mapa)); } catch (e) { /* */ }
+    atualizarEstadoMapaMenu();
     draw();
   });
   $("#epMapSource")?.addEventListener("change", () => {
@@ -11997,6 +12770,7 @@ function ligarEventos() {
       } finally { ocultarLoading(); }
     }
     try { localStorage.setItem(LS.mapa, JSON.stringify(S.mapa)); } catch (e) { /* */ }
+    atualizarEstadoMapaMenu();
     draw();
   });
   $("#epBaseOpacity")?.addEventListener("input", () => {
@@ -12052,6 +12826,7 @@ function ligarEventos() {
   $("#epBaseCapOn")?.addEventListener("change", () => {
     S.mapa.baseCapOn = !!$("#epBaseCapOn").checked;
     try { localStorage.setItem(LS.mapa, JSON.stringify(S.mapa)); } catch (e) { /* */ }
+    atualizarEstadoMapaMenu();
     draw();
   });
   $("#epBtnMoverBase")?.addEventListener("click", () => iniciarMoverBase());
@@ -12083,6 +12858,12 @@ function ligarEventos() {
       return;
     }
     if (document.querySelector('.view[data-view="eproject"]')?.classList.contains("is-active") !== true) return;
+    // Ctrl+S funciona mesmo com foco na linha de comando/campos (salva o autosave).
+    if (acaoDoEvento(ev) === "salvar") {
+      ev.preventDefault();
+      executarAcaoAtalho("salvar");
+      return;
+    }
     if (ev.key === "Escape") {
       const popRot = $("#epBaseRotulosPop");
       if (popRot && !popRot.hidden) { ev.preventDefault(); popRot.hidden = true; atualizarRotulosBaseUI(); return; }
@@ -12172,6 +12953,7 @@ function ligarEventos() {
       const ed = S.editor;
       if (S.geoPick && S.geoPick.ativo) { S.geoPick = null; cv.style.cursor = cursorFerramenta(); draw(); return; }
       if (S.calculo && S.calculo.porPoste) { cancelarCalculoPorPoste(); return; }
+      if (ed.blocoInserir) { ed.blocoInserir = null; const cvbi = $("#epCanvas"); if (cvbi) cvbi.style.cursor = cursorFerramenta(); if ($("#epHud")) $("#epHud").textContent = "Pronto"; renderSelectionBar(); draw(); return; }
       if (ed.movendoBase) { finalizarMoverBase(true); return; }
       if (ed.atribuindoPoste) { finalizarAtribuicaoPoste(); return; }
       if (ed.deslocandoPoste) { finalizarDeslocamentoPoste(); return; }
@@ -12237,6 +13019,7 @@ function executarAcaoAtalho(acao) {
     case "circulo": mudarFerramenta("circulo"); break;
     case "arco": mudarFerramenta("arco"); break;
     case "ajuda": modaisApi?.abrirModalAjuda(); break;
+    case "salvar": void salvarAutosaveAgora({ manual: true }); break;
     case "desfazer": editor.desfazer(editorCtx); break;
     case "refazer": editor.refazer(editorCtx); break;
     case "copiar": copiarSelecaoUI(); break;
@@ -12436,6 +13219,9 @@ export function initEProject() {
     escolherArquivoProjeto, finalizarImportacao, novoDesenhoVazio, mudarFerramenta,
     iniciarCaboComConfig,
     lerArquivoBlocosDxf,
+    lerArquivoBlocosJson,
+    listarBlocosProjeto: () => listarBlocosDoProjeto(S.projeto),
+    inserirBlocoProjeto: (bloco, escala) => iniciarInsercaoBlocoProjeto(bloco, escala),
     cercaSelecionadaQtd: () => (S.editor.cercaSel || []).length,
     iniciarCercaPadrao: (cfg) => {
       S.editor.cercaCfg = Object.assign({}, S.editor.cercaCfg || CERCA_CFG_PADRAO, cfg || {});
@@ -12540,6 +13326,7 @@ export function initEProject() {
     }
     try { renderTudo(); } catch (e) { /* */ }
     try { draw(); } catch (e) { /* */ }
+    if (S.tab === "inserir") { try { renderInserirBlocos(); } catch (e) { /* */ } }
   });
   carregarBlocosUsuario();
   registrarOuvintePerfil(() => {
@@ -12564,6 +13351,16 @@ export function initEProject() {
   renderProjTabs();
   renderTudo();
   atualizarToolbarEditor();
+  // Recupera abas/projetos do autosave em disco e ativa o salvamento continuo.
+  void restaurarAutosaveInicial();
+  window.addEventListener("pagehide", salvarAutosaveAntesDeFechar);
+  window.addEventListener("beforeunload", salvarAutosaveAntesDeFechar);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") salvarAutosaveAntesDeFechar();
+  });
+  setInterval(() => {
+    if (epAutosavePronto && epAutosaveSujo) void salvarAutosaveAgora();
+  }, 15000);
   bus.on("ui:view", (view) => {
     if (view === "eproject") {
       requestAnimationFrame(() => { resizeCanvas(); if (S.projeto && !S.view.fitted) { fitView(); draw(); } });
@@ -12606,6 +13403,8 @@ export function initEProject() {
     refazer: () => editor.refazer(editorCtx),
     mudarFerramenta,
     explodirSelecaoAtual,
+    salvarAutosave: (opcoes) => salvarAutosaveAgora(opcoes),
+    serializarAutosave: () => serializarEstadoProjetoAutosave(),
     aplicarPadronizacao,
     calcular: rodarCalculo,
     limparCalculo,
@@ -12619,6 +13418,9 @@ export function initEProject() {
     removerBaseCapturada: () => removerBaseCapturada(),
     inserirLayoutExterno,
     inserirLayoutNoProjeto,
+    listarBlocosProjeto: () => listarBlocosDoProjeto(S.projeto),
+    inserirBlocoProjeto: (bloco, escala) => iniciarInsercaoBlocoProjeto(bloco, escala),
+    abrirPainelInserirBlocos: (termo) => abrirPainelInserirBlocos(termo || ""),
     ia: () => iaApi,
   };
 }

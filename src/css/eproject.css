@@ -115,18 +115,40 @@
 }
 .ep-tool-btn:hover { background: var(--surface-3); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
 
-.ep-map-controls {
-  position: absolute; left: 12px; bottom: 46px; z-index: 6; display: flex; align-items: center; gap: 10px;
-  padding: 7px 10px; border-radius: 12px; background: color-mix(in srgb, var(--surface-2) 88%, transparent); border: 1px solid var(--border, color-mix(in srgb, var(--text) 10%, transparent));
-  backdrop-filter: blur(10px); font-size: 11.5px; color: var(--text-2);
+.ep-map-menu {
+  position: absolute; left: 12px; bottom: 46px; z-index: 6; display: flex; flex-direction: column; align-items: flex-start;
 }
-.ep-map-controls label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap; }
+.ep-map-toggle {
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 10px; cursor: pointer;
+  border: 1px solid var(--border-strong, color-mix(in srgb, var(--text) 14%, transparent));
+  background: color-mix(in srgb, var(--surface-2) 90%, transparent); color: var(--text-2);
+  font-size: 11px; font-weight: 700; white-space: nowrap; backdrop-filter: blur(10px);
+}
+.ep-map-toggle:hover { border-color: color-mix(in srgb, var(--accent) 50%, transparent); color: var(--text); }
+.ep-map-toggle[aria-expanded="true"] { border-color: color-mix(in srgb, var(--accent) 60%, transparent); background: color-mix(in srgb, var(--accent) 12%, var(--surface-2)); color: var(--text); }
+.ep-map-toggle .icon { color: var(--muted, #8b8b93); }
+.ep-map-state-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); opacity: .45; }
+.ep-map-state-dot.on { background: var(--success); opacity: 1; box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 14%, transparent); }
+.ep-map-controls {
+  position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 20;
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 10px; align-items: center;
+  width: 340px; max-width: min(360px, calc(100vw - 24px)); padding: 10px 12px; border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-2) 96%, transparent); border: 1px solid var(--border-strong, color-mix(in srgb, var(--text) 18%, transparent));
+  box-shadow: 0 14px 36px color-mix(in srgb, #000 38%, transparent); backdrop-filter: blur(10px);
+  font-size: 11.5px; color: var(--text-2); box-sizing: border-box;
+}
+.ep-map-controls[hidden] { display: none; }
+.ep-map-controls label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap; min-width: 0; }
+.ep-map-field span { overflow: hidden; text-overflow: ellipsis; }
+.ep-map-slider { grid-column: 1 / -1; }
 .ep-map-controls select {
-  height: 28px; border-radius: 8px; border: 1px solid var(--border-strong, color-mix(in srgb, var(--text) 14%, transparent));
+  width: 100%; height: 28px; border-radius: 8px; border: 1px solid var(--border-strong, color-mix(in srgb, var(--text) 14%, transparent));
   background: var(--bg-subtle); color: #f2f2f4; padding: 0 6px; font-size: 11.5px; outline: none;
 }
-.ep-map-controls input[type=range] { width: 86px; accent-color: var(--accent); }
-#epMapOpacityVal { width: 34px; text-align: right; font-family: var(--font-mono, monospace); font-size: 10.5px; color: var(--muted, #8b8b93); }
+.ep-map-controls input[type=range] { flex: 1 1 auto; width: auto; min-width: 0; accent-color: var(--accent); }
+#epMapOpacityVal, #epBaseOpacityVal { width: 34px; text-align: right; font-family: var(--font-mono, monospace); font-size: 10.5px; color: var(--muted, #8b8b93); }
+.ep-map-controls > .ep-rotulos-wrap { grid-column: 1 / 2; }
+.ep-map-controls > .ep-fundo-btn { justify-self: end; }
 .ep-rotulos-wrap { position: relative; display: inline-flex; align-items: center; }
 .ep-rotulos-btn {
   display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 8px; border-radius: 8px;
@@ -339,7 +361,7 @@
 .ep-lg-dot.base-p { background: var(--warning); }
 .ep-lg-line.base-bt { border-color: var(--success); opacity: .8; }
 .ep-lg-line.base-mt { border-color: var(--danger); opacity: .8; }
-.ep-map-controls { flex-wrap: wrap; max-width: 70%; row-gap: 5px; }
+.ep-map-menu { max-width: calc(100% - 24px); }
 .ep-input {
   height: 29px; border-radius: 8px; border: 1px solid var(--border-strong, color-mix(in srgb, var(--text) 14%, transparent));
   background: var(--bg-subtle); color: var(--text, #f2f2f4); padding: 0 9px;
@@ -473,7 +495,7 @@
 .ep-atalho-btn { min-width: 92px; font-family: var(--font-mono, monospace); font-size: 11px; }
 
 /* ------------------------------------------------------ linha de comando -- */
-.ep-map-controls { bottom: 76px; }
+.ep-map-menu { bottom: 76px; }
 .ep-canvas-tools { bottom: 76px; }
 .ep-cmdline {
   position: absolute; left: 12px; right: 12px; bottom: 40px; z-index: 8;
@@ -579,27 +601,49 @@
   background: var(--bg-subtle); color: #f2f2f4; font-size: 8.5px; padding: 0 1px; outline: none;
 }
 
-.ep-statusbar {
-  position: absolute; left: 0; right: 0; bottom: 0; z-index: 7; height: 25px;
-  display: flex; align-items: center; gap: 8px; padding: 0 10px;
-  background: color-mix(in srgb, var(--surface-2) 92%, transparent); border-top: 1px solid var(--border, color-mix(in srgb, var(--text) 10%, transparent));
-  font-family: var(--font-mono, Consolas, monospace); font-size: 10.5px; color: var(--muted);
-  backdrop-filter: blur(8px); white-space: nowrap; overflow: hidden;
+/* Barra de status do CAD hospedada na barra global inferior do app */
+.statusbar > .ep-statusbar {
+  display: none; align-items: center; gap: 8px; min-width: 0;
+  padding: 0; border: none; background: transparent;
+  font-family: var(--font-mono, Consolas, monospace); font-size: 9.5px; color: var(--faint);
+  white-space: nowrap; overflow: visible;
 }
-.ep-status-item { color: var(--text-2); font-weight: 700; min-width: 86px; }
-.ep-status-sep { width: 1px; height: 13px; background: color-mix(in srgb, var(--text) 12%, transparent); flex: 0 0 auto; }
-.ep-status-coord { min-width: 215px; }
-.ep-status-toggle {
+body[data-view="eproject"] .statusbar { grid-template-columns: auto minmax(0, 1fr); gap: 14px; }
+body[data-view="eproject"] .statusbar .status-center,
+body[data-view="eproject"] .statusbar .status-right { display: none; }
+body[data-view="eproject"] .statusbar > .ep-statusbar { display: flex; }
+.statusbar > .ep-statusbar .ep-status-item { color: var(--muted); font-weight: 700; min-width: 78px; }
+.statusbar > .ep-statusbar .ep-status-sep { width: 1px; height: 10px; background: var(--border-strong); opacity: .65; flex: 0 0 auto; }
+.statusbar > .ep-statusbar .ep-status-coord { min-width: 190px; }
+.statusbar > .ep-statusbar .ep-status-toggle {
   height: 18px; padding: 0 6px; border-radius: 4px; cursor: pointer;
-  border: 1px solid color-mix(in srgb, var(--text) 25%, transparent); background: transparent; color: var(--muted);
-  font-family: inherit; font-size: 9.5px; font-weight: 700; letter-spacing: .3px;
+  border: 1px solid var(--border-strong); background: transparent; color: var(--muted);
+  font-family: inherit; font-size: 8.5px; font-weight: 700; letter-spacing: .3px;
 }
-.ep-status-toggle.on { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
-.ep-status-zoom { margin-left: auto; color: var(--muted); }
+.statusbar > .ep-statusbar .ep-status-toggle.on { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+.statusbar > .ep-statusbar .ep-status-zoom { margin-left: auto; color: var(--faint); }
+.statusbar > .ep-statusbar .ep-map-menu {
+  position: relative; left: auto; bottom: auto; max-width: none; z-index: 60;
+  display: inline-flex; flex-direction: row; align-items: center;
+}
+.statusbar > .ep-statusbar .ep-map-toggle {
+  height: 18px; padding: 0 6px; gap: 4px; border-radius: 4px; cursor: pointer;
+  border: 1px solid var(--border-strong); background: transparent; color: var(--muted);
+  font-family: inherit; font-size: 8.5px; font-weight: 700; letter-spacing: .3px; text-transform: uppercase;
+  white-space: nowrap; backdrop-filter: none;
+}
+.statusbar > .ep-statusbar .ep-map-toggle:hover { color: var(--text); border-color: color-mix(in srgb, var(--accent) 55%, transparent); background: transparent; }
+.statusbar > .ep-statusbar .ep-map-toggle[aria-expanded="true"] { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+.statusbar > .ep-statusbar .ep-map-toggle .icon { width: 12px; height: 12px; color: inherit; }
+.statusbar > .ep-statusbar .ep-map-state-dot { width: 5px; height: 5px; }
+.statusbar > .ep-statusbar .ep-map-controls {
+  left: 0; right: auto; bottom: calc(100% + 10px); width: 340px;
+  box-shadow: 0 -10px 34px color-mix(in srgb, #000 38%, transparent);
+}
 
 .ep-selection-bar { bottom: 32px; }
 .ep-cmdline { bottom: 64px; }
-.ep-map-controls { bottom: 100px; }
+.ep-map-menu { bottom: 100px; }
 .ep-canvas-tools { bottom: 100px; }
 
 .ep-empty-actions {
@@ -827,9 +871,12 @@
 .ep-bloc-import-inputs input[type=text] { height: 26px; border-radius: 7px; background: var(--input-bg); border: 1px solid color-mix(in srgb, var(--text) 25%, transparent); color: var(--text); padding: 0 6px; font-size: 12px; }
 .ep-bloc-import-inputs input.ep-bloc-cod { width: 108px; font-family: var(--font-mono, monospace); font-weight: 700; text-transform: uppercase; }
 .ep-bloc-import-inputs input.ep-bloc-esc { width: 62px; text-align: center; }
+.ep-blocos-hint { font-size: 10.5px; line-height: 1.45; color: var(--muted); margin: -2px 0 8px; }
 .ep-blocos-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px; max-height: 38vh; overflow-y: auto; }
-.ep-bloc-card { display: flex; align-items: center; gap: 9px; padding: 8px; border-radius: 10px; background: color-mix(in srgb, var(--surface-2) 45%, transparent); border: 1px solid color-mix(in srgb, var(--text) 14%, transparent); min-width: 0; }
+.ep-blocos-proj-grid { max-height: 30vh; }
+.ep-bloc-card { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; padding: 8px; border-radius: 10px; background: color-mix(in srgb, var(--surface-2) 45%, transparent); border: 1px solid color-mix(in srgb, var(--text) 14%, transparent); min-width: 0; }
 .ep-bloc-card.usuario { border-color: color-mix(in srgb, var(--accent) 32%, transparent); }
+.ep-blocos-grid:has(.ep-bloc-card.cfg-open) { grid-template-columns: 1fr; }
 .ep-bloc-canvas { flex: 0 0 auto; border-radius: 8px; background: radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--accent) 8%, transparent), color-mix(in srgb, var(--surface-2) 65%, transparent)); border: 1px solid color-mix(in srgb, var(--text) 16%, transparent); }
 .ep-bloc-info { min-width: 0; flex: 1 1 auto; }
 .ep-bloc-name { font-size: 12px; font-weight: 700; color: var(--text); font-family: var(--font-mono, monospace); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -837,6 +884,17 @@
 .ep-bloc-badge { font-size: 9px; font-weight: 800; letter-spacing: .4px; text-transform: uppercase; padding: 1px 6px; border-radius: 5px; }
 .ep-bloc-badge.user { color: var(--accent-text); background: color-mix(in srgb, var(--accent) 14%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent); }
 .ep-bloc-badge.cs { color: var(--success); background: color-mix(in srgb, var(--success) 12%, transparent); border: 1px solid color-mix(in srgb, var(--success) 30%, transparent); }
+.ep-bloc-badge.proj { color: var(--warning); background: color-mix(in srgb, var(--warning) 12%, transparent); border: 1px solid color-mix(in srgb, var(--warning) 32%, transparent); }
+.ep-bloc-proj-card { border-color: color-mix(in srgb, var(--warning) 26%, transparent); }
+.ep-bloc-proj-scale { margin: 4px 0; font-size: 10.5px; color: var(--muted); }
+.ep-bloc-proj-scale label { display: inline-flex; align-items: center; gap: 5px; }
+.ep-bloc-proj-scale input { width: 64px; height: 24px; border-radius: 6px; background: var(--input-bg); border: 1px solid color-mix(in srgb, var(--text) 25%, transparent); color: var(--text); padding: 0 5px; font-size: 11.5px; text-align: center; }
+.ep-bloc-edicao, .ep-bloc-uso { flex: 1 0 100%; width: 100%; box-sizing: border-box; }
+.ep-bloc-edicao { margin-top: 4px; padding: 8px 9px; border-radius: 8px; background: color-mix(in srgb, var(--surface-2) 62%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent); }
+.ep-bloc-edit-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; margin: 6px 0 8px; font-size: 10.5px; color: var(--muted); }
+.ep-bloc-edit-grid label { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.ep-bloc-edit-grid input[type=text], .ep-bloc-edit-grid select { width: 100%; min-width: 0; height: 26px; border-radius: 7px; background: var(--input-bg); border: 1px solid color-mix(in srgb, var(--text) 25%, transparent); color: var(--text); padding: 0 6px; font-size: 11.5px; box-sizing: border-box; }
+.ep-bloc-edit-grid label.ep-bloc-chk { flex-direction: row; align-items: center; grid-column: 1 / -1; gap: 5px; }
 .ep-bloc-card-actions { display: flex; gap: 5px; margin-top: 4px; flex-wrap: wrap; }
 .ep-bloc-card-actions .ep-btn { height: 24px; padding: 0 8px; font-size: 11px; }
 .ep-bloc-card.cfg-open { align-items: flex-start; border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
@@ -855,7 +913,7 @@
 
 /* ------------------------------------------------- abas de layouts (CAD) --- */
 .ep-layout-tabs {
-  position: absolute; left: 0; right: 0; bottom: 25px; z-index: 7; height: 27px;
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 7; height: 27px;
   display: flex; align-items: flex-end; gap: 3px; padding: 0 8px;
   overflow-x: auto; overflow-y: hidden; white-space: nowrap;
   background: color-mix(in srgb, var(--surface-2) 90%, transparent); border-top: 1px solid var(--border, color-mix(in srgb, var(--text) 10%, transparent));
@@ -881,7 +939,7 @@
 .ep-layout-tab-x:hover { background: color-mix(in srgb, var(--danger) 35%, transparent); color: var(--text); opacity: 1; }
 .ep-selection-bar { bottom: 58px; }
 .ep-cmdline { bottom: 90px; }
-.ep-map-controls, .ep-canvas-tools { bottom: 126px; }
+.ep-map-menu, .ep-canvas-tools { bottom: 126px; }
 
 /* ------------------------------------------------- ribbon em abas (CAD) --- */
 .ep-cad-bar {
@@ -1391,6 +1449,25 @@ body.ep-resizing, body.ep-resizing * { cursor: col-resize !important; user-selec
 .ep-blocos-confirm-actions { display: flex; gap: 6px; justify-content: flex-end; }
 .ep-pad-person-table { max-height: 42vh; overflow-y: auto; }
 
+/* ------------------------------------------ painel lateral Inserir bloco -- */
+.ep-insert-head { flex: 0 0 auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; border-bottom: 1px solid var(--border, color-mix(in srgb, var(--text) 8%, transparent)); }
+.ep-insert-search { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 8px; border-radius: 8px; background: var(--input-bg); border: 1px solid color-mix(in srgb, var(--text) 22%, transparent); color: var(--muted); }
+.ep-insert-search:focus-within { border-color: color-mix(in srgb, var(--accent) 65%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent); }
+.ep-insert-search .ep-input { flex: 1 1 auto; min-width: 0; height: 28px; padding: 0; border: none; background: transparent; box-shadow: none; }
+.ep-insert-head .ep-chips { padding: 0; }
+.ep-insert-count { font-size: 10.5px; }
+.ep-insert-grid { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 10px 12px 14px; display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; align-content: start; }
+.ep-ins-card { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 7px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--text) 14%, transparent); background: color-mix(in srgb, var(--surface-2) 45%, transparent); }
+.ep-ins-card:hover { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.ep-ins-card .ep-bloc-canvas { align-self: center; max-width: 100%; }
+.ep-ins-name { font-size: 11.5px; font-weight: 700; color: var(--text); font-family: var(--font-mono, monospace); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ep-ins-meta { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; min-height: 14px; font-size: 9.5px; color: var(--muted); }
+.ep-ins-actions { display: flex; align-items: center; gap: 5px; margin-top: auto; }
+.ep-ins-scale { display: inline-flex; align-items: center; gap: 3px; font-size: 9.5px; color: var(--muted); white-space: nowrap; }
+.ep-ins-scale input { width: 46px; height: 23px; border-radius: 6px; background: var(--input-bg); border: 1px solid color-mix(in srgb, var(--text) 25%, transparent); color: var(--text); padding: 0 4px; font-size: 10.5px; text-align: center; }
+.ep-ins-actions .ep-btn { flex: 1 1 auto; justify-content: center; height: 23px; padding: 0 6px; font-size: 10.5px; }
+.ep-ins-empty { grid-column: 1 / -1; padding: 22px 10px; text-align: center; color: var(--muted); font-size: 11.5px; }
+
 /* Alca de redimensionamento da barra flutuante de propriedades do texto */
 .ep-text-props { resize: horizontal; min-width: 280px; max-width: min(760px, calc(100vw - 24px)); }
 .ep-text-props-resize {
@@ -1408,12 +1485,12 @@ body.ep-resizing, body.ep-resizing * { cursor: col-resize !important; user-selec
 
 /* Pilha inferior: status (0-25) + layouts (25-52) + linha de comando + mapa/zoom.
    A linha de comando reserva espaco real (historico/sugestoes) em --ep-cmd-reserve. */
-.ep-canvas-wrap { --ep-cmd-base-bottom: 56px; --ep-cmd-reserve: 28px; }
+.ep-canvas-wrap { --ep-cmd-base-bottom: 31px; --ep-cmd-reserve: 28px; }
 .ep-canvas-wrap .ep-cmdline { bottom: var(--ep-cmd-base-bottom); }
-.ep-canvas-wrap .ep-map-controls,
+.ep-canvas-wrap .ep-map-menu,
 .ep-canvas-wrap .ep-canvas-tools { bottom: calc(var(--ep-cmd-base-bottom) + var(--ep-cmd-reserve) + 10px); }
-.ep-canvas-wrap[data-barra-pos="bottom"] { --ep-cmd-base-bottom: 104px; }
-.ep-canvas-wrap[data-barra-pos="left"] .ep-map-controls { left: 62px; }
+.ep-canvas-wrap[data-barra-pos="bottom"] { --ep-cmd-base-bottom: 79px; }
+.ep-canvas-wrap[data-barra-pos="left"] .ep-map-menu { left: 62px; }
 .ep-canvas-wrap[data-barra-pos="right"] .ep-canvas-tools { right: 62px; }
 .ep-canvas-wrap[data-barra-pos="right"] .ep-hud { right: 66px; }
 

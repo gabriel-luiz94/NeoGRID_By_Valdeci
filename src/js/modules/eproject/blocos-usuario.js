@@ -39,6 +39,7 @@ const upper = (v) => String(v == null ? "" : v).trim().toUpperCase();
 /* --------------------------------------------------------------- estado --- */
 const estado = {
   blocos: [],
+  ocultos: new Set(),
   carregado: false,
   carregando: null,
   caminho: "",
@@ -98,6 +99,13 @@ export function formatarEscalaBloco(valor) {
   }
   const arred = Math.round(n * 1000) / 1000;
   return String(arred);
+}
+
+/* Fator numérico amigável (ex.: 0,7) para exibir/editar escala de bloco. */
+export function formatarFatorEscala(valor) {
+  const n = normalizarEscalaBloco(valor);
+  const r = Math.round(n * 10000) / 10000;
+  return String(r).replace(".", ",");
 }
 
 export function derivarCodigoVariante(nome) {
@@ -726,10 +734,12 @@ export function listarBibliotecaBlocos(opcoes = {}) {
     out.push(copia);
   }
   for (const cs of CADSUITE_BLOCOS) {
+    if (estado.ocultos.has(upper(cs.nome)) && !opcoes.incluirOcultos) continue;
     const substituido = overrides.has(upper(cs.nome));
     if (substituido && !incluirSubstituidos) continue;
     const copia = clonarBloco(cs);
     copia.substituido = substituido;
+    copia.oculto = estado.ocultos.has(upper(cs.nome));
     out.push(copia);
   }
   void idx;
@@ -774,6 +784,13 @@ function extrairListaBlocosDeJson(data) {
   return [];
 }
 
+function extrairOcultosDeJson(data) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return [];
+  if (Array.isArray(data.ocultos)) return data.ocultos.map(upper).filter(Boolean);
+  if (data.usuario && Array.isArray(data.usuario.ocultos)) return data.usuario.ocultos.map(upper).filter(Boolean);
+  return [];
+}
+
 function normalizarListaBlocos(lista) {
   const mapa = new Map();
   for (const item of lista || []) {
@@ -796,6 +813,7 @@ export async function carregarBlocosUsuario(opcoes = {}) {
   if (estado.carregando) return estado.carregando;
   estado.carregando = (async () => {
     let lista = [];
+    let ocultos = [];
     let caminho = "";
     let persistencia = "memoria";
     let erro = "";
@@ -810,6 +828,7 @@ export async function carregarBlocosUsuario(opcoes = {}) {
           if (r && r.ok) {
             caminho = r.path || "";
             lista = extrairListaBlocosDeJson(r.data);
+            ocultos = extrairOcultosDeJson(r.data);
             persistencia = "arquivo";
             if (r.aviso) erro = String(r.aviso);
           } else {
@@ -823,7 +842,9 @@ export async function carregarBlocosUsuario(opcoes = {}) {
           try {
             const bruto = st.getItem(CHAVE_STORAGE_BLOCOS);
             if (bruto) {
-              lista = extrairListaBlocosDeJson(JSON.parse(bruto));
+              const data = JSON.parse(bruto);
+              lista = extrairListaBlocosDeJson(data);
+              ocultos = extrairOcultosDeJson(data);
               persistencia = "localStorage";
             }
           } catch (e) { if (!erro) erro = "storage: " + (e && e.message ? e.message : String(e)); }
@@ -831,6 +852,7 @@ export async function carregarBlocosUsuario(opcoes = {}) {
       }
     }
     estado.blocos = normalizarListaBlocos(lista);
+    estado.ocultos = new Set(ocultos || []);
     estado.caminho = caminho;
     estado.persistencia = persistencia;
     estado.erro = erro;
@@ -853,6 +875,7 @@ export function payloadBlocosUsuario() {
   return {
     versao: VERSAO_BLOCOS,
     atualizadoEm: new Date().toISOString(),
+    ocultos: Array.from(estado.ocultos || []),
     blocos: listarBlocosUsuario(),
   };
 }
@@ -944,8 +967,29 @@ export async function removerBlocoUsuario(idOuNome, opcoes = {}) {
   return { ok: true, total: estado.blocos.length, salvo };
 }
 
+/* Remove um bloco da biblioteca: do usuario apaga de vez; se for um padrao
+   CadSuite, oculta-o da biblioteca (pode ser restaurado depois). */
+export async function removerBlocoBiblioteca(idOuNome, opcoes = {}) {
+  const bruto = String(idOuNome || "");
+  const alvo = upper(bruto.replace(/^cadsuite:/i, ""));
+  const ehUsuario = estado.blocos.some((b) => String(b.id) === String(idOuNome) || upper(b.nome) === alvo || upper(b.nome) === upper(bruto));
+  if (ehUsuario) return removerBlocoUsuario(idOuNome, opcoes);
+  const cs = CADSUITE_BLOCOS.find((b) => upper(b.nome) === alvo);
+  if (!cs) return { ok: false, error: "Bloco nao encontrado." };
+  estado.ocultos.add(upper(cs.nome));
+  notificar({ motivo: "ocultar", blocos: estado.blocos.length });
+  let salvo = { ok: true, persistencia: estado.persistencia };
+  if (opcoes.salvar !== false) salvo = await salvarBlocosUsuario();
+  return { ok: true, padrao: true, total: estado.blocos.length, salvo };
+}
+
+export function listarBlocosOcultos() {
+  return Array.from(estado.ocultos || []);
+}
+
 export async function limparBlocosUsuario(opcoes = {}) {
   estado.blocos = [];
+  estado.ocultos = new Set();
   notificar({ motivo: "limpar", blocos: 0 });
   if (opcoes.salvar === false) return { ok: true };
   return salvarBlocosUsuario();
@@ -954,6 +998,7 @@ export async function limparBlocosUsuario(opcoes = {}) {
 /* Reset apenas em memoria (testes). */
 export function _resetarBibliotecaBlocos() {
   estado.blocos = [];
+  estado.ocultos = new Set();
   estado.carregado = false;
   estado.carregando = null;
   estado.caminho = "";
@@ -965,6 +1010,55 @@ export function _resetarBibliotecaBlocos() {
 }
 
 /* ------------------------------------------------------- exportacao ------- */
+function extrairBlocosParaImportar(data) {
+  if (!data) return [];
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data.usuario)) return data.usuario;
+  if (data.usuario && Array.isArray(data.usuario.blocos)) return data.usuario.blocos;
+  if (Array.isArray(data.blocos)) {
+    return data.blocos.filter((b) => b && typeof b === "object" && b.origem !== "cadSuite");
+  }
+  return [];
+}
+
+/* Importa um JSON da biblioteca (formato do exportarJsonBlocos ou lista de
+   blocos). Por padrao mescla com a biblioteca atual, substituindo blocos de
+   mesmo nome; os blocos padrao CadSuite nunca sao sobrescritos pelo arquivo. */
+export async function importarJsonBlocos(entrada, opcoes = {}) {
+  let dados = entrada;
+  if (typeof entrada === "string") {
+    try { dados = JSON.parse(entrada); }
+    catch (e) { return { ok: false, error: "JSON inválido: " + (e && e.message ? e.message : String(e)) }; }
+  }
+  if (!dados || typeof dados !== "object") return { ok: false, error: "JSON de biblioteca inválido." };
+  const itens = extrairBlocosParaImportar(dados);
+  if (!itens.length) return { ok: false, error: "O JSON não contém blocos do usuário para importar." };
+  let ignorados = 0;
+  const validos = [];
+  for (const item of itens) {
+    if (!item || typeof item !== "object" || item.origem === "cadSuite") { ignorados++; continue; }
+    const b = criarBlocoUsuario(item);
+    if (b) validos.push(b); else ignorados++;
+  }
+  if (!validos.length) return { ok: false, error: "Nenhum bloco válido encontrado no JSON." };
+  const ocultosImportados = extrairOcultosDeJson(dados);
+  if (ocultosImportados.length) {
+    for (const nome of ocultosImportados) estado.ocultos.add(nome);
+  }
+  const r = await adicionarBlocosUsuario(validos, { salvar: opcoes.salvar });
+  if (!r || !r.ok) return { ok: false, error: (r && r.error) || "Falha ao importar blocos." };
+  // Se havia ocultos e adicionarBlocosUsuario salvou antes de atualizar o set,
+  // nao precisa: o set foi alterado antes; garante apenas o retorno atualizado.
+  return {
+    ok: true,
+    importados: validos.length,
+    ignorados,
+    total: estado.blocos.length,
+    ocultos: estado.ocultos.size,
+    salvo: r.salvo,
+  };
+}
+
 export function exportarJsonBlocos() {
   const usuario = listarBlocosUsuario();
   const padroes = listarBlocosCadSuite();
@@ -985,6 +1079,7 @@ export function exportarJsonBlocos() {
     versao: VERSAO_BLOCOS,
     aplicacao: "NeoGrid",
     exportadoEm: new Date().toISOString(),
+    ocultos: Array.from(estado.ocultos || []),
     padroes: padroes.map((b) => ({
       nome: b.nome, codigo: b.codigo, familia: b.familia, variante: b.variante,
       generico: b.generico, operacoes: b.operacoes || [], contextos: b.contextos || [],

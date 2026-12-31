@@ -20,6 +20,7 @@ export function criarEditorEstado() {
     clipboard: null,
     clipboardDesenho: null,
     desenhoExtra: [],
+    blocoInserir: null,
     layersOcultas: new Set(),
     mostrarDesenho: true,
     mostrarAngulacao: false,
