@@ -65,13 +65,14 @@ pub struct DirecaoCalc {
     pub vao_original: Option<f64>,
     pub vizinho_id: String,
     pub tramo_id: String,
+    pub tramo_bt_id: String,
     pub cabos: Vec<CaboLinhaCalc>,
 }
 
 impl Default for DirecaoCalc {
     fn default() -> Self {
         Self { angulo: 0.0, angulo_calculo: None, vao: None, vao_original: None,
-               vizinho_id: String::new(), tramo_id: String::new(), cabos: Vec::new() }
+               vizinho_id: String::new(), tramo_id: String::new(), tramo_bt_id: String::new(), cabos: Vec::new() }
     }
 }
 

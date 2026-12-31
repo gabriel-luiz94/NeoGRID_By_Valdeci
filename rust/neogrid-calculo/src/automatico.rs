@@ -29,7 +29,11 @@ pub struct TramoAutomaticoInfo {
 #[derive(Clone, Debug, Default)]
 pub struct SelecaoPorPoste {
     pub alvo: String,
+    /// Lista legada (waypoints sequenciais no sentido alvo -> ... -> ultimo).
     pub postes: Vec<String>,
+    /// Postes de amarracao (limites do vao regulador) por rede.
+    pub amarracoes_mt: Vec<String>,
+    pub amarracoes_bt: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -66,31 +70,50 @@ pub struct ResultadoCalculoAutomatico {
     pub avisos: Vec<String>,
 }
 
+fn normalizar_id_amarracao(x: &Value, alvo: &str) -> Option<String> {
+    let id = match x {
+        Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() { String::new() }
+            else if t.to_uppercase().starts_with('P') { t.to_uppercase() }
+            else { format!("P{}", t) }
+        }
+        Value::Number(n) => format!("P{}", n.as_i64().unwrap_or(0)),
+        _ => String::new(),
+    };
+    if id.is_empty() || id.eq_ignore_ascii_case(alvo) { None } else { Some(id) }
+}
+
+fn lista_amarracao(obj: &serde_json::Map<String, Value>, alvo: &str, chaves: &[&str]) -> Vec<String> {
+    for k in chaves {
+        if let Some(arr) = obj.get(*k).and_then(|v| v.as_array()) {
+            let mut out: Vec<String> = Vec::new();
+            for x in arr {
+                if let Some(id) = normalizar_id_amarracao(x, alvo) {
+                    if !out.iter().any(|p| p.eq_ignore_ascii_case(&id)) { out.push(id); }
+                }
+            }
+            return out;
+        }
+    }
+    Vec::new()
+}
+
 fn ler_selecao_por_poste(payload: &Value) -> Option<SelecaoPorPoste> {
     let pp = payload.get("porPoste")?;
     if pp.is_null() { return None; }
     if let Some(s) = pp.as_str() {
         let alvo = s.trim().to_uppercase();
         if alvo.is_empty() { return None; }
-        return Some(SelecaoPorPoste { alvo, postes: Vec::new() });
+        return Some(SelecaoPorPoste { alvo, postes: Vec::new(), amarracoes_mt: Vec::new(), amarracoes_bt: Vec::new() });
     }
     let obj = pp.as_object()?;
     let alvo = obj.get("alvo").and_then(|v| v.as_str()).unwrap_or("").trim().to_uppercase();
     if alvo.is_empty() { return None; }
-    let mut postes: Vec<String> = Vec::new();
-    if let Some(arr) = obj.get("postes").and_then(|v| v.as_array()) {
-        for x in arr {
-            let id = match x {
-                Value::String(s) => s.trim().to_uppercase(),
-                Value::Number(n) => format!("P{}", n.as_i64().unwrap_or(0)),
-                _ => String::new(),
-            };
-            if !id.is_empty() && !id.eq_ignore_ascii_case(&alvo) && !postes.iter().any(|p| p.eq_ignore_ascii_case(&id)) {
-                postes.push(id);
-            }
-        }
-    }
-    Some(SelecaoPorPoste { alvo, postes })
+    let postes = lista_amarracao(obj, &alvo, &["postes"]);
+    let amarracoes_mt = lista_amarracao(obj, &alvo, &["amarracoesMt", "amarracoesMT", "amarracoes_mt"]);
+    let amarracoes_bt = lista_amarracao(obj, &alvo, &["amarracoesBt", "amarracoesBT", "amarracoes_bt"]);
+    Some(SelecaoPorPoste { alvo, postes, amarracoes_mt, amarracoes_bt })
 }
 
 fn caminho_arestas_mt(adjacencia: &HashMap<String, Vec<usize>>, arestas: &[ArestaMt],
@@ -139,6 +162,58 @@ fn caminho_arestas_mt(adjacencia: &HashMap<String, Vec<usize>>, arestas: &[Arest
     if cur != ini { return None; }
     rev.reverse();
     Some(rev)
+}
+
+/// Une os caminhos mais curtos entre o poste alvo e cada amarracao (os
+/// postes onde termina o vao regulador). Assim o vao resultante e o conjunto
+/// de vaos que liga as amarracoes passando pelo poste alvo.
+fn montar_caminho_amarracoes(alvo: &str, amarracoes: &[String], arestas: &[ArestaMt],
+                              adjacencia: &HashMap<String, Vec<usize>>) -> Result<Vec<usize>, String> {
+    if amarracoes.is_empty() {
+        return Err("Selecione ao menos um poste para o vao regulador.".to_string());
+    }
+    let alvo_l = alvo.trim().to_lowercase();
+    let mut unicos: Vec<usize> = Vec::new();
+    let mut vistos: HashSet<usize> = HashSet::new();
+    let mut tem = false;
+    for amar in amarracoes {
+        let al = amar.trim().to_lowercase();
+        if al.is_empty() || al == alvo_l { continue; }
+        if !adjacencia.contains_key(&al) {
+            return Err(format!("Poste {} nao faz parte da rede selecionada.", amar));
+        }
+        let leg = caminho_arestas_mt(adjacencia, arestas, alvo, amar)
+            .ok_or_else(|| format!("Sem caminho entre {} e {}.", alvo, amar))?;
+        tem = true;
+        for ei in leg { if vistos.insert(ei) { unicos.push(ei); } }
+    }
+    if !tem {
+        return Err("Selecione ao menos um poste para o vao regulador.".to_string());
+    }
+    unicos.sort_by(|a, b| arestas[*a].key.cmp(&arestas[*b].key));
+    Ok(unicos)
+}
+
+fn criar_tramo_por_amarracoes(projeto: &mut CalculoProjeto, r: &mut ResultadoCalculoAutomatico,
+                              arestas: &[ArestaMt], caminho: &[usize], rede: &str, id: &str,
+                              alvo: &str, amarracoes: &[String]) -> TramoCalc {
+    let vaos: Vec<f64> = caminho.iter().map(|&ei| arestas[ei].vao).filter(|v| *v > 0.0).collect();
+    let (vr, vr5) = match motor::calcular_vao_regulador(&vaos) {
+        Some(reg) => (reg.vr, reg.vr5), None => (0.0, 0.0),
+    };
+    let nome = format!("Vao regulador {} ({}): {}", rede, alvo, amarracoes.join(", "));
+    let mut postes = vec![alvo.to_string()];
+    for a in amarracoes {
+        if !postes.iter().any(|x| x.eq_ignore_ascii_case(a)) { postes.push(a.clone()); }
+    }
+    let tramo = TramoCalc { id: id.to_string(), nome: nome.clone(), rede: rede.to_string(), vaos: vaos.clone(), vr, vr5 };
+    projeto.tramos.push(tramo.clone());
+    r.lista_tramos.push(TramoAutomaticoInfo {
+        id: id.to_string(), nome, rede: rede.to_string(),
+        inicio: alvo.to_string(), fim: amarracoes.last().cloned().unwrap_or_default(),
+        tipo: "PorPoste".to_string(), postes, vaos, vr, vr5,
+    });
+    tramo
 }
 
 fn txt(v: &Value, k: &str) -> String { v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string() }
@@ -289,7 +364,7 @@ fn adicionar_direcao(importados: &mut Vec<PosteImportado>, from: usize, to: usiz
         i
     } else {
         let d = DirecaoCalc { angulo, angulo_calculo: None, vao: Some(distancia), vao_original: Some(distancia),
-            vizinho_id: vizinho.clone(), tramo_id: String::new(), cabos: Vec::new() };
+            vizinho_id: vizinho.clone(), tramo_id: String::new(), tramo_bt_id: String::new(), cabos: Vec::new() };
         importados[from].direcoes.push(d);
         importados[from].direcoes.len() - 1
     };
@@ -580,6 +655,41 @@ fn executar_de_importados_com_selecao(importados: Vec<PosteImportado>, mensagem:
         adjacencia.entry(kb).or_default().push(ai);
     }
 
+    // Arestas BT (cabos BT/iluminacao) para o vao regulador de BT.
+    let mut arestas_bt_raw: Vec<ArestaMt> = Vec::new();
+    let mut aresta_bt_por_key: HashMap<String, usize> = HashMap::new();
+    for &pi in &ordenados {
+        let p_nome = projeto.posts[pi].nome.clone();
+        let dirs = projeto.posts[pi].direcoes.clone();
+        for (di, dir) in dirs.iter().enumerate() {
+            if !tramos::tem_bt(dir) { continue; }
+            let vizinho = dir.vizinho_id.trim().to_string();
+            if vizinho.is_empty() || !postes_idx.contains_key(&vizinho.to_lowercase()) { continue; }
+            let key = chave_aresta(&p_nome, &vizinho);
+            let ai = if let Some(&idx) = aresta_bt_por_key.get(&key) { idx } else {
+                let idx = arestas_bt_raw.len();
+                arestas_bt_raw.push(ArestaMt { a_nome: p_nome.clone(), b_nome: vizinho.clone(), key: key.clone(), vao: 0.0, dir_a: None, dir_b: None });
+                aresta_bt_por_key.insert(key.clone(), idx);
+                idx
+            };
+            let aresta = &mut arestas_bt_raw[ai];
+            if aresta.a_nome.eq_ignore_ascii_case(&p_nome) { aresta.dir_a = Some((pi, di)); }
+            else { aresta.dir_b = Some((pi, di)); }
+            let vao = tramos::vao_da_direcao(dir);
+            if vao > 0.0 && aresta.vao <= 0.0 { aresta.vao = vao; }
+            else if vao > aresta.vao { aresta.vao = vao; }
+        }
+    }
+    let arestas_bt: Vec<ArestaMt> = arestas_bt_raw.into_iter().filter(|a| a.vao > 0.0).collect();
+    let mut adjacencia_bt: HashMap<String, Vec<usize>> = HashMap::new();
+    for &pi in &ordenados {
+        adjacencia_bt.entry(projeto.posts[pi].nome.to_lowercase()).or_default();
+    }
+    for (ai, a) in arestas_bt.iter().enumerate() {
+        adjacencia_bt.entry(a.a_nome.to_lowercase()).or_default().push(ai);
+        adjacencia_bt.entry(a.b_nome.to_lowercase()).or_default().push(ai);
+    }
+
     let mut classif: HashMap<String, ClassificacaoPoste> = HashMap::new();
     for &pi in &ordenados {
         let p = &projeto.posts[pi];
@@ -592,8 +702,47 @@ fn executar_de_importados_com_selecao(importados: Vec<PosteImportado>, mensagem:
 
     let mut arestas_focadas: Option<usize> = None;
     if let Some(sel) = selecao {
-        // Modo "vao regulador por poste": monta um tramo manual com o
-        // caminho de MT passando pelo poste alvo e pelos postes clicados.
+        let modo_amarracoes = !sel.amarracoes_mt.is_empty() || !sel.amarracoes_bt.is_empty();
+        if modo_amarracoes {
+            let alvo_l = sel.alvo.to_lowercase();
+            if !postes_idx.contains_key(&alvo_l) {
+                return Err(format!("Poste {} nao encontrado na rede de calculo.", sel.alvo));
+            }
+            let mut msgs: Vec<String> = Vec::new();
+            let mut feitos = 0usize;
+            if !sel.amarracoes_mt.is_empty() {
+                let caminho = montar_caminho_amarracoes(&sel.alvo, &sel.amarracoes_mt, &arestas, &adjacencia)?;
+                if caminho.is_empty() { return Err("Nenhum vao MT valido no caminho selecionado.".to_string()); }
+                let tr = criar_tramo_por_amarracoes(&mut projeto, &mut r, &arestas, &caminho, "MT", "PVM1", &sel.alvo, &sel.amarracoes_mt);
+                for &ei in &caminho {
+                    let a = &arestas[ei];
+                    if let Some((pi, di)) = a.dir_a { if let Some(d) = projeto.posts[pi].direcoes.get_mut(di) { d.tramo_id = tr.id.clone(); } }
+                    if let Some((pi, di)) = a.dir_b { if let Some(d) = projeto.posts[pi].direcoes.get_mut(di) { d.tramo_id = tr.id.clone(); } }
+                }
+                arestas_focadas = Some(caminho.len());
+                msgs.push(format!("Vao regulador MT ({}): {} vao(s), VR5 {} m.", sel.amarracoes_mt.join(", "), tr.vaos.len(), fmt_0(tr.vr5)));
+                feitos += 1;
+            }
+            if !sel.amarracoes_bt.is_empty() {
+                let caminho = montar_caminho_amarracoes(&sel.alvo, &sel.amarracoes_bt, &arestas_bt, &adjacencia_bt)?;
+                if caminho.is_empty() { return Err("Nenhum vao BT valido no caminho selecionado.".to_string()); }
+                let tr = criar_tramo_por_amarracoes(&mut projeto, &mut r, &arestas_bt, &caminho, "BT", "PVB1", &sel.alvo, &sel.amarracoes_bt);
+                for &ei in &caminho {
+                    let a = &arestas_bt[ei];
+                    if let Some((pi, di)) = a.dir_a { if let Some(d) = projeto.posts[pi].direcoes.get_mut(di) { d.tramo_bt_id = tr.id.clone(); } }
+                    if let Some((pi, di)) = a.dir_b { if let Some(d) = projeto.posts[pi].direcoes.get_mut(di) { d.tramo_bt_id = tr.id.clone(); } }
+                }
+                msgs.push(format!("Vao regulador BT ({}): {} vao(s), VR5 {} m.", sel.amarracoes_bt.join(", "), tr.vaos.len(), fmt_0(tr.vr5)));
+                feitos += 1;
+            }
+            if feitos == 0 {
+                return Err("Informe ao menos uma amarracao para o vao regulador.".to_string());
+            }
+            r.mensagem = msgs.join(" ");
+        } else {
+        // Modo legado "vao regulador por poste": monta um tramo manual com o
+        // caminho de MT passando pelo poste alvo e pelos postes clicados em
+        // sequencia (compativel com o payload antigo { alvo, postes }).
         if sel.postes.is_empty() {
             return Err("Selecione ao menos um poste para o vao regulador.".to_string());
         }
@@ -672,6 +821,7 @@ fn executar_de_importados_com_selecao(importados: Vec<PosteImportado>, mensagem:
             nos_caminho.join(" - "), vaos.len(), fmt_0(tramo.vr5),
         );
         arestas_focadas = Some(vaos.len());
+        }
     } else {
         let mut visitadas: HashSet<String> = HashSet::new();
         let mut indice_tramo = 1i32;
@@ -831,11 +981,13 @@ fn executar_calculo_final(mut projeto: CalculoProjeto, r: &mut ResultadoCalculoA
         }
 
         for d in &p_calc.direcoes {
-            let tid = d.tramo_id.trim();
-            if tid.is_empty() { continue; }
-            if pc.tramos.iter().any(|x| x.eq_ignore_ascii_case(tid)) { continue; }
-            pc.tramos.push(tid.to_string());
-            if let Some(tr) = projeto.encontrar_tramo(tid) { pc.vr5s.push(tr.vr5); }
+            for tid_raw in [d.tramo_id.as_str(), d.tramo_bt_id.as_str()] {
+                let tid = tid_raw.trim();
+                if tid.is_empty() { continue; }
+                if pc.tramos.iter().any(|x| x.eq_ignore_ascii_case(tid)) { continue; }
+                pc.tramos.push(tid.to_string());
+                if let Some(tr) = projeto.encontrar_tramo(tid) { pc.vr5s.push(tr.vr5); }
+            }
         }
         if cl.divergencia && !cl.aviso_divergencia.is_empty() { pc.divergencias.push(cl.aviso_divergencia.clone()); }
         if calculado {

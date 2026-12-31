@@ -1,7 +1,7 @@
 /* Linha de comando estilo CAD do editor 2D (com autocomplete e historico). */
 
 export const COMANDOS = [
-  { nome: "POSTE", aliases: ["P", "PT"], desc: "Criar poste (opcional: POSTE x,y)", acao: "poste" },
+  { nome: "POSTE", aliases: ["P", "PT"], desc: "Criar poste (opcional: POSTE x,y [qtd]; ex.: POSTE x,y 2 cria 2 postes com a mesma anotação)", acao: "poste" },
   { nome: "CABOMT", aliases: ["C", "CMT", "LINHAMT"], desc: "Criar cabo MT (opcional: CABOMT P1 P2)", acao: "cabo-mt" },
   { nome: "CABOBT", aliases: ["B", "CBT", "LINHABT"], desc: "Criar cabo BT (opcional: CABOBT P1 P2)", acao: "cabo-bt" },
   { nome: "CABO", aliases: ["CABO", "CABOS"], desc: "Criar cabo: CABO MT P1 P2 ou CABO BT P1 P2", acao: "cabo" },

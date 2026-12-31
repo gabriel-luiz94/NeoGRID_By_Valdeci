@@ -6,6 +6,7 @@ import { ehCamadaRede } from "./dxf.js";
 import { resolverBlocoPoste, mapaBlocosEfetivo } from "./blocos-usuario.js";
 import { sincronizarAncoragensBT, pontosTrechoProjeto } from "./ancoragem.js";
 import { serializarBaseCapturada, baseCapturadaDeJson } from "./base-capturada.js";
+import { normalizarPostesExtras, posicoesPostes, quantidadePostesDe, offsetPrincipalDe } from "./postes.js";
 import {
   descricaoFinal, sugerirEstruturas, apontarDivergencias,
 } from "./catalogo.js";
@@ -83,6 +84,8 @@ export function criarPoste(d) {
     blocoRemovidoPos: d.blocoRemovidoPos || null, ramais: d.ramais || "",
     guid: d.guid || "", anotacaoOriginal: !!d.anotacaoOriginal, anotacaoOffset: d.anotacaoOffset || null,
     escalaAnotacao: Number(d.escalaAnotacao) > 0 ? Math.max(0.25, Math.min(4, Number(d.escalaAnotacao))) : 1,
+    quantidadePostes: d.quantidadePostes, postesExtras: d.postesExtras,
+    offsetPrincipal: d.offsetPrincipal && typeof d.offsetPrincipal === "object" ? { ...d.offsetPrincipal } : undefined,
     estruturasManter: d.estruturasManter || [], estruturasInstalar: d.estruturasInstalar || [],
     estruturasRemover: d.estruturasRemover || [],
     realocar: !!d.realocar, estruturasRealoca: d.estruturasRealoca || [],
@@ -92,6 +95,7 @@ export function criarPoste(d) {
     estruturaSugerida: "", estruturaDeclarada: "",
     extras: d.extras && typeof d.extras === "object" ? d.extras : {},
   };
+  normalizarPostesExtras(p, d.quantidadePostes);
   Object.defineProperty(p, "id", { get() { return "P" + this.numero; }, enumerable: true });
   Object.defineProperty(p, "esforcoTxt", { get() { return String(this.esforco || "").trim() || "600"; }, enumerable: true });
   Object.defineProperty(p, "codigoDescricao", {
@@ -292,6 +296,8 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
         escalaX: b.escalaX, escalaY: b.escalaY, guid: b.guid, anotacaoOriginal: b.anotacaoOriginal,
         anotacaoPos: b.anotacaoPos || null, anotacaoBBox: b.anotacaoBBox || null,
         escalaAnotacao: b.escalaAnotacao || 1,
+        quantidadePostes: b.quantidadePostes, postesExtras: b.postesExtras,
+        offsetPrincipal: b.offsetPrincipal,
         extras: b.extras && typeof b.extras === "object" ? b.extras : {},
       }));
     }
@@ -308,6 +314,12 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
         p.x = b.x; p.y = b.y; p.rotacao = b.rotacao;
         p.encontradoNoDxf = true; p.blocoDxf = b.nome;
         p.escalaX = b.escalaX; p.escalaY = b.escalaY;
+        if (b.quantidadePostes != null || Array.isArray(b.postesExtras) || b.offsetPrincipal) {
+          p.quantidadePostes = b.quantidadePostes;
+          p.postesExtras = Array.isArray(b.postesExtras) ? b.postesExtras.map((x) => Object.assign({}, x)) : undefined;
+          p.offsetPrincipal = b.offsetPrincipal && typeof b.offsetPrincipal === "object" ? { ...b.offsetPrincipal } : undefined;
+          normalizarPostesExtras(p, b.quantidadePostes);
+        }
         p.guid = b.guid || ""; p.anotacaoOriginal = !!b.anotacaoOriginal;
         p.anotacaoPos = b.anotacaoPos || null;
         p.anotacaoBBox = Array.isArray(b.anotacaoBBox) ? b.anotacaoBBox.slice() : p.anotacaoBBox;
@@ -341,6 +353,12 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
           p.x = melhor.x; p.y = melhor.y; p.rotacao = melhor.rotacao;
           p.encontradoNoDxf = true; p.blocoDxf = melhor.nome;
           p.escalaX = melhor.escalaX; p.escalaY = melhor.escalaY;
+          if (melhor.quantidadePostes != null || Array.isArray(melhor.postesExtras) || melhor.offsetPrincipal) {
+            p.quantidadePostes = melhor.quantidadePostes;
+            p.postesExtras = Array.isArray(melhor.postesExtras) ? melhor.postesExtras.map((x) => Object.assign({}, x)) : undefined;
+            p.offsetPrincipal = melhor.offsetPrincipal && typeof melhor.offsetPrincipal === "object" ? { ...melhor.offsetPrincipal } : undefined;
+            normalizarPostesExtras(p, melhor.quantidadePostes);
+          }
           p.guid = melhor.guid || ""; p.anotacaoOriginal = !!melhor.anotacaoOriginal;
           p.anotacaoPos = melhor.anotacaoPos || null;
           p.anotacaoBBox = Array.isArray(melhor.anotacaoBBox) ? melhor.anotacaoBBox.slice() : p.anotacaoBBox;
@@ -560,7 +578,8 @@ const CAMPOS_POSTE = ["numero", "x", "y", "rotacao", "operacao", "tipo", "materi
   "estruturasManter", "estruturasInstalar", "estruturasRemover", "equipamentos", "anguloExterno",
   "realocar", "estruturasRealoca", "realocarRemover", "estruturasRealocarRemover",
   "situacaoEstrutura", "familiaEstrutura", "estruturaSugerida", "estruturaDeclarada", "anotacaoPos",
-  "blocoRemovidoPos", "ramais", "guid", "anotacaoOriginal", "anotacaoOffset", "escalaAnotacao", "anotacaoBBox", "extras"];
+  "blocoRemovidoPos", "ramais", "guid", "anotacaoOriginal", "anotacaoOffset", "escalaAnotacao", "anotacaoBBox",
+  "quantidadePostes", "postesExtras", "offsetPrincipal", "extras"];
 const CAMPOS_TRECHO = ["rede", "origem", "destino", "operacao", "condutor", "fases", "condutorRemover",
   "fasesRemover", "metragem", "metragemRemover", "textoOriginal", "distanciaGps", "distanciaTrena",
   "fonte", "inicio", "fim", "descricao", "descricaoRemover", "mapeamento", "mapeamentoRemover", "avisoCondutor",
@@ -782,6 +801,9 @@ export function projetoParaJson(projeto) {
       anotacaoPos: p.anotacaoPos || null, anotacaoOffset: p.anotacaoOffset || null,
       anotacaoBBox: p.anotacaoBBox || null, blocoRemovidoPos: p.blocoRemovidoPos || null,
       escalaAnotacao: p.escalaAnotacao || 1,
+      quantidadePostes: quantidadePostesDe(p),
+      postesExtras: posicoesPostes(p).slice(1).map((pos) => ({ rot: pos.rot, dx: pos.dx, dy: pos.dy })),
+      offsetPrincipal: offsetPrincipalDe(p),
       guid: p.guid || "", anotacaoOriginal: !!p.anotacaoOriginal,
       extras: p.extras && typeof p.extras === "object" ? clonarDados(p.extras) : {},
     })),
@@ -863,6 +885,8 @@ export function projetoDeJson(entrada) {
     ramais: p.ramais || "", anotacaoPos: vetor(p.anotacaoPos), anotacaoOffset: vetor(p.anotacaoOffset),
     anotacaoBBox: vetor(p.anotacaoBBox), blocoRemovidoPos: vetor(p.blocoRemovidoPos),
     escalaAnotacao: Number(p.escalaAnotacao) || 1, guid: p.guid || "",
+    quantidadePostes: p.quantidadePostes, postesExtras: lista(p.postesExtras).map((x) => clonarDados(x)),
+    offsetPrincipal: p.offsetPrincipal && typeof p.offsetPrincipal === "object" ? clonarDados(p.offsetPrincipal) : undefined,
     anotacaoOriginal: !!p.anotacaoOriginal, extras: objeto(p.extras),
   }));
 

@@ -1691,3 +1691,47 @@ body.ep-resizing, body.ep-resizing * { cursor: col-resize !important; user-selec
 .ep-cabo-chip-ctl { display: inline-flex; align-items: center; gap: 3px; margin-left: 2px; }
 .ep-cabo-chip-ctl b { min-width: 10px; text-align: center; font-size: 10px; font-weight: 800; color: var(--muted, #8b8b93); }
 .ep-cabo-opt-tag.ep-cabo-opt-qtd { background: color-mix(in srgb, var(--accent) 28%, transparent); color: var(--accent-text); }
+
+/* ------------------------------------------- multiplos postes por ponto --- */
+.ep-seg-mini { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; padding: 2px; }
+.ep-seg-mini .ep-seg-btn { min-height: 27px; padding: 4px 3px; font-size: 9.5px; }
+.ep-detail-box .ep-field.ep-rot-postes { max-width: none; }
+.ep-post-rot-list { display: flex; flex-direction: column; gap: 5px; margin-top: 2px; }
+.ep-post-rot-row { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
+.ep-post-rot-tag { flex: 0 0 44px; font-size: 10px; font-weight: 700; color: var(--muted, #8b8b93); white-space: nowrap; }
+.ep-detail-box .ep-post-rot-row .ep-rot-control { flex: 0 0 auto; max-width: none; width: 174px; }
+.ep-detail-box .ep-post-rot-row .ep-rot-control input { flex: 1 1 0; width: 0; min-width: 0; }
+.ep-detail-box .ep-post-rot-row .ep-rot-control .ep-btn { flex: 0 0 38px; min-width: 38px; padding: 0; }
+.ep-post-rot-pos { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; }
+.ep-post-rot-pos label { display: inline-flex; align-items: center; gap: 3px; font-size: 9px; font-weight: 700; color: var(--muted, #8b8b93); }
+.ep-post-rot-pos input {
+  width: 54px; height: 27px; padding: 0 4px; border-radius: 6px; outline: none; box-sizing: border-box;
+  border: 1px solid color-mix(in srgb, var(--text) 18%, transparent);
+  background: var(--surface-2); color: var(--text); font-size: 10.5px; font-weight: 700; text-align: center;
+}
+.ep-post-rot-pos input:focus {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.ep-detail-box .ep-post-pos-row .ep-btn {
+  height: 27px; min-width: 72px; padding: 0 9px; border-radius: 7px; font-size: 10px; font-weight: 700;
+  border: 1px solid color-mix(in srgb, var(--text) 15%, transparent);
+  background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text-2, #c4c4ca);
+}
+.ep-detail-box .ep-post-pos-row .ep-btn:hover {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 38%, transparent); color: var(--accent-text);
+}
+.ep-postes-extras-list { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+.ep-post-extra-row {
+  display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
+  background: color-mix(in srgb, var(--surface-2) 55%, transparent);
+}
+.ep-post-extra-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text-2, #c4c4ca); }
+.ep-post-extra-head b { color: var(--text); font-size: 11.5px; }
+.ep-post-extra-head span { color: var(--muted, #8b8b93); font-size: 10px; }
+.ep-post-extra-pos { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.ep-post-extra-pos .ep-field { min-width: 0; }
+.ep-modal .ep-post-extra-row .ep-field input { height: 30px; }
+.ep-calc-info { font-size: 10.5px; color: var(--muted, #8b8b93); margin: 4px 0 6px; line-height: 1.45; }

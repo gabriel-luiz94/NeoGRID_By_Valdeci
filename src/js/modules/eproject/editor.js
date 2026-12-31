@@ -30,7 +30,8 @@ const CAMPOS_P = ["operacao", "tipo", "material", "altura", "esforco", "observac
   "realocar", "estruturasRealoca", "realocarRemover", "estruturasRealocarRemover",
   "equipamentos", "anguloExterno",
   "situacaoEstrutura", "familiaEstrutura", "estruturaSugerida", "estruturaDeclarada", "anotacaoPos",
-  "blocoRemovidoPos", "ramais", "guid", "anotacaoOriginal", "anotacaoOffset", "escalaAnotacao", "anotacaoBBox", "extras"];
+  "blocoRemovidoPos", "ramais", "guid", "anotacaoOriginal", "anotacaoOffset", "escalaAnotacao", "anotacaoBBox",
+  "quantidadePostes", "postesExtras", "offsetPrincipal", "extras"];
 
 const copiar = (v) => clonarDados(v);
 const horaAgora = () => new Date().toLocaleTimeString("pt-BR", { hour12: false });
@@ -492,6 +493,9 @@ function dadosPoste(p) {
     blocoRemovidoPos: p.blocoRemovidoPos ? copiar(p.blocoRemovidoPos) : null, ramais: p.ramais || "",
     guid: p.guid || "", anotacaoOriginal: !!p.anotacaoOriginal,
     escalaAnotacao: p.escalaAnotacao || 1,
+    quantidadePostes: p.quantidadePostes,
+    postesExtras: copiar(p.postesExtras || []),
+    offsetPrincipal: p.offsetPrincipal ? copiar(p.offsetPrincipal) : null,
     extras: p.extras ? copiar(p.extras) : {},
   };
 }

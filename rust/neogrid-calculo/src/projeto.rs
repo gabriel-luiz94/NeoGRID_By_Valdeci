@@ -70,6 +70,7 @@ fn ler_direcao(obj: &Value) -> DirecaoCalc {
     if d.vao_original.is_none() { d.vao_original = d.vao; }
     d.vizinho_id = texto_vazio(obj, "vizinho");
     d.tramo_id = texto(obj, "tramo");
+    d.tramo_bt_id = texto(obj, "tramoBt");
     for c in lista(obj, "cabos") {
         let mut linha = CaboLinhaCalc { nivel: NivelCabo::de_id(&texto(c, "nivel")), cabo: None,
             manual: false, manual_tensao: None, vao: vao(numero_null(c, "vao")), altura_custom: None };
@@ -190,16 +191,28 @@ pub fn resolver_tramos(projeto: &mut CalculoProjeto) {
     let tramos: Vec<TramoCalc> = projeto.tramos.clone();
     for poste in &mut projeto.posts {
         for dir in &mut poste.direcoes {
-            let tramo = tramos.iter().find(|t| !dir.tramo_id.is_empty() && t.id.eq_ignore_ascii_case(&dir.tramo_id));
-            if let Some(tr) = tramo {
-                if tr.vr5 > 0.0 {
-                    dir.vao = Some(tr.vr5);
-                    for linha in &mut dir.cabos { linha.vao = None; }
-                    continue;
-                }
-            }
-            if let Some(orig) = dir.vao_original {
+            let vao_base = dir.vao_original.or(dir.vao);
+            let vr_mt = tramos.iter()
+                .find(|t| !dir.tramo_id.is_empty() && t.id.eq_ignore_ascii_case(&dir.tramo_id))
+                .and_then(|t| if t.vr5 > 0.0 { Some(t.vr5) } else { None });
+            let vr_bt = tramos.iter()
+                .find(|t| !dir.tramo_bt_id.is_empty() && t.id.eq_ignore_ascii_case(&dir.tramo_bt_id))
+                .and_then(|t| if t.vr5 > 0.0 { Some(t.vr5) } else { None });
+            if let Some(v) = vr_mt {
+                dir.vao = Some(v);
+            } else if let Some(orig) = vao_base {
                 if orig > 0.0 { dir.vao = Some(orig); }
+            }
+            for linha in &mut dir.cabos {
+                let eh_bt = matches!(linha.nivel, NivelCabo::Bt | NivelCabo::Ilum);
+                if eh_bt {
+                    // BT/iluminacao: usa o VR5 do tramo BT quando existir; sem
+                    // tramo BT mantem o vao original do cabo (nao herda o VR5 MT).
+                    if let Some(v) = vr_bt { linha.vao = Some(v); }
+                } else if vr_mt.is_some() {
+                    // MT: herda o VR5 do tramo MT em dir.vao.
+                    linha.vao = None;
+                }
             }
         }
     }

@@ -49,6 +49,12 @@ import {
 } from "./blocos-usuario.js";
 import { listarBlocosDoProjeto, instanciarBlocoDoProjeto } from "./blocos-projeto.js";
 import {
+  quantidadePostesDe, posicoesPostes, normalizarPostesExtras, normalizarQuantidadePostes,
+  codigoAnotacaoPoste, offsetPrincipalDe, definirOffsetPrincipalPoste,
+  centralizarPostesNoPonto, MAX_POSTES_POR_PONTO,
+} from "./postes.js";
+import { detectarAmarracoesPoste, redesDoPoste } from "./vao-regulador.js";
+import {
   CERCA, CERCA_CFG_PADRAO, limparPontosCerca, comprimentoCaminho,
   entidadeCercaConvertevel, desenharPadraoCerca, converterSelecaoEmCercaPadrao,
   converterEntidadesSimplesParaCerca, criarEntidadeCercaPolilinha,
@@ -1481,14 +1487,16 @@ function renderPostes() {
     const sel = S.selecionado && S.selecionado.tipo === "poste" && S.selecionado.numero === p.numero;
     row.className = "ep-row ep-row-poste" + (sel ? " selected" : "");
     row.dataset.poste = String(p.numero);
+    const qtdPostes = quantidadePostesDe(p);
     const sub = [`Estruturas: ${p.resumoEstruturas() || "—"}`];
+    if (qtdPostes > 1) sub.unshift(`${qtdPostes} postes · mesma anotação`);
     if (p.baterramento) sub.push(`Barramento: ${p.baterramento}`);
     if (p.estruturaSugerida) {
       const ang = p.anguloExterno != null ? ` · ${p.anguloExterno.toFixed(1)}° ${p.situacaoEstrutura || ""}` : "";
       sub.push(`Sugestão: ${p.estruturaSugerida}${ang}`);
     }
     row.innerHTML = `<div class="ep-post-id${p.semDados ? " warn" : ""}">${escapeHtml(p.id)}</div>
-      <div class="ep-col-main"><div class="ep-col-title">${escapeHtml(`${p.operacao} · ${p.codigoDescricao} · ${p.tipo} ${p.altura} m`)}</div>
+      <div class="ep-col-main"><div class="ep-col-title">${escapeHtml(`${p.operacao} · ${qtdPostes > 1 ? qtdPostes + "× " : ""}${p.codigoDescricao} · ${p.tipo} ${p.altura} m`)}</div>
       <div class="ep-col-sub">${escapeHtml(sub.join("  |  "))}</div></div>
       <div class="ep-col-side ep-mono" title="Bloco CadSuite: ${escapeHtml(p.blocoCadsuite)}">${escapeHtml(p.encontradoNoDxf ? (p.blocoDxf || "bloco") : "fora do DXF")}</div>`;
     row.addEventListener("click", (ev) => selecionarPoste(p.numero, false, ev, true));
@@ -2250,6 +2258,29 @@ function aplicarCampoDetalhe(campo, el, valorForcado) {
       else if (campo === "escalaAnotacao") { const v = parseFloat(String(valor).replace(",", ".")); if (Number.isFinite(v)) p.escalaAnotacao = Math.max(0.25, Math.min(4, v)); }
       else if (campo === "baterramento") p.baterramento = String(valor || "").trim();
       else if (campo === "ramais") p.ramais = String(valor || "").replace(/\r/g, "").trim();
+      else if (campo === "quantidadePostes") {
+        normalizarPostesExtras(p, normalizarQuantidadePostes(valor));
+      }
+      else if (campo === "postePrincipalDx" || campo === "postePrincipalDy") {
+        const v = parseFloat(String(valor).replace(",", "."));
+        if (!Number.isFinite(v)) return;
+        const off = offsetPrincipalDe(p);
+        definirOffsetPrincipalPoste(p, campo === "postePrincipalDx" ? v : off.dx, campo === "postePrincipalDy" ? v : off.dy);
+      }
+      else if (campo === "posteExtraRot" || campo === "posteExtraDx" || campo === "posteExtraDy") {
+        const idx = Number(el && el.dataset ? el.dataset.idx : -1);
+        if (!Number.isInteger(idx) || idx < 0) return;
+        normalizarPostesExtras(p, Math.max(quantidadePostesDe(p), idx + 2));
+        const ex = p.postesExtras && p.postesExtras[idx];
+        if (!ex) return;
+        if (campo === "posteExtraRot") {
+          const v = parseFloat(String(valor).replace(",", "."));
+          if (Number.isFinite(v)) ex.rot = ((v % 360) + 360) % 360;
+        } else {
+          const v = parseFloat(String(valor).replace(",", "."));
+          if (Number.isFinite(v)) ex[campo === "posteExtraDx" ? "dx" : "dy"] = v;
+        }
+      }
       else if (campo.indexOf("extra:") === 0) {
         const chave = campo.slice(6);
         if (!p.extras || typeof p.extras !== "object") p.extras = {};
@@ -2258,7 +2289,9 @@ function aplicarCampoDetalhe(campo, el, valorForcado) {
       }
       else return;
       p.semDados = false;
-      if (campo !== "escalaAnotacao" && campo !== "baterramento" && campo !== "ramais") p.anotacaoOriginal = false;
+      if (campo !== "escalaAnotacao" && campo !== "baterramento" && campo !== "ramais"
+        && campo !== "posteExtraRot" && campo !== "posteExtraDx" && campo !== "posteExtraDy"
+        && campo !== "postePrincipalDx" && campo !== "postePrincipalDy") p.anotacaoOriginal = false;
       revalidarEstruturas(S.projeto);
     }, editorCtx);
   } else if (sel.tipo === "trecho") {
@@ -2528,10 +2561,16 @@ function renderCalculoPosteSecao(p) {
   const pc = r && Array.isArray(r.postes) ? r.postes.find((x) => String(x.id || "").toUpperCase() === idPoste) : null;
   const pp = calc.porPoste;
   const ppNeste = !!(pp && pp.alvo === p.numero);
+  const redesAlvo = S.projeto ? redesDoPoste(S.projeto, p.numero) : { mt: false, bt: false };
   const area = calc.area === "rural" ? "rural" : "urbana";
   const trs = r && Array.isArray(r.tramos) ? r.tramos : [];
-  let tr = pc && Array.isArray(pc.tramos) && pc.tramos.length ? (trs.find((t) => t.id === pc.tramos[0]) || null) : null;
-  if (!tr && trs[0] && trs[0].tipo === "PorPoste") tr = trs[0];
+  const trsPoste = [];
+  const idsTramos = pc && Array.isArray(pc.tramos) ? pc.tramos : [];
+  for (const id of idsTramos) {
+    const t = trs.find((x) => x.id === id);
+    if (t && !trsPoste.includes(t)) trsPoste.push(t);
+  }
+  if (!trsPoste.length && trs[0] && trs[0].tipo === "PorPoste") trsPoste.push(trs[0]);
   const estadoCarregando = !!calc.carregando;
   let resHtml = "";
   if (calc.erro) resHtml += `<div class="ep-info-box warn">${escapeHtml(calc.erro)}</div>`;
@@ -2540,8 +2579,12 @@ function renderCalculoPosteSecao(p) {
       ? [pc.normaFonte || "NORMA", pc.normaEstrutura || "", pc.normaPoste || ""].filter(Boolean).join(" · ")
       : (pc.resultadoTipo === "NORMA_SEM_SOLUCAO" ? "sem solução na norma" : "cálculo");
     const estTxt = pc.normaEstrutura || pc.estruturaRecomendada || pc.estruturaSugerida || "—";
-    const vr5Txt = tr && Number(tr.vr5) > 0 ? `${fmtCalc(tr.vr5)} m` : (Array.isArray(pc.vr5s) && pc.vr5s.length ? pc.vr5s.map((v) => fmtCalc(v)).join(" / ") + " m" : "—");
-    const tramoTxt = tr ? (tr.nome || tr.id) : (Array.isArray(pc.tramos) && pc.tramos.length ? pc.tramos.join(", ") : "—");
+    const vr5Txt = trsPoste.length
+      ? trsPoste.map((t) => `${t.rede || "MT"} ${fmtCalc(t.vr5)} m`).join(" · ")
+      : (Array.isArray(pc.vr5s) && pc.vr5s.length ? pc.vr5s.map((v) => fmtCalc(v)).join(" / ") + " m" : "—");
+    const tramoTxt = trsPoste.length
+      ? trsPoste.map((t) => t.nome || `${t.rede || "MT"} ${t.id}`).join(" | ")
+      : (Array.isArray(pc.tramos) && pc.tramos.length ? pc.tramos.join(", ") : "—");
     const divs = Array.isArray(pc.divergencias) ? pc.divergencias : [];
     const avisos = Array.isArray(pc.avisos) ? pc.avisos : [];
     resHtml += renderDiagramaEsforcoSvg(pc);
@@ -2551,28 +2594,37 @@ function renderCalculoPosteSecao(p) {
       <div><span>Rumo</span><b>${escapeHtml(fmtCalc(pc.rumo, 1))}°</b></div>
       <div><span>Norma / estrutura</span><b>${escapeHtml(normaTxt)}${estTxt ? " · " + escapeHtml(estTxt) : ""}</b></div>
       <div><span>Vão regulador (VR5)</span><b>${escapeHtml(vr5Txt)}</b></div>
-      <div><span>Tramo</span><b>${escapeHtml(tramoTxt)}${tr && Array.isArray(tr.postes) && tr.postes.length ? " · " + escapeHtml(tr.postes.join(" → ")) : ""}</b></div>
+      <div><span>Tramo</span><b>${escapeHtml(tramoTxt)}</b></div>
     </div>`;
     if (divs.length) resHtml += `<div class="ep-calc-poste-div">${divs.slice(0, 4).map((d) => "• " + escapeHtml(d)).join("<br>")}</div>`;
     if (avisos.length) resHtml += `<div class="ep-calc-poste-aviso">${avisos.slice(0, 2).map((a) => "• " + escapeHtml(a)).join("<br>")}</div>`;
   } else if (r) {
-    resHtml += '<div class="ep-det-sub">O resultado atual não inclui este poste. Use <b>Calcular automaticamente</b> ou <b>Escolher vão manualmente</b>.</div>';
+    resHtml += '<div class="ep-calc-info">O resultado atual não inclui este poste. Use <b>Calcular esforço do poste</b> ou <b>Automático</b>.</div>';
   } else if (!ppNeste) {
-    resHtml += '<div class="ep-det-sub">Use <b>Calcular automaticamente</b> para calcular a rede e mostrar o resultado vetorial deste poste, ou <b>Escolher vão manualmente</b>.</div>';
+    resHtml += '<div class="ep-calc-info">Clique em <b>Calcular esforço do poste</b> para marcar as amarrações (onde acaba o vão regulador) — ou em <b>Automático</b> para detectar e calcular sem cliques.</div>';
   }
+  const uv = calc.ultimoVao;
+  const uvHtml = (!ppNeste && uv && uv.alvo === p.numero)
+    ? `<div class="ep-calc-info">Últimas amarrações (${uv.auto ? "automático" : "manual"}): <b>MT</b> ${escapeHtml(fmtListaPostes(uv.mt))} · <b>BT</b> ${escapeHtml(fmtListaPostes(uv.bt))}</div>`
+    : "";
   const ppHtml = ppNeste
-    ? `<div class="ep-info-box"><b>Vão regulador manual</b> · alvo <b>P${p.numero}</b><br>` +
-      `${(pp.postes || []).length ? "<b>Postes do vão:</b> " + escapeHtml(pp.postes.map((n) => "P" + n).join(", ")) : "Clique no desenho nos postes que formam o vão regulador."}` +
-      `<br><small>Enter conclui · Esc cancela · Backspace/Delete remove o último</small></div>`
+    ? `<div class="ep-info-box"><b>Vão regulador · P${p.numero}</b>` +
+      ((redesAlvo.mt || redesAlvo.bt) ? ` <small>(${[redesAlvo.mt ? "MT" : "", redesAlvo.bt ? "BT" : ""].filter(Boolean).join(" + ")})</small>` : "") +
+      `<br>Clique no desenho nos postes onde acaba o vão regulador (<b>amarrações</b>).` +
+      ((redesAlvo.mt && redesAlvo.bt) ? " Postes com <b>MT e BT</b> perguntam para qual vão é a marcação." : "") +
+      `<br><b>Amarrações MT:</b> ${(pp.amarracoesMT || []).length ? escapeHtml(fmtListaPostes(pp.amarracoesMT)) : "<i>clique nos postes</i>"}` +
+      `<br><b>Amarrações BT:</b> ${(pp.amarracoesBT || []).length ? escapeHtml(fmtListaPostes(pp.amarracoesBT)) : "<i>clique nos postes</i>"}` +
+      `<br><small>Enter calcula · Esc cancela · Backspace desfaz a última</small></div>`
     : "";
   return `<section class="ep-prop-sec ep-calc-poste ep-min" id="epDetCalcSec">
     <div class="ep-sec-head"><div class="ep-prop-title">Cálculo de esforço</div><span class="ep-sec-hint">${estadoCarregando ? "calculando…" : "Rust · CadSuite"}</span></div>
     <div class="ep-calc-fluxo">
-      <button type="button" class="ep-btn small primary" data-det-acao="calcAuto" ${estadoCarregando ? "disabled" : ""}>${estadoCarregando ? "Calculando…" : "Calcular automaticamente"}</button>
-      <button type="button" class="ep-btn small${ppNeste ? " active" : ""}" data-det-acao="calcPorPoste">${ppNeste ? "Cancelar vão" : "Escolher vão manualmente"}</button>
+      <button type="button" class="ep-btn small primary${ppNeste ? " active" : ""}" data-det-acao="calcPorPoste" ${estadoCarregando ? "disabled" : ""} title="Clique nos postes onde acaba o vão regulador (amarrações), de MT e BT">${ppNeste ? "Cancelar marcação" : "Calcular esforço do poste"}</button>
+      <button type="button" class="ep-btn small" data-det-acao="calcAuto" ${estadoCarregando ? "disabled" : ""} title="Detecta automaticamente as amarrações MT/BT e calcula o vão regulador">${estadoCarregando ? "Calculando…" : "Automático"}</button>
     </div>
-    ${ppNeste && (pp.postes || []).length ? '<div class="ep-det-actions"><button type="button" class="ep-btn small primary" data-det-acao="calcConcluir">Concluir vão</button></div>' : ""}
+    ${ppNeste ? `<div class="ep-det-actions"><button type="button" class="ep-btn small primary" data-det-acao="calcConcluir" ${estadoCarregando ? "disabled" : ""}>Calcular vão regulador</button></div>` : ""}
     ${ppHtml}
+    ${uvHtml}
     ${resHtml}
     <div class="ep-calc-dica">Arraste os rótulos da camada de cálculo no desenho para afastá-los das anotações; ela é temporária e não vai para o DXF.</div>
     <details class="ep-calc-avancado" ${ppNeste ? "open" : ""}>
@@ -2584,7 +2636,7 @@ function renderCalculoPosteSecao(p) {
         <label><input type="checkbox" data-calc-vetor ${calc.mostrarVetor !== false ? "checked" : ""}> Vetor no desenho</label>
       </div>
       <div class="ep-det-actions">
-        <button type="button" class="ep-btn small" data-det-acao="calcRodar" ${estadoCarregando ? "disabled" : ""}>Rede toda</button>
+        <button type="button" class="ep-btn small" data-det-acao="calcRodar" ${estadoCarregando ? "disabled" : ""}>Calcular rede toda</button>
         <button type="button" class="ep-btn small" data-det-acao="calcExportar" title="Exportar JSON do cálculo">JSON</button>
         <button type="button" class="ep-btn small" data-det-acao="calcLimpar" title="Limpar resultado e visualização">Limpar</button>
       </div>
@@ -2714,6 +2766,9 @@ function renderDetalhes(focoId) {
     const p = acharPoste(sel.numero);
     if (!p) { box.innerHTML = '<div class="ep-empty-list">Poste não encontrado.</div>'; return; }
     const rot = Math.round((Number(p.rotacao) || 0) * 100) / 100;
+    const qtdPostes = quantidadePostesDe(p);
+    const posPostes = posicoesPostes(p);
+    const codigoAnot = codigoAnotacaoPoste(p);
     const opAtual = POSTE_OPS.some(([o]) => o === p.operacao) ? p.operacao : "Instalar";
     const tipoAtual = POSTE_TIPOS.some(([t]) => t === p.tipo) ? p.tipo : "DT";
     const aplicarEm = opAtual === "Manter" ? "Manter" : opAtual === "Remover" ? "Remover" : "Instalar";
@@ -2731,7 +2786,7 @@ function renderDetalhes(focoId) {
       : "";
     box.innerHTML = `
       <div class="ep-det-head">
-        <div><span class="ep-det-eyebrow">Poste</span><div class="ep-det-title-row"><h3>${escapeHtml(p.id)}</h3><button type="button" class="ep-btn small ep-det-edit-btn" data-det-acao="renumerar" title="Editar o número deste ponto" aria-label="Editar número do poste">Editar</button></div></div>
+        <div><span class="ep-det-eyebrow">Poste${qtdPostes > 1 ? ` · ${qtdPostes} postes` : ""}</span><div class="ep-det-title-row"><h3>${escapeHtml(p.id)}</h3><button type="button" class="ep-btn small ep-det-edit-btn" data-det-acao="renumerar" title="Editar o número deste ponto" aria-label="Editar número do poste">Editar</button></div></div>
         <span class="ep-det-badge ${escapeHtml(String(p.operacao).toLowerCase())}">${escapeHtml(p.operacao)}</span>
       </div>
       ${opAtual !== "Instalar" ? `<section class="ep-prop-sec ep-barr-top">
@@ -2750,20 +2805,51 @@ function renderDetalhes(focoId) {
       </section>
       ${sug}
       <section class="ep-prop-sec">
-        <div class="ep-sec-head"><div class="ep-prop-title">Dimensionamento</div><span class="ep-sec-hint">Código ${escapeHtml(p.codigoDescricao)}</span></div>
+        <div class="ep-sec-head"><div class="ep-prop-title">Dimensionamento</div><span class="ep-sec-hint">Código ${escapeHtml(codigoAnot)}</span></div>
         <div class="ep-form-grid ep-det-grid">
           <label class="ep-field"><span>Altura (m)</span><input id="epDetPostAlt" type="number" min="4" max="30" step="1" value="${p.altura}" data-det-campo="altura"></label>
           <label class="ep-field"><span>Esforço (daN)</span><input id="epDetPostEsf" type="text" inputmode="numeric" value="${escapeHtml(p.esforcoTxt)}" data-det-campo="esforco"></label>
-          <div class="ep-field full"><span>Tipo de poste</span>
-            <div class="ep-seg" role="group" aria-label="Tipo de poste">
+          <label class="ep-field"><span>Quantidade de postes <small>mesma anotação</small></span>
+            <input id="epDetPostQtd" type="number" min="1" max="${MAX_POSTES_POR_PONTO}" step="1" value="${qtdPostes}" data-det-campo="quantidadePostes" title="Ex.: 2 para estrutura HTE — a anotação exibe 2 ${escapeHtml(p.codigoDescricao)}">
+          </label>
+          <div class="ep-field"><span>Tipo de poste</span>
+            <div class="ep-seg ep-seg-mini" role="group" aria-label="Tipo de poste">
               ${POSTE_TIPOS.map(([t, d]) => `<button type="button" class="ep-seg-btn${t === tipoAtual ? " active" : ""}" data-post-tipo="${escapeHtml(t)}" aria-pressed="${t === tipoAtual ? "true" : "false"}" title="${escapeHtml(d)}">${escapeHtml(t)}</button>`).join("")}
             </div>
           </div>
-          <div class="ep-field full ep-rot-field"><span>Rotação do bloco <small>graus</small></span>
-            <div class="ep-rot-control ep-rot-compact">
-              <button type="button" class="ep-btn small" data-det-rot="-15" title="Girar 15° no sentido horário">−15°</button>
-              <input type="number" id="epDetPostRot" step="1" value="${rot}" data-det-campo="rotacao" aria-label="Rotação em graus">
-              <button type="button" class="ep-btn small" data-det-rot="15" title="Girar 15° no sentido anti-horário">+15°</button>
+          <div class="ep-field full ep-rot-field ep-rot-postes">
+            <span>${qtdPostes > 1 ? "Posição e rotação dos postes" : "Posição e rotação do poste"} <small>${qtdPostes > 1 ? "cada poste gira independente · mesma anotação" : "graus · X/Y movem o bloco sem mover o ponto"}</small></span>
+            <div class="ep-post-rot-list">
+              ${qtdPostes > 1 ? `<div class="ep-post-rot-row ep-post-pos-row">
+                <span class="ep-post-rot-tag">Centrar</span>
+                <button type="button" class="ep-btn small" data-postes-alinhar="horizontal" title="Colocar os postes lado a lado com o ponto de coordenada no meio">Horizontal</button>
+                <button type="button" class="ep-btn small" data-postes-alinhar="vertical" title="Colocar os postes um acima do outro com o ponto de coordenada no meio">Vertical</button>
+              </div>` : ""}
+              <div class="ep-post-rot-row ep-post-rot-principal">
+                <span class="ep-post-rot-tag">${qtdPostes > 1 ? "Poste 1" : "Bloco"}</span>
+                <div class="ep-rot-control ep-rot-compact">
+                  <button type="button" class="ep-btn small" data-det-rot="-15" title="Girar 15° no sentido horário">−15°</button>
+                  <input type="number" id="epDetPostRot" step="1" value="${rot}" data-det-campo="rotacao" aria-label="Rotação em graus">
+                  <button type="button" class="ep-btn small" data-det-rot="15" title="Girar 15° no sentido anti-horário">+15°</button>
+                </div>
+                <div class="ep-post-rot-pos">
+                  <label title="Deslocamento X do poste em relação ao ponto de coordenada (m)"><span>X</span><input type="number" step="0.1" value="${Math.round((Number(posPostes[0].dx) || 0) * 1000) / 1000}" data-det-campo="postePrincipalDx" aria-label="Deslocamento X do poste 1 em metros"></label>
+                  <label title="Deslocamento Y do poste em relação ao ponto de coordenada (m)"><span>Y</span><input type="number" step="0.1" value="${Math.round((Number(posPostes[0].dy) || 0) * 1000) / 1000}" data-det-campo="postePrincipalDy" aria-label="Deslocamento Y do poste 1 em metros"></label>
+                </div>
+              </div>
+              ${posPostes.slice(1).map((pos, idx) => `
+                <div class="ep-post-rot-row ep-post-rot-extra" data-extra-idx="${idx}">
+                  <span class="ep-post-rot-tag">Poste ${idx + 2}</span>
+                  <div class="ep-rot-control ep-rot-compact">
+                    <button type="button" class="ep-btn small" data-extra-rot="-15" data-idx="${idx}" title="Girar 15° no sentido horário">−15°</button>
+                    <input type="number" step="1" value="${Math.round((Number(pos.rot) || 0) * 100) / 100}" data-det-campo="posteExtraRot" data-idx="${idx}" aria-label="Rotação do poste ${idx + 2} em graus">
+                    <button type="button" class="ep-btn small" data-extra-rot="15" data-idx="${idx}" title="Girar 15° no sentido anti-horário">+15°</button>
+                  </div>
+                  <div class="ep-post-rot-pos">
+                    <label title="Deslocamento X do poste ${idx + 2} em metros"><span>X</span><input type="number" step="0.1" value="${Math.round((Number(pos.dx) || 0) * 1000) / 1000}" data-det-campo="posteExtraDx" data-idx="${idx}" aria-label="Deslocamento X do poste ${idx + 2} em metros"></label>
+                    <label title="Deslocamento Y do poste ${idx + 2} em metros"><span>Y</span><input type="number" step="0.1" value="${Math.round((Number(pos.dy) || 0) * 1000) / 1000}" data-det-campo="posteExtraDy" data-idx="${idx}" aria-label="Deslocamento Y do poste ${idx + 2} em metros"></label>
+                  </div>
+                </div>`).join("")}
             </div>
           </div>
         </div>
@@ -2933,7 +3019,32 @@ function ligarEventosDetalhes(box, sel) {
       if (!el.isConnected) return;
       const campo = el.dataset.detCampo;
       aplicarCampoDetalhe(campo, el);
-      if (campo === "operacao" && S.tab === "detalhes" && S.selecionado) renderDetalhes();
+      if ((campo === "operacao" || campo === "quantidadePostes") && S.tab === "detalhes" && S.selecionado) renderDetalhes();
+    });
+  });
+  box.querySelectorAll("[data-extra-rot]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!btn.isConnected || !sel || sel.tipo !== "poste") return;
+      const idx = Number(btn.dataset.idx);
+      const inp = box.querySelector(`[data-det-campo="posteExtraRot"][data-idx="${idx}"]`);
+      if (!inp) return;
+      const atual = parseFloat(String(inp.value || "0").replace(",", ".")) || 0;
+      const delta = Number(btn.dataset.extraRot) || 0;
+      inp.value = String(Math.round(((((atual + delta) % 360) + 360) % 360) * 100) / 100);
+      aplicarCampoDetalhe("posteExtraRot", inp);
+    });
+  });
+  box.querySelectorAll("[data-postes-alinhar]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!btn.isConnected || !sel || sel.tipo !== "poste") return;
+      const p = acharPoste(sel.numero);
+      if (!p) return;
+      const eixo = btn.dataset.postesAlinhar === "horizontal" ? "horizontal" : "vertical";
+      editor.executar(`Centralizar postes (${eixo}) ${p.id}`, () => {
+        centralizarPostesNoPonto(p, eixo);
+      }, editorCtx);
+      if (S.tab === "detalhes" && S.selecionado && S.selecionado.tipo === "poste") renderDetalhes();
+      renderSelectionBar();
     });
   });
   box.querySelectorAll("[data-post-op]").forEach((btn) => {
@@ -3643,20 +3754,18 @@ function renderSelectionBar() {
   const ppCalc = S.calculo && S.calculo.porPoste;
   if (ppCalc) {
     const alvo = ppCalc.alvo ? `P${ppCalc.alvo}` : null;
-    const postes = (ppCalc.postes || []).map((n) => "P" + n);
+    const mt = (ppCalc.amarracoesMT || []).map((n) => "P" + n);
+    const bt = (ppCalc.amarracoesBT || []).map((n) => "P" + n);
+    const partes = [];
+    if (mt.length) partes.push("MT: " + mt.join(", "));
+    if (bt.length) partes.push("BT: " + bt.join(", "));
     const txt = !alvo
       ? "Cálculo por poste (vão regulador): clique no poste que deseja calcular · Esc cancela"
-      : `Cálculo por poste: alvo ${alvo} · clique nos postes do vão regulador` +
-        (postes.length ? ` (${postes.join(", ")})` : "") + " · Enter conclui · Esc cancela";
+      : `Vão regulador ${alvo}: clique nos postes onde acaba o vão (amarrações)` +
+        (partes.length ? ` — ${partes.join(" · ")}` : "") +
+        " · postes com MT e BT perguntam a rede · Enter calcula · Esc cancela";
     bar.textContent = txt;
-    if ($("#epHud")) {
-      const pp = ppCalc;
-      const tr = S.calculo && S.calculo.resultado && S.calculo.resultado.tramos && S.calculo.resultado.tramos[0];
-      $("#epHud").textContent = alvo
-        ? `Cálculo por poste: alvo ${alvo}${postes.length ? " · vão " + postes.join(", ") : ""}${tr ? " · VR5 " + fmtCalc(tr.vr5) + " m" : ""} · Enter conclui · Esc cancela`
-        : txt;
-      void pp;
-    }
+    if ($("#epHud")) $("#epHud").textContent = txt;
     return;
   }
   const deslocP = S.editor.deslocandoPoste;
@@ -3828,9 +3937,12 @@ function renderSelectionBar() {
     const extra = p.estruturaSugerida
       ? ` · sugestão ${p.estruturaSugerida}` + (p.anguloExterno != null ? ` (${p.anguloExterno.toFixed(1)}° ${p.situacaoEstrutura})` : "")
       : "";
-    bar.innerHTML = `<span class="ep-tag">${escapeHtml(p.id)}</span><strong>${escapeHtml(p.operacao + " " + p.codigoDescricao)}</strong> · ${escapeHtml(`${p.tipo} ${p.altura} m · ${p.esforcoTxt} daN`)} ·
-      anotação: ${escapeHtml(linhasAnotacaoPoste(p).join(" / "))} ·
-      rotação: <b>${Math.round((Number(p.rotacao) || 0) * 10) / 10}°</b> · escala da anotação: <b>${(Math.max(0.25, Math.min(4, Number(p.escalaAnotacao) || 1))).toFixed(2)}x</b> — estruturas: ${escapeHtml(p.resumoEstruturas() || "—")}${escapeHtml(extra)} · Ctrl+E girar · duplo clique para editar`;
+    const qtdP = quantidadePostesDe(p);
+    const extraPostes = qtdP > 1
+      ? ` · <b>${qtdP} postes</b> (rotação independente · mesma anotação) · ${posicoesPostes(p).map((pos, i) => `P${i + 1} ${Math.round((Number(pos.rot) || 0) * 10) / 10}°`).join(" / ")}`
+      : ` · rotação: <b>${Math.round((Number(p.rotacao) || 0) * 10) / 10}°</b>`;
+    bar.innerHTML = `<span class="ep-tag">${escapeHtml(p.id)}</span><strong>${escapeHtml(p.operacao + " " + codigoAnotacaoPoste(p))}</strong> · ${escapeHtml(`${p.tipo} ${p.altura} m · ${p.esforcoTxt} daN`)} ·
+      anotação: ${escapeHtml(linhasAnotacaoPoste(p).join(" / "))}${extraPostes} · escala da anotação: <b>${(Math.max(0.25, Math.min(4, Number(p.escalaAnotacao) || 1))).toFixed(2)}x</b> — estruturas: ${escapeHtml(p.resumoEstruturas() || "—")}${escapeHtml(extra)} · Ctrl+E girar · duplo clique para editar`;
   } else if (sel.tipo === "estrutura") {
     const p = acharPoste(sel.numero);
     const item = p ? blocosEstruturaPoste(p).find((it) => it.chave === sel.chave) : null;
@@ -3877,6 +3989,16 @@ function salvarPreferenciasCalculo() {
   } catch (e) { /* */ }
 }
 let seqCalculoPorPoste = 0;
+function fmtListaPostes(nums) {
+  const arr = Array.from(new Set((nums || []).map(Number).filter((n) => Number.isInteger(n) && acharPoste(n))));
+  return arr.length ? arr.map((n) => "P" + n).join(", ") : "—";
+}
+function atualizarUICalculoPorPoste() {
+  renderCalculo();
+  renderSelectionBar();
+  if (S.tab === "detalhes" && !detalhesTemFoco()) renderDetalhes();
+  draw();
+}
 function iniciarCalculoPorPoste(alvoInicial) {
   if (!S.projeto) { toast.warning("Cálculo por poste", "Abra ou analise um projeto antes."); return; }
   if (layoutAtivo()) { toast.info("Cálculo por poste", "Selecione a aba Modelo para calcular."); return; }
@@ -3888,7 +4010,7 @@ function iniciarCalculoPorPoste(alvoInicial) {
   mudarFerramenta("select");
   const alvoNum = Number(alvoInicial);
   const alvo = Number.isInteger(alvoNum) && alvoNum > 0 && acharPoste(alvoNum) ? alvoNum : null;
-  S.calculo.porPoste = { alvo, postes: [] };
+  S.calculo.porPoste = { alvo, amarracoesMT: [], amarracoesBT: [], ultima: null };
   S.calculo.erro = null;
   if (alvo) {
     S.calculo.selecionado = "P" + alvo;
@@ -3899,10 +4021,63 @@ function iniciarCalculoPorPoste(alvoInicial) {
     renderDetalhes();
   }
   const cv = $("#epCanvas"); if (cv) cv.style.cursor = "crosshair";
-  renderCalculo();
-  renderSelectionBar();
-  aplicarSidebarUI();
-  draw();
+  atualizarUICalculoPorPoste();
+  if (alvo) {
+    const redes = redesDoPoste(S.projeto, alvo);
+    const nomes = [redes.mt ? "MT" : "", redes.bt ? "BT" : ""].filter(Boolean).join(" e ");
+    toast.info("Vão regulador", nomes
+      ? `P${alvo} (${nomes}): clique nos postes onde acaba o vão regulador (amarrações). Postes com MT e BT perguntam a rede.`
+      : `P${alvo} não tem cabos MT/BT conectados para definir o vão regulador.`);
+  } else {
+    toast.info("Vão regulador", "Clique no poste que deseja calcular e depois nos postes onde acaba o vão regulador (amarrações) de MT e BT.");
+  }
+}
+function alternarAmarracao(pp, numero, rede) {
+  if (!pp) return;
+  const campo = rede === "BT" ? "amarracoesBT" : "amarracoesMT";
+  if (!Array.isArray(pp[campo])) pp[campo] = [];
+  const lista = pp[campo];
+  const i = lista.indexOf(numero);
+  if (i >= 0) {
+    lista.splice(i, 1);
+    if (pp.ultima && pp.ultima.numero === numero && pp.ultima.rede === rede) pp.ultima = null;
+  } else {
+    lista.push(numero);
+    pp.ultima = { numero, rede };
+  }
+  atualizarUICalculoPorPoste();
+}
+function removerUltimaAmarracao(pp) {
+  if (!pp) return false;
+  let rem = null;
+  if (pp.ultima) {
+    const campo = pp.ultima.rede === "BT" ? "amarracoesBT" : "amarracoesMT";
+    const i = (pp[campo] || []).indexOf(pp.ultima.numero);
+    if (i >= 0) { pp[campo].splice(i, 1); rem = pp.ultima; }
+  }
+  if (!rem) {
+    for (const rede of ["BT", "MT"]) {
+      const campo = rede === "BT" ? "amarracoesBT" : "amarracoesMT";
+      if ((pp[campo] || []).length) { const n = pp[campo].pop(); rem = { numero: n, rede }; break; }
+    }
+  }
+  pp.ultima = null;
+  if (rem) atualizarUICalculoPorPoste();
+  return !!rem;
+}
+function aplicarEscolhaAmarracao(numero, acao) {
+  const pp = S.calculo && S.calculo.porPoste;
+  if (!pp) return;
+  const sem = (campo) => { pp[campo] = (pp[campo] || []).filter((n) => n !== numero); };
+  const com = (campo) => { if (!Array.isArray(pp[campo])) pp[campo] = []; if (!pp[campo].includes(numero)) pp[campo].push(numero); };
+  if (acao === "remover_ambos") { sem("amarracoesMT"); sem("amarracoesBT"); pp.ultima = null; atualizarUICalculoPorPoste(); return; }
+  if (acao === "mt") { alternarAmarracao(pp, numero, "MT"); return; }
+  if (acao === "bt") { alternarAmarracao(pp, numero, "BT"); return; }
+  if (acao === "trocar_mt") { sem("amarracoesBT"); com("amarracoesMT"); pp.ultima = { numero, rede: "MT" }; atualizarUICalculoPorPoste(); return; }
+  if (acao === "trocar_bt") { sem("amarracoesMT"); com("amarracoesBT"); pp.ultima = { numero, rede: "BT" }; atualizarUICalculoPorPoste(); return; }
+  if (acao === "ambos") { com("amarracoesMT"); com("amarracoesBT"); pp.ultima = null; atualizarUICalculoPorPoste(); return; }
+  if (acao === "remover_mt") { sem("amarracoesMT"); pp.ultima = null; atualizarUICalculoPorPoste(); return; }
+  if (acao === "remover_bt") { sem("amarracoesBT"); pp.ultima = null; atualizarUICalculoPorPoste(); return; }
 }
 function cancelarCalculoPorPoste() {
   if (!S.calculo || !S.calculo.porPoste) return;
@@ -3919,134 +4094,15 @@ function alternarCalculoPorPoste() {
   if (S.calculo && S.calculo.porPoste) { cancelarCalculoPorPoste(); return; }
   iniciarCalculoPorPoste();
 }
-function finalizarCalculoPorPoste() {
-  if (!S.calculo || !S.calculo.porPoste) return;
-  const pp = S.calculo.porPoste;
-  if (!pp.alvo || !(pp.postes || []).length) {
-    toast.info("Cálculo por poste", "Clique no poste alvo e em pelo menos um poste do vão regulador.");
-    return;
-  }
-  const alvo = pp.alvo;
-  cancelarCalculoPorPoste();
-  if (S.calculo.resultado) toast.success("Cálculo por poste", `P${alvo} calculado com o vão regulador selecionado.`);
-}
-async function executarCalculoPorPoste() {
-  const pp = S.calculo && S.calculo.porPoste;
-  if (!pp || !pp.alvo || !(pp.postes || []).length) return;
+async function executarCalculoPoste(alvo, amarracoesMT, amarracoesBT, origem = "manual") {
+  if (!S.projeto || !alvo || !acharPoste(alvo)) return false;
   if (!window.desktop?.eprojectCalcular) {
     toast.warning("Cálculo por poste", "Disponível apenas no app desktop (Tauri).");
-    return;
+    return false;
   }
-  const seq = ++seqCalculoPorPoste;
-  S.calculo.carregando = true;
-  S.calculo.erro = null;
-  renderCalculo();
-  if (S.tab === "detalhes") renderDetalhes();
-  try {
-    const payload = payloadCalculo({
-      porPoste: { alvo: "P" + pp.alvo, postes: pp.postes.map((n) => "P" + n) },
-    });
-    const r = await window.desktop.eprojectCalcular(JSON.stringify(payload));
-    if (seq !== seqCalculoPorPoste || !S.calculo.porPoste) return;
-    if (!r || r.ok === false) throw new Error((r && r.error) || "Falha ao calcular");
-    S.calculo.resultado = r;
-    S.calculo.desatualizado = false;
-    S.calculo.selecionado = "P" + pp.alvo;
-    const tr = (r.tramos || [])[0];
-    if ($("#epHud")) {
-      $("#epHud").textContent = `Cálculo por poste: alvo P${pp.alvo} · vão regulador ${pp.postes.map((n) => "P" + n).join(", ")}` +
-        (tr ? ` · VR5 ${fmtCalc(tr.vr5)} m` : "") + " · Enter conclui · Esc cancela";
-    }
-  } catch (e) {
-    if (seq !== seqCalculoPorPoste || !S.calculo.porPoste) return;
-    S.calculo.erro = (e && e.message) ? e.message : String(e);
-    S.calculo.resultado = null;
-    toast.error("Cálculo por poste", S.calculo.erro);
-  } finally {
-    if (seq === seqCalculoPorPoste) {
-      S.calculo.carregando = false;
-      renderCalculo();
-      renderSelectionBar();
-      if (S.tab === "detalhes" && !detalhesTemFoco()) renderDetalhes();
-      draw();
-    }
-  }
-}
-function clicarPosteCalculoPorPoste(numero) {
-  const pp = S.calculo && S.calculo.porPoste;
-  if (!pp || !acharPoste(numero)) return;
-  if (!pp.alvo) {
-    pp.alvo = numero;
-    pp.postes = [];
-    S.calculo.selecionado = "P" + numero;
-    S.selecionado = { tipo: "poste", numero };
-    S.editor.selecionados = new Set([editor.chavePoste(numero)]);
-    S.editor.dxfSel = null; S.editor.textoSelecionado = null; S.editor.cercaSel = [];
-    S.sidebarManual = false;
-    atualizarSelecaoListas();
-    selecionarAbaSidebar("detalhes");
-    renderSelectionBar(); renderCalculo(); renderDetalhes(); aplicarSidebarUI(); draw();
-    return;
-  }
-  if (numero === pp.alvo) {
-    if ((pp.postes || []).length) finalizarCalculoPorPoste();
-    else toast.info("Cálculo por poste", "Clique em outro(s) poste(s) para formar o vão regulador.");
-    return;
-  }
-  const pos = pp.postes.indexOf(numero);
-  if (pos >= 0) pp.postes.splice(pos, 1); else pp.postes.push(numero);
-  renderSelectionBar();
-  if (S.tab === "detalhes") renderDetalhes();
-  if (pp.postes.length) {
-    executarCalculoPorPoste();
-  } else {
-    seqCalculoPorPoste++;
-    S.calculo.resultado = null;
-    S.calculo.erro = null;
-    S.calculo.carregando = false;
-    renderCalculo(); renderSelectionBar(); if (S.tab === "detalhes") renderDetalhes(); draw();
-  }
-}
-function postesVizinhosPoste(numero) {
-  if (!S.projeto) return [];
-  const n = Number(numero);
-  const vistos = new Map();
-  for (const t of S.projeto.trechos || []) {
-    if (!t) continue;
-    const a = Number(t.origem), b = Number(t.destino);
-    let viz = null;
-    if (a === n && b !== n) viz = b;
-    else if (b === n && a !== n) viz = a;
-    if (!viz || !acharPoste(viz)) continue;
-    const peso = String(t.rede || "").toUpperCase() === "BT" ? 2 : 1;
-    if (!vistos.has(viz) || vistos.get(viz) > peso) vistos.set(viz, peso);
-  }
-  return Array.from(vistos.entries()).sort((x, y) => x[1] - y[1] || x[0] - y[0]).map((x) => x[0]);
-}
-
-/* Calculo quase automatico: usa o poste selecionado (ou informado) e monta o vao
-   regulador com os postes vizinhos ligados por cabos no projeto. */
-async function autoCalcularPoste(alvoInicial) {
-  if (!S.projeto) { toast.warning("Cálculo automático", "Analise o projeto antes de calcular."); return; }
-  if (layoutAtivo()) { toast.info("Cálculo automático", "Selecione a aba Modelo para calcular."); return; }
-  if (S.calculo.carregando) return;
-  if (!window.desktop?.eprojectCalcular) {
-    toast.warning("Cálculo automático", "Disponível apenas no app desktop (Tauri).");
-    return;
-  }
-  const selPoste = S.selecionado && S.selecionado.tipo === "poste" ? S.selecionado.numero : null;
-  let alvo = Number(alvoInicial);
-  if (!Number.isInteger(alvo) || alvo <= 0 || !acharPoste(alvo)) {
-    alvo = selPoste && acharPoste(selPoste) ? selPoste : (S.projeto.postes && S.projeto.postes.length ? S.projeto.postes[0].numero : null);
-  }
-  if (!alvo) { toast.info("Cálculo automático", "Nenhum poste encontrado no projeto."); return; }
-  const vizinhos = postesVizinhosPoste(alvo);
-  if (!vizinhos.length) {
-    toast.warning("Cálculo automático", `O poste P${alvo} não tem postes vizinhos ligados por cabos. Use "Escolher vão manualmente".`);
-    return;
-  }
-  const doVao = vizinhos.slice(0, 6);
-  if (S.calculo.porPoste) { S.calculo.porPoste = null; seqCalculoPorPoste++; }
+  if (S.calculo.carregando) return false;
+  const mt = Array.from(new Set((amarracoesMT || []).map(Number).filter((n) => acharPoste(n))));
+  const bt = Array.from(new Set((amarracoesBT || []).map(Number).filter((n) => acharPoste(n))));
   const seq = ++seqCalculoPorPoste;
   S.calculo.carregando = true;
   S.calculo.erro = null;
@@ -4055,37 +4111,50 @@ async function autoCalcularPoste(alvoInicial) {
   S.editor.selecionados = new Set([editor.chavePoste(alvo)]);
   S.editor.dxfSel = null; S.editor.textoSelecionado = null; S.editor.cercaSel = [];
   S.sidebarManual = false;
+  if (S.calculo.porPoste) {
+    S.calculo.porPoste.alvo = alvo;
+    S.calculo.porPoste.amarracoesMT = mt.slice();
+    S.calculo.porPoste.amarracoesBT = bt.slice();
+  }
   atualizarSelecaoListas();
   renderCalculo();
   renderSelectionBar();
   if (S.tab === "detalhes" && !detalhesTemFoco()) renderDetalhes();
   draw();
   try {
-    const payload = payloadCalculo({ porPoste: { alvo: "P" + alvo, postes: doVao.map((n) => "P" + n) } });
+    const payload = payloadCalculo({
+      porPoste: {
+        alvo: "P" + alvo,
+        amarracoesMt: mt.map((n) => "P" + n),
+        amarracoesBt: bt.map((n) => "P" + n),
+      },
+    });
     const r = await window.desktop.eprojectCalcular(JSON.stringify(payload));
-    if (seq !== seqCalculoPorPoste) return;
+    if (seq !== seqCalculoPorPoste) return false;
     if (!r || r.ok === false) throw new Error((r && r.error) || "Falha ao calcular");
     S.calculo.resultado = r;
     S.calculo.desatualizado = false;
-    S.calculo.carregando = false;
-    const pc = Array.isArray(r.postes) ? r.postes.find((x) => String(x.id || "").toUpperCase() === "P" + alvo) : null;
-    if (pc) {
-      S.calculo.selecionado = "P" + alvo;
-      const partes = [`P${alvo}`, `vão ${doVao.map((n) => "P" + n).join(", ")}`];
-      if (Number.isFinite(Number(pc.r))) partes.push(`R ${fmtCalc(pc.r)} daN`);
-      if (pc.estruturaRecomendada || pc.estruturaSugerida) partes.push(String(pc.estruturaRecomendada || pc.estruturaSugerida));
-      toast.success("Cálculo automático", partes.join(" · "));
-      if (pc.precisaRotacionar && pc.anguloSugerido != null) {
-        toast.info("Rotação sugerida", `P${alvo}: girar ${fmtCalc(pc.anguloSugerido, 1)}°${pc.rotacaoAproveita ? " (aproveita o poste)" : ""}`);
-      }
-    } else {
-      toast.info("Cálculo automático", `Cálculo concluído, mas o poste P${alvo} não retornou resultado.`);
+    S.calculo.selecionado = "P" + alvo;
+    const pc = Array.isArray(r.postes)
+      ? (r.postes.find((x) => String(x.id || "").toUpperCase() === "P" + alvo) || r.postes[0]) : null;
+    const partes = [`P${alvo}`];
+    if (mt.length) partes.push(`amarrações MT ${mt.map((n) => "P" + n).join(", ")}`);
+    if (bt.length) partes.push(`amarrações BT ${bt.map((n) => "P" + n).join(", ")}`);
+    const trs = (r.tramos || []).filter((t) => t.tipo === "PorPoste");
+    if (trs.length) partes.push(trs.map((t) => `VR5 ${t.rede || "MT"} ${fmtCalc(t.vr5)} m`).join(" / "));
+    if (pc && Number.isFinite(Number(pc.r))) partes.push(`R ${fmtCalc(pc.r)} daN`);
+    else if (pc && (pc.estruturaRecomendada || pc.estruturaSugerida)) partes.push(String(pc.estruturaRecomendada || pc.estruturaSugerida));
+    toast.success(origem === "auto" ? "Cálculo automático" : "Cálculo do poste", partes.join(" · "));
+    if (pc && pc.precisaRotacionar && pc.anguloSugerido != null) {
+      toast.info("Rotação sugerida", `P${alvo}: girar ${fmtCalc(pc.anguloSugerido, 1)}°${pc.rotacaoAproveita ? " (aproveita o poste)" : ""}`);
     }
+    return true;
   } catch (e) {
-    if (seq !== seqCalculoPorPoste) return;
+    if (seq !== seqCalculoPorPoste) return false;
     S.calculo.erro = (e && e.message) ? e.message : String(e);
     S.calculo.resultado = null;
-    toast.error("Cálculo automático", S.calculo.erro);
+    toast.error(origem === "auto" ? "Cálculo automático" : "Cálculo do poste", S.calculo.erro);
+    return false;
   } finally {
     if (seq === seqCalculoPorPoste) {
       S.calculo.carregando = false;
@@ -4094,6 +4163,127 @@ async function autoCalcularPoste(alvoInicial) {
       if (S.tab === "detalhes" && !detalhesTemFoco()) renderDetalhes();
       draw();
     }
+  }
+}
+async function finalizarCalculoPorPoste() {
+  const pp = S.calculo && S.calculo.porPoste;
+  if (!pp) return;
+  if (!pp.alvo) { toast.info("Cálculo por poste", "Clique no poste que deseja calcular."); return; }
+  const redes = redesDoPoste(S.projeto, pp.alvo);
+  const mt = Array.from(new Set((pp.amarracoesMT || []).map(Number).filter((n) => acharPoste(n))));
+  const bt = Array.from(new Set((pp.amarracoesBT || []).map(Number).filter((n) => acharPoste(n))));
+  if (redes.mt && !mt.length) {
+    toast.warning("Vão regulador", `Clique nos postes onde acaba o vão regulador de MT do P${pp.alvo} (amarrações).`);
+    return;
+  }
+  if (redes.bt && !bt.length) {
+    toast.warning("Vão regulador", `Clique nos postes onde acaba o vão regulador de BT do P${pp.alvo} (amarrações).`);
+    return;
+  }
+  if (!mt.length && !bt.length) {
+    toast.warning("Vão regulador", "Clique ao menos em uma amarração (poste onde acaba o vão regulador).");
+    return;
+  }
+  const alvo = pp.alvo;
+  const ok = await executarCalculoPoste(alvo, mt, bt, "manual");
+  if (ok) {
+    S.calculo.ultimoVao = { alvo, mt: mt.slice(), bt: bt.slice(), auto: false };
+    if (S.calculo.porPoste) cancelarCalculoPorPoste();
+  }
+}
+function clicarPosteCalculoPorPoste(numero) {
+  const pp = S.calculo && S.calculo.porPoste;
+  if (!pp || !acharPoste(numero)) return;
+  if (!pp.alvo) {
+    pp.alvo = numero;
+    pp.amarracoesMT = [];
+    pp.amarracoesBT = [];
+    pp.ultima = null;
+    S.calculo.selecionado = "P" + numero;
+    S.selecionado = { tipo: "poste", numero };
+    S.editor.selecionados = new Set([editor.chavePoste(numero)]);
+    S.editor.dxfSel = null; S.editor.textoSelecionado = null; S.editor.cercaSel = [];
+    S.sidebarManual = false;
+    atualizarSelecaoListas();
+    selecionarAbaSidebar("detalhes");
+    atualizarUICalculoPorPoste();
+    const redes = redesDoPoste(S.projeto, numero);
+    const nomes = [redes.mt ? "MT" : "", redes.bt ? "BT" : ""].filter(Boolean).join(" e ");
+    if (nomes) toast.info("Vão regulador", `P${numero} (${nomes}): clique nos postes onde acaba o vão regulador (amarrações).`);
+    return;
+  }
+  if (numero === pp.alvo) {
+    toast.info("Vão regulador", `P${pp.alvo} é o poste alvo; clique nos postes onde acaba o vão regulador (amarrações) e depois em Calcular vão regulador (ou Enter).`);
+    return;
+  }
+  const redes = redesDoPoste(S.projeto, numero);
+  if (!redes.mt && !redes.bt) {
+    toast.info("Vão regulador", `O poste P${numero} não tem cabos MT/BT conectados.`);
+    return;
+  }
+  if (!(redes.mt && redes.bt)) {
+    alternarAmarracao(pp, numero, redes.bt ? "BT" : "MT");
+    return;
+  }
+  const mtMarcado = (pp.amarracoesMT || []).includes(numero);
+  const btMarcado = (pp.amarracoesBT || []).includes(numero);
+  const opcoes = [];
+  if (!mtMarcado && !btMarcado) {
+    opcoes.push({ valor: "mt", label: "Vão regulador MT", primario: true });
+    opcoes.push({ valor: "bt", label: "Vão regulador BT", primario: true });
+    opcoes.push({ valor: "ambos", label: "Ambos (MT e BT)" });
+  } else if (mtMarcado && !btMarcado) {
+    opcoes.push({ valor: "remover_mt", label: "Remover marcação MT" });
+    opcoes.push({ valor: "bt", label: "Marcar também BT" });
+    opcoes.push({ valor: "trocar_bt", label: "Trocar para BT" });
+  } else if (!mtMarcado && btMarcado) {
+    opcoes.push({ valor: "remover_bt", label: "Remover marcação BT" });
+    opcoes.push({ valor: "mt", label: "Marcar também MT" });
+    opcoes.push({ valor: "trocar_mt", label: "Trocar para MT" });
+  } else {
+    opcoes.push({ valor: "remover_mt", label: "Remover marcação MT" });
+    opcoes.push({ valor: "remover_bt", label: "Remover marcação BT" });
+    opcoes.push({ valor: "remover_ambos", label: "Remover ambas as marcações" });
+  }
+  if (modaisApi?.abrirModalEscolhaAmarracao) {
+    modaisApi.abrirModalEscolhaAmarracao(numero, opcoes, (acao) => aplicarEscolhaAmarracao(numero, acao));
+  } else {
+    alternarAmarracao(pp, numero, "MT");
+  }
+}
+/* Calculo automatico: detecta as amarracoes (limites do vao regulador) de
+   MT e BT a partir da rede/estruturas e calcula sem exigir cliques no desenho. */
+async function autoCalcularPoste(alvoInicial) {
+  if (!S.projeto) { toast.warning("Cálculo automático", "Analise o projeto antes de calcular."); return; }
+  if (layoutAtivo()) { toast.info("Cálculo automático", "Selecione a aba Modelo para calcular."); return; }
+  if (S.calculo.carregando) return;
+  if (!window.desktop?.eprojectCalcular) {
+    toast.warning("Cálculo automático", "Disponível apenas no app desktop (Tauri).");
+    return;
+  }
+  if (S.calculo.porPoste) cancelarCalculoPorPoste();
+  const selPoste = S.selecionado && S.selecionado.tipo === "poste" ? S.selecionado.numero : null;
+  let alvo = Number(alvoInicial);
+  if (!Number.isInteger(alvo) || alvo <= 0 || !acharPoste(alvo)) {
+    alvo = selPoste && acharPoste(selPoste) ? selPoste : (S.projeto.postes && S.projeto.postes.length ? S.projeto.postes[0].numero : null);
+  }
+  if (!alvo) { toast.info("Cálculo automático", "Nenhum poste encontrado no projeto."); return; }
+  const redes = redesDoPoste(S.projeto, alvo);
+  const amar = detectarAmarracoesPoste(S.projeto, alvo);
+  const mt = Array.from(new Set((amar.mt || []).map(Number).filter((n) => acharPoste(n))));
+  const bt = Array.from(new Set((amar.bt || []).map(Number).filter((n) => acharPoste(n))));
+  if (!mt.length && !bt.length) {
+    toast.warning("Cálculo automático", `Não encontrei amarrações automáticas para P${alvo}. Use "Calcular esforço do poste" para marcar os postes onde acaba o vão regulador.`);
+    return;
+  }
+  const faltam = [];
+  if (redes.mt && !mt.length) faltam.push("MT");
+  if (redes.bt && !bt.length) faltam.push("BT");
+  const ok = await executarCalculoPoste(alvo, mt, bt, "auto");
+  if (ok) {
+    S.calculo.ultimoVao = { alvo, mt: mt.slice(), bt: bt.slice(), auto: true };
+    if (faltam.length) toast.info("Cálculo automático", `Sem amarração detectada para ${faltam.join(" e ")}; o vão dessa rede manteve os vãos atuais.`);
+    if (S.tab === "detalhes" && !detalhesTemFoco()) renderDetalhes();
   }
 }
 
@@ -4116,6 +4306,7 @@ async function rodarCalculo() {
     if (!r || r.ok === false) throw new Error((r && r.error) || "Falha ao calcular");
     S.calculo.resultado = r;
     S.calculo.desatualizado = false;
+    S.calculo.ultimoVao = null;
     if (S.selecionado && S.selecionado.tipo === "poste") S.calculo.selecionado = "P" + S.selecionado.numero;
     if (S.calculo.selecionado && !(r.postes || []).some((p) => p.id === S.calculo.selecionado)) S.calculo.selecionado = null;
     const rs = r.resumo || {};
@@ -4140,6 +4331,7 @@ function limparCalculo() {
   S.calculo.selecionado = null;
   S.calculo.desatualizado = false;
   S.calculo.porPoste = null;
+  S.calculo.ultimoVao = null;
   S.calculo.carregando = false;
   S.calculo.offsets = {};
   renderCalculo();
@@ -4190,7 +4382,7 @@ function renderCalculo() {
     btnPP.setAttribute("aria-pressed", ativo ? "true" : "false");
     btnPP.title = ativo
       ? "Cancelar cálculo por poste (Esc)"
-      : "Cálculo por poste: clique no poste que deseja calcular e depois nos postes do vão regulador";
+      : "Cálculo por poste: clique no poste alvo e nas amarrações (fim do vão regulador) de MT e BT";
   }
   if (badge) {
     badge.textContent = r && r.resumo ? String(r.resumo.postes || 0) : "0";
@@ -4205,18 +4397,21 @@ function renderCalculo() {
       const pp = S.calculo.porPoste;
       if (pp) {
         const alvo = pp.alvo ? `P${pp.alvo}` : "—";
-        const postes = (pp.postes || []).length ? pp.postes.map((n) => "P" + n).join(", ") : "—";
         resumoBox.innerHTML = `<div class="ep-summary-empty"><b>Cálculo por poste (vão regulador)</b><br>` +
-          `Alvo: <b>${escapeHtml(alvo)}</b> · Postes do vão regulador: <b>${escapeHtml(postes)}</b><br>` +
-          `Clique no poste que deseja calcular e depois nos postes que formam o vão regulador. ` +
-          `O cálculo roda a cada clique; <b>Enter</b> conclui e <b>Esc</b> cancela.</div>`;
+          `Alvo: <b>${escapeHtml(alvo)}</b> · Amarrações MT: <b>${escapeHtml(fmtListaPostes(pp.amarracoesMT))}</b> · BT: <b>${escapeHtml(fmtListaPostes(pp.amarracoesBT))}</b><br>` +
+          (pp.alvo
+            ? `Clique nos postes onde acaba o vão regulador (amarrações). Postes com MT e BT perguntam a rede. `
+            : `Clique no poste que deseja calcular. `) +
+          `<b>Enter</b> calcula e <b>Esc</b> cancela.</div>`;
       } else {
-        resumoBox.innerHTML = '<div class="ep-summary-empty">Clique em <b>Calcular</b> para rodar o cálculo de esforço da rede.<br>Use <b>Por poste</b> para escolher o vão regulador clicando nos postes.<br>Camadas temporárias: <b>CS_CALCULO_VISUAL</b> e <b>CS_POSTE_EDITANDO</b> (não plotáveis; não vão para o DXF).</div>';
+        resumoBox.innerHTML = '<div class="ep-summary-empty">Clique em <b>Calcular</b> para rodar o cálculo de esforço da rede.<br>Use <b>Por poste</b> para calcular um poste marcando as amarrações (fim do vão regulador) de MT e BT.<br>Camadas temporárias: <b>CS_CALCULO_VISUAL</b> e <b>CS_POSTE_EDITANDO</b> (não plotáveis; não vão para o DXF).</div>';
       }
     } else {
       const rs = r.resumo || {};
       const pp = S.calculo.porPoste;
-      const ppLinha = pp ? `<div class="ep-summary-line"><b>Por poste</b> · alvo <b>${escapeHtml(pp.alvo ? "P" + pp.alvo : "—")}</b> · vão regulador <b>${escapeHtml((pp.postes || []).map((n) => "P" + n).join(", ") || "—")}</b>${S.calculo.resultado && S.calculo.resultado.tramos && S.calculo.resultado.tramos[0] ? " · VR5 " + escapeHtml(fmtCalc(S.calculo.resultado.tramos[0].vr5)) + " m" : ""} · Enter conclui · Esc cancela</div>` : "";
+      const trsPP = (r.tramos || []).filter((t) => t.tipo === "PorPoste");
+      const vrPP = trsPP.length ? " · VR5 " + trsPP.map((t) => `${t.rede || "MT"} ${fmtCalc(t.vr5)} m`).join(" / ") : "";
+      const ppLinha = pp ? `<div class="ep-summary-line"><b>Por poste</b> · alvo <b>${escapeHtml(pp.alvo ? "P" + pp.alvo : "—")}</b> · amarrações MT <b>${escapeHtml(fmtListaPostes(pp.amarracoesMT))}</b> · BT <b>${escapeHtml(fmtListaPostes(pp.amarracoesBT))}</b>${vrPP} · Enter calcula · Esc cancela</div>` : "";
       resumoBox.innerHTML = `
         <div class="ep-stat-grid">
           <div class="ep-stat ok"><div class="num">${rs.postes || 0}</div><div class="lbl">${pp ? "Poste calculado" : "Postes"}</div></div>
@@ -4524,7 +4719,7 @@ function boundsProjeto() {
     if (x < minx) minx = x; if (x > maxx) maxx = x;
     if (y < miny) miny = y; if (y > maxy) maxy = y;
   };
-  for (const p of S.projeto.postes) add(p.x, p.y);
+  for (const p of S.projeto.postes) for (const pos of posicoesPostes(p)) add(pos.x, pos.y);
   for (const t of S.projeto.trechos) {
     const pts = pontosTrecho(t);
     if (pts) { add(pts[0][0], pts[0][1]); add(pts[1][0], pts[1][1]); }
@@ -4570,7 +4765,7 @@ function boundsConteudoModelo() {
   };
   const bp = boundsProjeto();
   if (bp) { add(bp.minx, bp.miny); add(bp.maxx, bp.maxy); }
-  for (const p of S.projeto.postes || []) add(p.x, p.y);
+  for (const p of S.projeto.postes || []) for (const pos of posicoesPostes(p)) add(pos.x, pos.y);
   for (const ent of S.projeto.desenho || []) {
     const b = bboxEntidadeMundo(ent);
     if (b) { add(b.x1, b.y1); add(b.x2, b.y2); }
@@ -5054,11 +5249,18 @@ function desenharPoste(ctx, p) {
   const [sx, sy] = w2s(p.x, p.y);
   const sel = estaSelecionadoPoste(p.numero);
   const hov = S.hover && S.hover.tipo === "poste" && S.hover.numero === p.numero;
+  const picksExtras = [];
+  const posicoes = posicoesPostes(p);
   if (S.view.scale < 0.05 && !sel && !hov) {
     const r = S.view.scale < 0.02 ? 1.2 : 2.2;
     ctx.save();
     ctx.fillStyle = p.operacao === "Remover" ? "#ff8a8a" : corAdaptativa(7);
-    ctx.beginPath(); ctx.arc(sx, sy, r, 0, Math.PI * 2); ctx.fill();
+    for (const pos of posicoes) {
+      const [px, py] = w2s(pos.x, pos.y);
+      ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.fill();
+      S.picks.postes.push({ numero: p.numero, x: px, y: py, r: Math.max(5, r + 3) });
+    }
+    ctx.beginPath(); ctx.arc(sx, sy, Math.max(1, r * 0.55), 0, Math.PI * 2); ctx.fill();
     ctx.restore();
     S.picks.postes.push({ numero: p.numero, x: sx, y: sy, r: Math.max(5, r + 3) });
     return;
@@ -5075,18 +5277,23 @@ function desenharPoste(ctx, p) {
   const escX = escBaseX * escBloco, escY = escBaseY * escBloco;
   const bb = (bloco && bloco.bbox) || [-2, -1.75, 2, 1.75];
   const temBloco = !!(bloco && bloco.prims && bloco.prims.length);
-  const posInst = posicaoPosteInstalado(p) || [p.x, p.y];
+  const posInstBase = posicaoPosteInstalado(p) || [p.x, p.y];
+  const deltaLivre = [posInstBase[0] - p.x, posInstBase[1] - p.y];
+  const posPrincipal = {
+    x: posicoes[0].x + deltaLivre[0], y: posicoes[0].y + deltaLivre[1],
+    rot: p.rotacao || 0, indice: 0,
+  };
   let k = 1;
   if (temBloco) {
     k = fatorKBloco(bloco, escX, escY, 11);
-    const [sxI, syI] = w2s(posInst[0], posInst[1]);
+    const [sxI, syI] = w2s(posPrincipal.x, posPrincipal.y);
     const instLivre = coordRem;
     const hovL = instLivre && livreHover("instalado");
     const dragL = instLivre && livreDrag("instalado");
     const hl = instLivre ? (dragL ? "#ffe066" : (hovL ? "#cfe9ff" : null))
       : (sel ? "#ffe066" : (hov ? "#cfe9ff" : null));
     const sh = instLivre ? (dragL || hovL) : (sel || hov);
-    desenharBloco(ctx, bloco, posInst[0], posInst[1], p.rotacao || 0, escX, escY, {
+    desenharBloco(ctx, bloco, posPrincipal.x, posPrincipal.y, posPrincipal.rot, escX, escY, {
       k, highlight: hl, shadow: sh,
       shadowColor: instLivre ? (dragL ? "#ffe066" : "#8fd3ff") : (sel ? "#ffe066" : "#8fd3ff"),
       shadowBlur: instLivre ? (dragL ? 14 : 8) : (sel ? 14 : 8),
@@ -5097,7 +5304,24 @@ function desenharPoste(ctx, p) {
       if (S.picks && S.picks.removidos) S.picks.removidos.push({
         numero: p.numero, papel: "instalado", x: sxI, y: syI,
         r: Math.min(22, Math.max(10, rInst + 3)),
-        hit: caixaTelaBloco(bloco, { x: posInst[0], y: posInst[1], rotacao: p.rotacao || 0 }, k, escX, escY),
+        hit: caixaTelaBloco(bloco, { x: posPrincipal.x, y: posPrincipal.y, rotacao: posPrincipal.rot }, k, escX, escY),
+      });
+    }
+    // Postes adicionais do mesmo ponto: cada um com posicao e rotacao proprias.
+    const posExtras = posicoes.slice(1);
+    const rE = Math.max(5, Math.max(Math.abs(bb[0]), Math.abs(bb[1]), Math.abs(bb[2]), Math.abs(bb[3]))
+      * S.view.scale * k * Math.max(Math.abs(escX), Math.abs(escY)));
+    for (const pos of posExtras) {
+      const ex = { x: pos.x + deltaLivre[0], y: pos.y + deltaLivre[1], rot: pos.rot };
+      const [sxE, syE] = w2s(ex.x, ex.y);
+      desenharBloco(ctx, bloco, ex.x, ex.y, ex.rot, escX, escY, {
+        k, highlight: sel ? "#ffe066" : (hov ? "#cfe9ff" : null), shadow: sel || hov,
+        shadowColor: sel ? "#ffe066" : "#8fd3ff", shadowBlur: sel ? 14 : 8,
+      });
+      picksExtras.push({
+        numero: p.numero, x: sxE, y: syE,
+        r: Math.min(22, Math.max(10, rE + 3)),
+        hit: caixaTelaBloco(bloco, { x: ex.x, y: ex.y, rotacao: ex.rot }, k, escX, escY),
       });
     }
   }
@@ -5180,7 +5404,13 @@ function desenharPoste(ctx, p) {
     ctx.strokeStyle = sel ? "#ffe066" : corAdaptativa(7);
     ctx.lineWidth = 1.6;
     ctx.setLineDash([2.5, 2]);
-    ctx.beginPath(); ctx.arc(sx, sy, r + 2.5, 0, Math.PI * 2); ctx.stroke();
+    for (const pos of posicoes) {
+      const [px, py] = w2s(pos.x + deltaLivre[0], pos.y + deltaLivre[1]);
+      ctx.beginPath(); ctx.arc(px, py, r + 2.5, 0, Math.PI * 2); ctx.stroke();
+      if (!pos.principal) picksExtras.push({ numero: p.numero, x: px, y: py, r: Math.max(5, r + 3) });
+    }
+    const [pcx, pcy] = w2s(posPrincipal.x, posPrincipal.y);
+    if (Math.hypot(pcx - sx, pcy - sy) > 1) picksExtras.push({ numero: p.numero, x: pcx, y: pcy, r: Math.max(5, r + 3) });
     ctx.restore();
   }
   if (p.semDados) {
@@ -5198,8 +5428,12 @@ function desenharPoste(ctx, p) {
   const raioPx = Math.max(5, Math.max(Math.abs(coordBb[0]), Math.abs(coordBb[1]), Math.abs(coordBb[2]), Math.abs(coordBb[3]))
     * S.view.scale * coordK * Math.max(Math.abs(coordEscX), Math.abs(coordEscY)));
   const pickPoste = { numero: p.numero, x: sx, y: sy, r: Math.min(22, Math.max(10, raioPx + 3)) };
-  if (coordTemBloco) pickPoste.hit = caixaTelaBloco(coordBloco, { x: p.x, y: p.y, rotacao: p.rotacao || 0 }, coordK, coordEscX, coordEscY);
+  if (coordTemBloco) {
+    const hitPos = coordRem ? (posicaoPosteRemovido(p) || [p.x, p.y]) : [posPrincipal.x, posPrincipal.y];
+    pickPoste.hit = caixaTelaBloco(coordBloco, { x: hitPos[0], y: hitPos[1], rotacao: coordRem ? (p.rotacao || 0) : posPrincipal.rot }, coordK, coordEscX, coordEscY);
+  }
   S.picks.postes.push(pickPoste);
+  for (const pk of picksExtras) S.picks.postes.push(pk);
   if (!p.anotacaoOriginal) desenharAnotacaoPostePadrao(ctx, p, bloco, sel, hov);
 }
 
@@ -6846,54 +7080,30 @@ function desenharSelecaoCalculoPorPoste(ctx, cl) {
   const pp = S.calculo && S.calculo.porPoste;
   if (!pp || !S.projeto || !Array.isArray(S.projeto.postes)) return;
   const porNum = new Map(S.projeto.postes.map((p) => [p.numero, p]));
-  const nums = [];
-  if (pp.alvo) nums.push(pp.alvo);
-  for (const n of pp.postes || []) if (!nums.includes(n)) nums.push(n);
-  if (!nums.length) return;
+  const mt = (pp.amarracoesMT || []).filter((n) => porNum.has(n));
+  const bt = (pp.amarracoesBT || []).filter((n) => porNum.has(n));
+  if (!pp.alvo && !mt.length && !bt.length) return;
   ctx.save();
-  const r = S.calculo.resultado;
-  const tr = r && Array.isArray(r.tramos) ? r.tramos[0] : null;
-  let caminho = nums;
-  if (tr && Array.isArray(tr.postes) && tr.postes.length) {
-    const caminhoTramo = tr.postes.map((id) => {
-      const m = String(id || "").match(/(\d+)/);
-      return m ? Number(m[1]) : 0;
-    }).filter((n) => n && porNum.has(n));
-    if (caminhoTramo.length > 1) caminho = caminhoTramo;
-  }
-  if (caminho.length > 1) {
-    ctx.strokeStyle = cl ? "rgba(180,83,9,.9)" : "rgba(251,191,36,.85)";
-    ctx.lineWidth = 2;
-    ctx.setLineDash([7, 4]);
-    ctx.beginPath();
-    let started = false;
-    for (const n of caminho) {
-      const p = porNum.get(n);
-      if (!p) continue;
-      const sp = w2s(p.x, p.y);
-      if (!started) { ctx.moveTo(sp[0], sp[1]); started = true; }
-      else ctx.lineTo(sp[0], sp[1]);
-    }
-    ctx.stroke();
-    ctx.setLineDash([]);
-  }
-  const marcar = (n, cor, rotulo) => {
+  const marcar = (n, cor, rotulo, raio) => {
     const p = porNum.get(n);
     if (!p) return;
     const sp = w2s(p.x, p.y);
     ctx.strokeStyle = cor;
     ctx.lineWidth = 2.2;
     ctx.beginPath();
-    ctx.arc(sp[0], sp[1], 13, 0, Math.PI * 2);
+    ctx.arc(sp[0], sp[1], raio || 13, 0, Math.PI * 2);
     ctx.stroke();
     ctx.fillStyle = cor;
     ctx.font = "700 11px " + FONT_UI;
     ctx.textAlign = "left";
     ctx.textBaseline = "bottom";
-    ctx.fillText(rotulo, sp[0] + 15, sp[1] - 13);
+    ctx.fillText(rotulo, sp[0] + (raio || 13) + 2, sp[1] - (raio || 13));
   };
-  if (pp.alvo) marcar(pp.alvo, cl ? "#b45309" : "#fbbf24", `Alvo P${pp.alvo}`);
-  (pp.postes || []).forEach((n, i) => marcar(n, corDestaqueCanvas(), `${i + 1}º P${n}`));
+  if (pp.alvo) marcar(pp.alvo, cl ? "#b45309" : "#fbbf24", `Alvo P${pp.alvo}`, 18);
+  const corMT = cl ? "#1d4ed8" : "#60a5fa";
+  const corBT = cl ? "#15803d" : "#4ade80";
+  for (const n of mt) marcar(n, corMT, `MT P${n}`, bt.includes(n) ? 18 : 13);
+  for (const n of bt) marcar(n, corBT, `BT P${n}`, mt.includes(n) ? 24 : 13);
   ctx.restore();
 }
 function offsetRotuloCalculo(key) {
@@ -9492,16 +9702,23 @@ function selecionarPorArea(m) {
   const mx1 = Math.min(m.x1, m.x2), mx2 = Math.max(m.x1, m.x2);
   const my1 = Math.min(m.y1, m.y2), my2 = Math.max(m.y1, m.y2);
   for (const p of S.projeto.postes) {
-    const sp = w2s(p.x, p.y);
-    const pickP = (S.picks.postes || []).find((q) => q.numero === p.numero);
-    let pega;
-    if (pickP && pickP.hit) {
-      const h = pickP.hit;
-      pega = contencao
-        ? h.x1 >= mx1 && h.x2 <= mx2 && h.y1 >= my1 && h.y2 <= my2
-        : !(h.x2 < mx1 || h.x1 > mx2 || h.y2 < my1 || h.y1 > my2);
-    } else {
-      pega = pontoEmRect(sp[0], sp[1], m);
+    const picksP = (S.picks.postes || []).filter((q) => q.numero === p.numero);
+    let pega = false;
+    for (const pickP of picksP) {
+      if (pickP && pickP.hit) {
+        const h = pickP.hit;
+        const dentro = contencao
+          ? h.x1 >= mx1 && h.x2 <= mx2 && h.y1 >= my1 && h.y2 <= my2
+          : !(h.x2 < mx1 || h.x1 > mx2 || h.y2 < my1 || h.y1 > my2);
+        if (dentro) { pega = true; break; }
+      } else {
+        const sp = w2s(p.x, p.y);
+        if (pontoEmRect(sp[0], sp[1], m)) { pega = true; break; }
+      }
+    }
+    if (!picksP.length) {
+      const sp = w2s(p.x, p.y);
+      if (pontoEmRect(sp[0], sp[1], m)) pega = true;
     }
     if (pega) itens.set(editor.chavePoste(p.numero), { tipo: "poste", numero: p.numero });
   }
@@ -9724,7 +9941,7 @@ function ligarCanvas() {
     if (S.calculo && S.calculo.porPoste) {
       const hitCalc = pick(mx, my);
       if (hitCalc && hitCalc.tipo === "poste") clicarPosteCalculoPorPoste(hitCalc.numero);
-      else toast.info("Cálculo por poste", "Clique em um poste para escolher o alvo ou o vão regulador (Esc cancela).");
+      else toast.info("Cálculo por poste", "Clique em um poste para escolher o alvo ou marcar uma amarração (Esc cancela).");
       return;
     }
     if (ed.dxfSel) {
@@ -11985,15 +12202,28 @@ async function executarComando(res, api) {
   };
   switch (res.acao) {
     case "poste": {
-      if (!args.length) { mudarFerramenta("poste"); log("Criar poste: clique no desenho.", "info"); return; }
+      if (!args.length) {
+        mudarFerramenta("poste");
+        log("Criar poste: clique no desenho.", "info");
+        return;
+      }
       if (!S.projeto) { log("Analise o projeto antes.", "err"); return; }
-      const c = cmdlineApi.parseCoordenada(args.join(" "));
-      if (!c) { log("Coordenada invalida. Use POSTE x,y (ex.: POSTE 770123.4,9005678.9).", "err"); return; }
+      let qtdNovos = 1;
+      let argsCoord = args;
+      if (args.length >= 2 && /^\d{1,2}$/.test(String(args[args.length - 1]))) {
+        const tentativa = cmdlineApi.parseCoordenada(args.slice(0, -1).join(" "));
+        if (tentativa) {
+          qtdNovos = normalizarQuantidadePostes(args[args.length - 1]);
+          argsCoord = args.slice(0, -1);
+        }
+      }
+      const c = cmdlineApi.parseCoordenada(argsCoord.join(" "));
+      if (!c) { log("Coordenada invalida. Use POSTE x,y [qtd] (ex.: POSTE 770123.4,9005678.9 2).", "err"); return; }
       editor.executar("Criar poste", () => {
-        const p = editor.criarPosteEditor(c[0], c[1]);
+        const p = editor.criarPosteEditor(c[0], c[1], { quantidadePostes: qtdNovos });
         if (p) { S.editor.selecionados = new Set([editor.chavePoste(p.numero)]); S.selecionado = { tipo: "poste", numero: p.numero }; }
       }, editorCtx);
-      log(`Poste P${S.selecionado ? S.selecionado.numero : "?"} criado em ${c[0].toFixed(2)}, ${c[1].toFixed(2)}.`, "ok");
+      log(`Poste P${S.selecionado ? S.selecionado.numero : "?"} criado em ${c[0].toFixed(2)}, ${c[1].toFixed(2)}${qtdNovos > 1 ? ` (${qtdNovos} postes, mesma anotação)` : ""}.`, "ok");
       return;
     }
     case "cabo-mt": agirCabo("MT", args); return;
@@ -12109,7 +12339,7 @@ async function executarComando(res, api) {
       if (!S.projeto) { log("Analise o projeto antes.", "err"); return; }
       alternarCalculoPorPoste();
       log(S.calculo.porPoste
-        ? "Calculo por poste: clique no poste alvo e depois nos postes do vao regulador (Enter conclui, Esc cancela)."
+        ? "Calculo por poste: clique no poste alvo e nas amarracoes (fim do vao regulador) de MT/BT (Enter calcula, Esc cancela)."
         : "Calculo por poste cancelado.", "info");
       return;
     }
@@ -12879,24 +13109,18 @@ function ligarEventos() {
     const k = ev.key;
     if (k === " " || ev.code === "Space") { ev.preventDefault(); S.editor.espaco = true; return; }
     if (S.calculo && S.calculo.porPoste) {
-      if (k === "Enter") { ev.preventDefault(); finalizarCalculoPorPoste(); return; }
+      if (k === "Enter") { ev.preventDefault(); void finalizarCalculoPorPoste(); return; }
       if (k === "Backspace" || k === "Delete" || k === "u" || k === "U") {
         ev.preventDefault();
         const pp = S.calculo.porPoste;
-        if ((pp.postes || []).length) {
-          pp.postes.pop();
-          if (pp.postes.length) executarCalculoPorPoste();
-          else {
-            seqCalculoPorPoste++;
-            S.calculo.resultado = null;
-            S.calculo.erro = null;
-            S.calculo.carregando = false;
-            renderCalculo(); renderSelectionBar(); draw();
-          }
-        } else if (pp.alvo) {
+        if (!removerUltimaAmarracao(pp) && pp.alvo) {
           pp.alvo = null;
+          pp.amarracoesMT = [];
+          pp.amarracoesBT = [];
           S.calculo.resultado = null;
-          renderCalculo(); renderSelectionBar(); draw();
+          S.calculo.erro = null;
+          S.calculo.carregando = false;
+          atualizarUICalculoPorPoste();
         }
         return;
       }

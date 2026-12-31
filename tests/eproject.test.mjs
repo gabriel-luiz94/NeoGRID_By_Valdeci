@@ -55,6 +55,15 @@ import {
   posicaoPosteRemovido, posicaoPosteInstalado, definirPosicaoBlocoLivre, coordenadaPosteRemovida,
 } from "../src/js/modules/eproject/ancoragem.js";
 import { linhasAnotacaoPoste, textoAnotacaoPosteDxf } from "../src/js/modules/eproject/anotacao.js";
+import {
+  normalizarQuantidadePostes, quantidadePostesDe, posicoesPostes,
+  normalizarPostesExtras, codigoAnotacaoPoste, MAX_POSTES_POR_PONTO,
+  offsetPrincipalDe, definirOffsetPrincipalPoste, centralizarPostesNoPonto,
+} from "../src/js/modules/eproject/postes.js";
+import {
+  detectarAmarracoesPoste, detectarAmarracoesRede, redesDoPoste,
+  ehEstruturaAmarracao, grafoDaRede,
+} from "../src/js/modules/eproject/vao-regulador.js";
 import { aplicarBarramento, distancia, classificarEquipamento } from "../src/js/modules/eproject/base.js";
 import {
   criarBaseCapturada, transformInicialParaProjeto, calcularTransformDePares,
@@ -733,6 +742,219 @@ test("estruturas: rotacao/posicao propria por estrutura (ATRINT-EQ), snapshot, J
   // Restaurar padrao limpa a entrada.
   definirTransformEstruturaPoste(p, "ATRINT-EQ", { rot: 0, dx: 0, dy: 0 });
   assert.equal(p.extras.estruturas, undefined);
+});
+
+test("multiplos postes por ponto: quantidade, rotacoes independentes, mesma anotacao, JSON e DXF", () => {
+  assert.equal(normalizarQuantidadePostes("2"), 2);
+  assert.equal(normalizarQuantidadePostes(0), 1);
+  assert.equal(normalizarQuantidadePostes(999), MAX_POSTES_POR_PONTO);
+
+  const p = criarPoste({
+    numero: 1, x: 100, y: 200, rotacao: 15, operacao: "Instalar", tipo: "DT",
+    altura: 12, esforco: "600", estruturasInstalar: ["HTE"],
+    quantidadePostes: 2,
+    postesExtras: [{ rot: 75, dx: 4, dy: -2 }],
+  });
+  assert.equal(quantidadePostesDe(p), 2);
+  assert.equal(p.quantidadePostes, 2);
+  assert.equal(p.postesExtras.length, 1);
+  assert.deepEqual(p.postesExtras[0], { rot: 75, dx: 4, dy: -2 });
+  const pos = posicoesPostes(p);
+  assert.equal(pos.length, 2);
+  assert.deepEqual([pos[0].x, pos[0].y, pos[0].rot], [100, 200, 15]);
+  assert.deepEqual([pos[1].x, pos[1].y, pos[1].rot], [104, 198, 75]);
+  assert.equal(codigoAnotacaoPoste(p), "2 12600D");
+  const an = anotacaoPoste(p, { semiLargura: 2, semiAltura: 2 });
+  assert.equal(an.linhas[0].texto, "2 12600D, HTE");
+  assert.equal(an.linhas.filter((l) => l.texto.includes("12600D")).length, 1, "uma unica anotacao");
+  assert.equal(an.rotulo.texto, "P1");
+
+  const p1 = criarPoste({ numero: 2, x: 0, y: 0, rotacao: 0, operacao: "Instalar", tipo: "DT", altura: 12, esforco: "600", estruturasInstalar: ["N3"] });
+  assert.equal(codigoAnotacaoPoste(p1), "12600D");
+  assert.equal(linhasAnotacaoPoste(p1)[0], "12600D, N3");
+
+  // Alterar a quantidade preserva os postes existentes e posiciona os novos
+  // na perpendicular da rotacao principal, com rotacao propria inicial.
+  normalizarPostesExtras(p, 3);
+  assert.equal(p.quantidadePostes, 3);
+  assert.equal(p.postesExtras.length, 2);
+  assert.deepEqual(p.postesExtras[0], { rot: 75, dx: 4, dy: -2 });
+  assert.equal(p.postesExtras[1].rot, 15);
+  const rad15 = (15 * Math.PI) / 180;
+  assert.ok(Math.abs(p.postesExtras[1].dx - (-Math.sin(rad15) * 7.2)) < 0.002);
+  assert.ok(Math.abs(p.postesExtras[1].dy - (Math.cos(rad15) * 7.2)) < 0.002);
+  normalizarPostesExtras(p, 2);
+  assert.equal(p.postesExtras.length, 1);
+  assert.deepEqual(p.postesExtras[0], { rot: 75, dx: 4, dy: -2 }, "reduzir de 3 para 2 preserva o existente");
+
+  // Snapshot (undo/redo) preserva quantidade, rotacoes e deslocamentos.
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  proj.postes.push(p);
+  const snap = snapshotEditavel(proj);
+  p.postesExtras[0].rot = 200;
+  p.quantidadePostes = 1;
+  restaurarEditavel(proj, snap, false);
+  const pr = proj.postes[0];
+  assert.equal(pr.quantidadePostes, 2);
+  assert.deepEqual(pr.postesExtras[0], { rot: 75, dx: 4, dy: -2 });
+
+  // JSON normalizado.
+  const json = projetoParaJson(proj);
+  assert.equal(json.postes[0].quantidadePostes, 2);
+  assert.deepEqual(json.postes[0].postesExtras, [{ rot: 75, dx: 4, dy: -2 }]);
+  const rec = projetoDeJson(JSON.parse(JSON.stringify(json)));
+  const pr2 = rec.postes[0];
+  assert.equal(pr2.quantidadePostes, 2);
+  assert.deepEqual(pr2.postesExtras, [{ rot: 75, dx: 4, dy: -2 }]);
+  assert.equal(codigoAnotacaoPoste(pr2), "2 12600D");
+
+  // Autosave usa o mesmo JSON normalizado e preserva os postes adicionais.
+  const projAutos = restaurarProjetoAutosave(serializarProjetoAutosave(proj));
+  const pAutos = projAutos.postes[0];
+  assert.equal(pAutos.quantidadePostes, 2);
+  assert.deepEqual(pAutos.postesExtras, [{ rot: 75, dx: 4, dy: -2 }]);
+
+  // DXF: bloco principal + INSERT adicional com rotacao propria; XDATA grava
+  // quantidade e posicoes/rotacoes dos adicionais para o round-trip.
+  const dxf = escreverDxf(rec);
+  assert.match(dxf, /QUANTIDADE_POSTES/);
+  assert.match(dxf, /POSTES_EXTRAS/);
+  assert.match(dxf, /75\.0000,4\.0000,-2\.0000/);
+  const lido = lerDxf(dxf, {});
+  const b1 = lido.blocos.find((b) => b.numero === 1);
+  assert.equal(b1 && b1.quantidadePostes, 2);
+  assert.deepEqual(b1 && b1.postesExtras, [{ rot: 75, dx: 4, dy: -2 }]);
+  const projDxf = analisar({ dxf: lido, xlsx: null, opcoes: {} });
+  const pDxf = projDxf.postes.find((x) => x.numero === 1);
+  assert.equal(pDxf.quantidadePostes, 2);
+  assert.deepEqual(pDxf.postesExtras, [{ rot: 75, dx: 4, dy: -2 }]);
+  assert.equal(codigoAnotacaoPoste(pDxf), "2 12600D");
+  assert.ok(linhasAnotacaoPoste(pDxf).some((l) => l.startsWith("2 12600D")));
+
+  const pReduz = criarPoste({ numero: 9, x: 0, y: 0, quantidadePostes: 2 });
+  normalizarPostesExtras(pReduz, 1);
+  assert.equal(pReduz.quantidadePostes, 1);
+  assert.equal(pReduz.postesExtras, undefined);
+});
+
+test("vao regulador: deteccao automatica das amarracoes por MT/BT e ignorar trechos removendo", () => {
+  const posto = (numero, estruturas = []) => criarPoste({ numero, x: numero * 10, y: 0, operacao: "Manter", tipo: "DT", altura: 12, esforco: "600", estruturasManter: estruturas });
+  const projeto = {
+    postes: [
+      posto(1, ["N3"]), posto(2), posto(3, ["N3"]), posto(4), posto(5, ["FLABIT"]),
+      posto(6), posto(7), posto(8, ["STBI"]),
+    ],
+    trechos: [
+      { rede: "MT", origem: 1, destino: 2, operacao: "Existente" },
+      { rede: "MT", origem: 2, destino: 3, operacao: "Existente" },
+      { rede: "MT", origem: 3, destino: 4, operacao: "Removendo" },
+      { rede: "BT", origem: 2, destino: 6, operacao: "Existente" },
+      { rede: "BT", origem: 6, destino: 5, operacao: "Existente" },
+      { rede: "BT", origem: 2, destino: 7, operacao: "Existente" },
+      { rede: "BT", origem: 7, destino: 8, operacao: "Existente" },
+    ],
+  };
+  assert.deepEqual(redesDoPoste(projeto, 2), { mt: true, bt: true });
+  assert.deepEqual(redesDoPoste(projeto, 4), { mt: false, bt: false }, "trecho removendo nao conta");
+  assert.equal(grafoDaRede(projeto, "MT").has(4), false, "trecho removendo fica fora do grafo");
+  assert.equal(grafoDaRede(projeto, "BT").get(2).size, 2);
+  assert.equal(ehEstruturaAmarracao(projeto.postes[0], "MT"), true);
+  assert.equal(ehEstruturaAmarracao(projeto.postes[0], "BT"), false);
+  assert.equal(ehEstruturaAmarracao(projeto.postes[4], "BT"), true);
+  assert.equal(ehEstruturaAmarracao(projeto.postes[4], "MT"), false);
+  assert.equal(ehEstruturaAmarracao(projeto.postes[7], "BT"), false, "STBI e tangencia, nao amarracao");
+  assert.equal(ehEstruturaAmarracao(projeto.postes[2], "MT"), true, "N3 e amarracao/fim");
+
+  // Alvo P2: MT termina nas amarracoes P1 e P3; BT nos fins P5 e P8.
+  assert.deepEqual(detectarAmarracoesPoste(projeto, 2), { mt: [1, 3], bt: [5, 8] });
+  // P7 tem grau 2 no BT (P2-P7-P8) e nao e amarracao; o vao BT segue ate P8.
+  // A derivacao P2 (grau 2 em cada rede) nao entra na lista de amarracoes.
+  assert.deepEqual(detectarAmarracoesRede(projeto, 2, "MT"), [1, 3]);
+  // A partir do extremo P1, o caminho MT segue P2 ate P3.
+  assert.deepEqual(detectarAmarracoesRede(projeto, 1, "MT"), [3]);
+
+  // Estrutura de amarracao no meio de um caminho de grau 2 interrompe a busca.
+  const projeto2 = {
+    postes: [posto(1), posto(2, ["N3"]), posto(3), posto(4)],
+    trechos: [
+      { rede: "MT", origem: 1, destino: 2, operacao: "Existente" },
+      { rede: "MT", origem: 2, destino: 3, operacao: "Existente" },
+      { rede: "MT", origem: 3, destino: 4, operacao: "Existente" },
+    ],
+  };
+  assert.deepEqual(detectarAmarracoesPoste(projeto2, 1), { mt: [2], bt: [] });
+});
+
+test("posicao dos postes em relacao ao ponto: offset do principal, centrar vertical/horizontal, JSON e DXF", () => {
+  const p = criarPoste({
+    numero: 1, x: 10, y: 20, rotacao: 30, operacao: "Instalar", tipo: "DT", altura: 12, esforco: "600",
+    quantidadePostes: 2, postesExtras: [{ rot: 45, dx: 0, dy: 3.6 }],
+  });
+  let pos = centralizarPostesNoPonto(p, "vertical");
+  assert.deepEqual([pos[0].x, pos[0].y], [10, 18.2]);
+  assert.deepEqual([pos[1].x, pos[1].y], [10, 21.8]);
+  assert.deepEqual(offsetPrincipalDe(p), { dx: 0, dy: -1.8 });
+  assert.deepEqual(p.postesExtras[0], { rot: 45, dx: 0, dy: 1.8 });
+  assert.equal((pos[0].y + pos[1].y) / 2, 20, "ponto de coordenada no meio (vertical)");
+  assert.deepEqual([p.x, p.y], [10, 20], "o ponto de coordenada nao se move");
+
+  pos = centralizarPostesNoPonto(p, "horizontal");
+  assert.deepEqual([pos[0].x, pos[0].y], [8.2, 20]);
+  assert.deepEqual([pos[1].x, pos[1].y], [11.8, 20]);
+  assert.deepEqual(offsetPrincipalDe(p), { dx: -1.8, dy: 0 });
+  assert.deepEqual(p.postesExtras[0], { rot: 45, dx: 1.8, dy: 0 }, "rotacao propria preservada");
+  assert.equal((pos[0].x + pos[1].x) / 2, 10, "ponto de coordenada no meio (horizontal)");
+  assert.deepEqual([p.x, p.y], [10, 20]);
+
+  // Mover manualmente o poste principal em relacao ao ponto.
+  definirOffsetPrincipalPoste(p, -2.5, 0.5);
+  pos = posicoesPostes(p);
+  assert.deepEqual([pos[0].x, pos[0].y], [7.5, 20.5]);
+  assert.deepEqual([pos[1].x, pos[1].y], [11.8, 20]);
+  normalizarPostesExtras(p, 2);
+  assert.deepEqual(offsetPrincipalDe(p), { dx: -2.5, dy: 0.5 });
+  normalizarPostesExtras(p, 1);
+  assert.deepEqual(offsetPrincipalDe(p), { dx: -2.5, dy: 0.5 }, "com 1 poste o bloco continua deslocavel do ponto");
+  assert.deepEqual([posicoesPostes(p)[0].x, posicoesPostes(p)[0].y], [7.5, 20.5]);
+  assert.deepEqual([p.x, p.y], [10, 20], "o ponto de coordenada permanece travado");
+
+  // 3 postes: ponto no meio e o do meio sobre o ponto.
+  const p3 = criarPoste({ numero: 3, x: 0, y: 0, rotacao: 0, tipo: "DT", altura: 12, esforco: "600", quantidadePostes: 3 });
+  const pos3 = centralizarPostesNoPonto(p3, "vertical");
+  assert.deepEqual(pos3.map((q) => q.y), [-3.6, 0, 3.6]);
+  assert.ok(pos3.every((q) => q.x === 0));
+  assert.deepEqual(p3.postesExtras.map((q) => q.dy), [0, 3.6]);
+  assert.deepEqual(offsetPrincipalDe(p3), { dx: 0, dy: -3.6 });
+
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  proj.postes.push(p3);
+  const snap = snapshotEditavel(proj);
+  p3.offsetPrincipal = { dx: 99, dy: 99 };
+  restaurarEditavel(proj, snap, false);
+  assert.deepEqual(offsetPrincipalDe(proj.postes[0]), { dx: 0, dy: -3.6 });
+  const json = projetoParaJson(proj);
+  assert.deepEqual(json.postes[0].offsetPrincipal, { dx: 0, dy: -3.6 });
+  const rec = projetoDeJson(JSON.parse(JSON.stringify(json)));
+  assert.deepEqual(offsetPrincipalDe(rec.postes[0]), { dx: 0, dy: -3.6 });
+  const autos = restaurarProjetoAutosave(serializarProjetoAutosave(proj));
+  assert.deepEqual(offsetPrincipalDe(autos.postes[0]), { dx: 0, dy: -3.6 });
+
+  // DXF: INSERT principal deslocado, ponto de coordenada no XDATA e round-trip.
+  const dxf = escreverDxf(rec);
+  assert.match(dxf, /PONTO_X/);
+  assert.match(dxf, /OFFSET_PRINCIPAL/);
+  assert.match(dxf, /0\.0000,-3\.6000/);
+  const lido = lerDxf(dxf, {});
+  const b3 = lido.blocos.find((b) => b.numero === 3);
+  assert.ok(b3);
+  assert.ok(Math.abs(b3.x) < 1e-6 && Math.abs(b3.y) < 1e-6, "posicao do ponto de coordenada preservada");
+  assert.deepEqual(b3.offsetPrincipal, { dx: 0, dy: -3.6 });
+  assert.equal(b3.postesExtras.length, 2);
+  const projDxf = analisar({ dxf: lido, xlsx: null, opcoes: {} });
+  const p3d = projDxf.postes.find((q) => q.numero === 3);
+  assert.deepEqual(offsetPrincipalDe(p3d), { dx: 0, dy: -3.6 });
+  assert.deepEqual(posicoesPostes(p3d).map((q) => q.y), [-3.6, 0, 3.6]);
+  assert.equal(p3d.quantidadePostes, 3);
 });
 
 test("editor: mover postes recalcula cabos; excluir remove conectados", () => {

@@ -12,6 +12,11 @@ import {
   listarBlocosUsuarioInternos, resolverBlocoPoste, blocosEstruturaPoste,
   normalizarEscalaBloco, blocoCadSuitePorNome, transformEstruturaMundo,
 } from "./blocos-usuario.js";
+import {
+  quantidadePostesDe, posicoesPostes, serializarPostesExtrasXdata,
+  parsePostesExtrasXdata, offsetPrincipalDe, serializarOffsetPrincipalXdata,
+  parseOffsetPrincipalXdata, MAX_POSTES_POR_PONTO,
+} from "./postes.js";
 
 const ACI = {
   1: "#ff6b6b", 2: "#ffd166", 3: "#4ade80", 4: "#22d3ee", 5: "#60a5fa",
@@ -1051,15 +1056,38 @@ function serializeTransformEstruturas(p) {
   }
   return partes.join(";");
 }
+function separarQuantidadeCodigo(txt) {
+  const s = String(txt || "").trim();
+  const m = /^(\d{1,3})\s+(.+)$/.exec(s);
+  if (m) {
+    const q = parseInt(m[1], 10);
+    if (q >= 1 && q <= MAX_POSTES_POR_PONTO) return { quantidade: q, codigo: m[2].trim() };
+  }
+  return { quantidade: 1, codigo: s };
+}
 function dadosXdataPoste(xd) {
   const operacao = operacaoXdataPoste(xd.OPERACAO || "", xd.BLOCO || "");
   const estruturasTransform = parseTransformEstruturasXdata(xd.ESTRUTURAS_TRANSFORM);
   const itens = separarItensXdata(xd.ESTRUTURAS);
+  let quantidadePostes = Math.max(1, Math.min(MAX_POSTES_POR_PONTO, parseInt(xd.QUANTIDADE_POSTES, 10) || 1));
   let codigo = null;
   for (let i = 0; i < Math.min(itens.length, 3); i++) {
-    const c = lerCodigoPosteXdata(itens[i]);
-    if (c) { codigo = c; itens.splice(i, 1); break; }
+    const sep = separarQuantidadeCodigo(itens[i]);
+    const c = lerCodigoPosteXdata(sep.codigo);
+    if (c) {
+      codigo = c;
+      if (sep.quantidade > 1) quantidadePostes = Math.min(MAX_POSTES_POR_PONTO, sep.quantidade);
+      itens.splice(i, 1); break;
+    }
   }
+  const postesExtras = quantidadePostes > 1
+    ? parsePostesExtrasXdata(xd.POSTES_EXTRAS).slice(0, quantidadePostes - 1) : [];
+  const offsetPrincipal = parseOffsetPrincipalXdata(xd.OFFSET_PRINCIPAL);
+  const pontoX = String(xd.PONTO_X == null ? "" : xd.PONTO_X).trim();
+  const pontoY = String(xd.PONTO_Y == null ? "" : xd.PONTO_Y).trim();
+  const px = Number(pontoX), py = Number(pontoY);
+  const ponto = pontoX !== "" && pontoY !== "" && Number.isFinite(px) && Number.isFinite(py) ? [px, py] : null;
+  const extraPostes = { quantidadePostes, postesExtras, offsetPrincipal, ponto };
   const altura = codigo ? codigo.altura : (parseInt(xd.ALTURA, 10) > 0 ? parseInt(xd.ALTURA, 10) : 12);
   const esforco = codigo ? codigo.esforco : (String(xd.ESFORCO || "").trim() || "600");
   const sufixoTipo = (codigo && codigo.sufixo) || String(xd.TIPO || "").trim() || "D";
@@ -1081,13 +1109,13 @@ function dadosXdataPoste(xd) {
   };
   if (operacao === "Instalar" || operacao === "Substituir") {
     return {
-      operacao, tipo, altura, esforco, barramento, ramais, ...extraRealoca, estruturasTransform,
+      operacao, tipo, altura, esforco, barramento, ramais, ...extraRealoca, ...extraPostes, estruturasTransform,
       estruturasManter: [], estruturasInstalar: unicosXdata(itens.concat(instalar)), estruturasRemover: remover,
     };
   }
   if (operacao === "Remover") {
     return {
-      operacao, tipo, altura, esforco, barramento, ramais, ...extraRealoca, estruturasTransform,
+      operacao, tipo, altura, esforco, barramento, ramais, ...extraRealoca, ...extraPostes, estruturasTransform,
       estruturasManter: [], estruturasInstalar: instalar,
       estruturasRemover: unicosXdata(remover.concat(itens)),
     };
@@ -1096,7 +1124,7 @@ function dadosXdataPoste(xd) {
   const remSet = new Set(remover.map((s) => s.toUpperCase()));
   const manter = unicosXdata(itens.filter((s) => !instSet.has(s.toUpperCase()) && !remSet.has(s.toUpperCase())));
   return {
-    operacao, tipo, altura, esforco, barramento, ramais, ...extraRealoca, estruturasTransform,
+    operacao, tipo, altura, esforco, barramento, ramais, ...extraRealoca, ...extraPostes, estruturasTransform,
     estruturasManter: manter, estruturasInstalar: instalar, estruturasRemover: remover,
   };
 }
@@ -1287,8 +1315,12 @@ export function lerDxf(texto, opcoes = {}) {
     if (rec.type === "INSERT" && papel === "POSTE") {
       const numero = numeroPonto(xd.ID || "");
       const info = dadosXdataPoste(xd);
+      const offDX = info.offsetPrincipal ? Number(info.offsetPrincipal.dx) || 0 : 0;
+      const offDY = info.offsetPrincipal ? Number(info.offsetPrincipal.dy) || 0 : 0;
+      const pontoX = Array.isArray(info.ponto) ? info.ponto[0] : (gn(rec, 10) - offDX);
+      const pontoY = Array.isArray(info.ponto) ? info.ponto[1] : (gn(rec, 20) - offDY);
       blocosCs.push({
-        nome: g1(rec, 2, ""), x: gn(rec, 10), y: gn(rec, 20), rotacao: gn(rec, 50),
+        nome: g1(rec, 2, ""), x: pontoX, y: pontoY, rotacao: gn(rec, 50),
         numero, operacao: info.operacao, tipo: info.tipo,
         altura: info.altura, esforco: info.esforco,
         estruturasManter: info.estruturasManter, estruturasInstalar: info.estruturasInstalar,
@@ -1298,6 +1330,8 @@ export function lerDxf(texto, opcoes = {}) {
         baterramento: info.barramento, ramais: info.ramais,
         escalaX: gn(rec, 41, 1) || 1, escalaY: gn(rec, 42, 1) || 1, daXdata: true,
         escalaAnotacao: parseFloat(xd.ESCALA_ANOTACAO || "1") || 1,
+        quantidadePostes: info.quantidadePostes, postesExtras: info.postesExtras,
+        offsetPrincipal: info.offsetPrincipal,
         extras: Object.keys(info.estruturasTransform || {}).length ? { estruturas: info.estruturasTransform } : null,
         guid, anotacaoOriginal: anotPosteGuids.has(guid),
       });
@@ -1608,6 +1642,18 @@ function xdataPoste(p, guid, papel, bloco, camada, data) {
     ["ESTRUTURA_REMOVER", extraRem], ["RAMAIS", String(p.ramais || "").replace(/\r?\n/g, "\\P")], ["CAMADA", camada],
     ["ESCALA_ANOTACAO", String(p.escalaAnotacao || 1)],
   ];
+  const qtdPostes = quantidadePostesDe(p);
+  const offPrinc = offsetPrincipalDe(p);
+  if (qtdPostes > 1) {
+    pares.push(["QUANTIDADE_POSTES", String(qtdPostes)]);
+    const extrasTxt = serializarPostesExtrasXdata(p);
+    if (extrasTxt) pares.push(["POSTES_EXTRAS", extrasTxt]);
+  }
+  if (qtdPostes > 1 || Math.abs(offPrinc.dx) > 1e-6 || Math.abs(offPrinc.dy) > 1e-6) {
+    pares.push(["PONTO_X", Number(p.x || 0).toFixed(6)]);
+    pares.push(["PONTO_Y", Number(p.y || 0).toFixed(6)]);
+    pares.push(["OFFSET_PRINCIPAL", serializarOffsetPrincipalXdata(p)]);
+  }
   const trEstr = serializeTransformEstruturas(p);
   if (trEstr) pares.push(["ESTRUTURAS_TRANSFORM", trEstr]);
   pares.push(["PROGRAMA", "CADSUITE NEOENERGIA"], ["DATA", data]);
@@ -2284,9 +2330,21 @@ export function escreverDxf(projeto, opcoes = {}) {
     const g = guid();
     const x = p.x, y = p.y, rot = p.rotacao || 0;
     const posInst = posicaoPosteInstalado(p) || [x, y];
-    ent2(body, "INSERT", camada, [62, 7, 100, "AcDbBlockReference", 2, bloco, 10, f3(posInst[0]), 20, f3(posInst[1]), 30, 0,
+    const deltaLivre = [posInst[0] - x, posInst[1] - y];
+    // Postes do mesmo ponto (ex.: estrutura HTE com 2 postes): o principal
+    // pode estar deslocado do ponto de coordenada (offsetPrincipal) e os
+    // adicionais tem rotacao/posicao proprias; todos dividem a anotacao.
+    const posPostes = posicoesPostes(p);
+    const posPrinc = [posPostes[0].x + deltaLivre[0], posPostes[0].y + deltaLivre[1]];
+    ent2(body, "INSERT", camada, [62, 7, 100, "AcDbBlockReference", 2, bloco, 10, f3(posPrinc[0]), 20, f3(posPrinc[1]), 30, 0,
       41, f3(escPoste), 42, f3(escPoste), 43, f3(escPoste), 50, f3(rot)],
       xdataPoste(p, g, "POSTE", bloco, camada, data));
+    for (let pi = 1; pi < posPostes.length; pi++) {
+      const pe = posPostes[pi];
+      ent2(body, "INSERT", camada, [62, 7, 100, "AcDbBlockReference", 2, bloco,
+        10, f3(pe.x + deltaLivre[0]), 20, f3(pe.y + deltaLivre[1]), 30, 0,
+        41, f3(escPoste), 42, f3(escPoste), 43, f3(escPoste), 50, f3(pe.rot)]);
+    }
     // Automacao por codigo de estrutura: insere o bloco resolvido (I/E/R).
     for (const item of blocosEstruturaPoste(p)) {
       const sb = item && item.bloco;

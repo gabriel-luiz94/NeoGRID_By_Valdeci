@@ -143,6 +143,59 @@ fn calculo_por_poste_vao_regulador_manual() {
 }
 
 #[test]
+fn calculo_por_poste_amarracoes_mt_e_bt() {
+    let mut payload: Value = serde_json::json!({
+        "area": "urbana",
+        "postes": [
+            {"id":"P1","numero":1,"x":0.0,"y":0.0,"rotacao":0.0,"altura":12.0,"esforco":"600","tipo":"DT","operacao":"Manter"},
+            {"id":"P2","numero":2,"x":0.0,"y":30.0,"rotacao":0.0,"altura":12.0,"esforco":"600","tipo":"DT","operacao":"Manter"},
+            {"id":"P3","numero":3,"x":0.0,"y":90.0,"rotacao":0.0,"altura":12.0,"esforco":"600","tipo":"DT","operacao":"Manter"},
+            {"id":"P4","numero":4,"x":20.0,"y":30.0,"rotacao":0.0,"altura":12.0,"esforco":"600","tipo":"DT","operacao":"Manter"},
+            {"id":"P5","numero":5,"x":80.0,"y":30.0,"rotacao":0.0,"altura":12.0,"esforco":"600","tipo":"DT","operacao":"Manter"}
+        ],
+        "trechos": [
+            {"rede":"MT","origem":1,"destino":2,"operacao":"Existente","descricao":"3xS04-13,8kV","metragem":30},
+            {"rede":"MT","origem":2,"destino":3,"operacao":"Existente","descricao":"3xS04-13,8kV","metragem":60},
+            {"rede":"BT","origem":2,"destino":4,"operacao":"Existente","descricao":"RAMA25","metragem":20},
+            {"rede":"BT","origem":4,"destino":5,"operacao":"Existente","descricao":"RAMA25","metragem":60}
+        ]
+    });
+    payload["porPoste"] = serde_json::json!({
+        "alvo": "P2",
+        "amarracoesMt": ["P1", "P3"],
+        "amarracoesBt": ["P5"]
+    });
+    let r = calcular_rede_payload(&payload).unwrap();
+    assert_eq!(r["ok"], true, "erro: {}", r["error"]);
+    assert_eq!(r["postes"].as_array().unwrap().len(), 1);
+    let p2 = &r["postes"][0];
+    assert_eq!(p2["id"], "P2");
+
+    let tramos = r["tramos"].as_array().unwrap();
+    let mt = tramos.iter().find(|t| t["rede"] == "MT").expect("tramo MT");
+    let bt = tramos.iter().find(|t| t["rede"] == "BT").expect("tramo BT");
+    assert_eq!(mt["tipo"], "PorPoste");
+    assert_eq!(bt["tipo"], "PorPoste");
+    assert_eq!(mt["vaos"], serde_json::json!([30.0, 60.0]));
+    assert_eq!(bt["vaos"], serde_json::json!([20.0, 60.0]));
+    assert!((mt["vr5"].as_f64().unwrap() - 50.0).abs() < 1e-9);
+    assert!((bt["vr5"].as_f64().unwrap() - 55.0).abs() < 1e-9);
+
+    let vr5s: Vec<f64> = p2["vr5s"].as_array().unwrap().iter().filter_map(|v| v.as_f64()).collect();
+    assert!(vr5s.iter().any(|v| (*v - 50.0).abs() < 1e-9), "VR5 MT no poste alvo");
+    assert!(vr5s.iter().any(|v| (*v - 55.0).abs() < 1e-9), "VR5 BT no poste alvo");
+
+    let dirs = p2["dirs"].as_array().unwrap();
+    let dir_mt = dirs.iter().find(|d| d["vizinho"] == "P3").expect("direcao MT P2-P3");
+    assert_eq!(dir_mt["vao"], 50.0);
+    let dir_bt = dirs.iter().find(|d| d["vizinho"] == "P4").expect("direcao BT P2-P4");
+    assert_eq!(dir_bt["vao"], 20.0, "o vao base da direcao BT permanece");
+    let cabo_bt = &dir_bt["cabos"][0];
+    assert_eq!(cabo_bt["nivel"], "bt");
+    assert_eq!(cabo_bt["vao"], 55.0, "o cabo BT usa o VR5 do vao regulador BT");
+}
+
+#[test]
 fn rural_e_carta_antiga_consulta() {
     let r = neogrid_calculo::rural::consultar("4 CAA Swan", "N3", 0.0, 100.0, true);
     assert!(r.ok);

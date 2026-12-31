@@ -36,6 +36,10 @@ import {
 } from "./perfil.js";
 import { anotacaoPoste, anotacaoCabo, adicionarRamalPoste, removerRamalPoste } from "./anotacao.js";
 import { htmlRamaisControles, ligarControlesRamais } from "./ramais-ui.js";
+import {
+  quantidadePostesDe, posicoesPostes, normalizarPostesExtras,
+  normalizarQuantidadePostes, MAX_POSTES_POR_PONTO,
+} from "./postes.js";
 
 export function criarModais(ctx) {
 /* ------------------------------------------------------------- modais ----- */
@@ -211,6 +215,28 @@ function abrirModalRenumerarPoste(numero) {
   });
 }
 
+function abrirModalEscolhaAmarracao(numero, opcoes, aoEscolher) {
+  const lista = Array.isArray(opcoes) ? opcoes.filter((o) => o && o.valor != null) : [];
+  const html = `
+    <h2>Vão regulador · P${escapeHtml(numero)}</h2>
+    <div class="ep-modal-sub">O poste <b>P${escapeHtml(numero)}</b> tem cabos <b>MT</b> e <b>BT</b>. Informe para qual vão regulador é esta marcação:</div>
+    <div class="ep-modal-actions" style="justify-content:flex-start; flex-wrap:wrap">
+      ${lista.map((o) => `<button type="button" class="ep-btn small${o.primario ? " primary" : ""}" data-amarracao-op="${escapeHtml(o.valor)}">${escapeHtml(o.label || o.valor)}</button>`).join("")}
+    </div>
+    <div class="ep-modal-actions">
+      <button type="button" class="ep-btn" data-fechar>Cancelar</button>
+    </div>`;
+  abrirModal(html, (bg) => {
+    bg.querySelectorAll("[data-amarracao-op]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const v = String(b.dataset.amarracaoOp || "");
+        fecharModal();
+        if (typeof aoEscolher === "function") aoEscolher(v);
+      });
+    });
+  });
+}
+
 function abrirModalPoste(numero) {
   const p = acharPoste(numero);
   if (!p) return;
@@ -228,6 +254,7 @@ function abrirModalPoste(numero) {
       <div class="ep-sug-actions"><button type="button" class="ep-btn small" id="epSugUsar">Usar sugestão</button></div>
     </div>` : "";
   const principalIni = opIni === "Remover" ? lista(p.estruturasRemover) : opIni === "Manter" ? lista(p.estruturasManter) : lista(p.estruturasInstalar);
+  const qtdPostesIni = quantidadePostesDe(p);
   const html = `
     <h2>Poste ${escapeHtml(p.id)}</h2>
     <div class="ep-modal-sub">Código <b>${escapeHtml(p.codigoDescricao)}</b>${p.semDados ? ' · <span style="color:#fcd34d">sem dados no eProject</span>' : ""} · ${p.encontradoNoDxf ? "localizado no DXF" : "fora do DXF"}</div>
@@ -245,6 +272,12 @@ function abrirModalPoste(numero) {
           <button type="button" class="ep-btn small" id="epRotP15">+15°</button>
           <button type="button" class="ep-btn small" id="epRotP90">+90°</button>
         </div></label>
+      <label class="ep-field"><span>Quantidade de postes <small>mesma anotação</small></span>
+        <input type="number" id="epFPostQtd" min="1" max="${MAX_POSTES_POR_PONTO}" step="1" value="${qtdPostesIni}" title="Quantidade de postes deste ponto (ex.: 2 para estrutura HTE). Todos compartilham a mesma anotação."></label>
+      <div class="ep-field full" id="epFPostExtrasWrap" style="display:none">
+        <span>Postes adicionais <small>rotação e posição independentes</small></span>
+        <div class="ep-postes-extras-list" id="epFPostExtrasList"></div>
+      </div>
       <div class="ep-field full" id="epFPostEstruturasWrap"><span id="epFPostEstruturasLbl">Estruturas</span>
         <div class="ep-sugg-wrap"><input type="text" id="epFPostEstruturas" autocomplete="off" value="${escapeHtml(principalIni)}" placeholder="Digite e use as sugestões do CadSuite"><div class="ep-sugg-list" id="epSugEstruturasList"></div></div></div>
       <div class="ep-field full" id="epFPostInstalarWrap"><span>Instalar</span>
@@ -364,6 +397,78 @@ function abrirModalPoste(numero) {
     q("epRotM15").addEventListener("click", () => ajustar(-15));
     q("epRotP15").addEventListener("click", () => ajustar(15));
     q("epRotP90").addEventListener("click", () => ajustar(90));
+    const qtdInput = q("epFPostQtd");
+    const extrasWrap = q("epFPostExtrasWrap");
+    const extrasList = q("epFPostExtrasList");
+    let extrasAtuais = posicoesPostes(p).slice(1).map((e) => ({ rot: e.rot, dx: e.dx, dy: e.dy }));
+    const rotPrincipalInput = () => {
+      const v = parseFloat(String(rotInput.value || "0").replace(",", "."));
+      return Number.isFinite(v) ? ((v % 360) + 360) % 360 : (Number(p.rotacao) || 0);
+    };
+    const salvarExtrasDoForm = () => {
+      if (!extrasList) return;
+      extrasList.querySelectorAll("[data-extra-idx]").forEach((el) => {
+        const i = Number(el.dataset.extraIdx);
+        const campo = el.dataset.extraCampo;
+        if (!Number.isInteger(i) || i < 0 || !campo) return;
+        const v = parseFloat(String(el.value || "").replace(",", "."));
+        if (!Number.isFinite(v)) return;
+        if (!extrasAtuais[i]) extrasAtuais[i] = { rot: rotPrincipalInput(), dx: 0, dy: 0 };
+        extrasAtuais[i][campo] = v;
+      });
+    };
+    const coletarPostesForm = () => {
+      salvarExtrasDoForm();
+      const qtd = normalizarQuantidadePostes(qtdInput ? qtdInput.value : 1);
+      const temp = { rotacao: rotPrincipalInput(), quantidadePostes: qtd, postesExtras: extrasAtuais.slice() };
+      const extras = normalizarPostesExtras(temp, qtd);
+      extrasAtuais = extras.map((e) => ({ rot: e.rot, dx: e.dx, dy: e.dy }));
+      return { quantidadePostes: qtd, postesExtras: extrasAtuais.map((e) => Object.assign({}, e)) };
+    };
+    const renderExtrasModal = () => {
+      if (!extrasWrap || !extrasList) return;
+      salvarExtrasDoForm();
+      const qtd = normalizarQuantidadePostes(qtdInput ? qtdInput.value : 1);
+      const temp = { rotacao: rotPrincipalInput(), quantidadePostes: qtd, postesExtras: extrasAtuais.slice() };
+      const extras = normalizarPostesExtras(temp, qtd);
+      extrasAtuais = extras.map((e) => ({ rot: e.rot, dx: e.dx, dy: e.dy }));
+      extrasWrap.style.display = qtd > 1 ? "" : "none";
+      extrasList.innerHTML = "";
+      extrasAtuais.forEach((ex, idx) => {
+        const row = document.createElement("div");
+        row.className = "ep-post-extra-row";
+        row.innerHTML = `<div class="ep-post-extra-head"><b>Poste ${idx + 2}</b><span>rotação própria</span></div>
+          <div class="ep-rot-control ep-rot-compact">
+            <button type="button" class="ep-btn small" data-extra-modal-rot="-15" data-idx="${idx}" title="Girar 15° no sentido horário">−15°</button>
+            <input type="number" step="1" data-extra-idx="${idx}" data-extra-campo="rot" value="${Math.round((Number(ex.rot) || 0) * 100) / 100}" aria-label="Rotação do poste ${idx + 2}">
+            <button type="button" class="ep-btn small" data-extra-modal-rot="15" data-idx="${idx}" title="Girar 15° no sentido anti-horário">+15°</button>
+          </div>
+          <div class="ep-post-extra-pos">
+            <label class="ep-field"><span>X (m)</span><input type="number" step="0.1" data-extra-idx="${idx}" data-extra-campo="dx" value="${Math.round((Number(ex.dx) || 0) * 1000) / 1000}"></label>
+            <label class="ep-field"><span>Y (m)</span><input type="number" step="0.1" data-extra-idx="${idx}" data-extra-campo="dy" value="${Math.round((Number(ex.dy) || 0) * 1000) / 1000}"></label>
+          </div>`;
+        extrasList.appendChild(row);
+      });
+      extrasList.querySelectorAll("[data-extra-modal-rot]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const idx = Number(btn.dataset.idx);
+          const inp = extrasList.querySelector(`[data-extra-idx="${idx}"][data-extra-campo="rot"]`);
+          if (!inp) return;
+          const atual = parseFloat(String(inp.value || "0").replace(",", ".")) || 0;
+          const delta = Number(btn.dataset.extraModalRot) || 0;
+          inp.value = String(Math.round(((((atual + delta) % 360) + 360) % 360) * 100) / 100);
+        });
+      });
+    };
+    qtdInput?.addEventListener("input", () => {
+      if (String(qtdInput.value || "").trim() === "") return;
+      renderExtrasModal();
+    });
+    qtdInput?.addEventListener("change", () => {
+      qtdInput.value = String(normalizarQuantidadePostes(qtdInput.value));
+      renderExtrasModal();
+    });
+    renderExtrasModal();
     if (p.estruturaSugerida) {
       q("epSugUsar")?.addEventListener("click", () => {
         const atual = String(main.value || "").split(",").map((x) => x.trim()).filter(Boolean);
@@ -391,6 +496,7 @@ function abrirModalPoste(numero) {
         estruturasRemover = q("epFPostRemoverFlag").checked ? split(rem.value) : [];
       } else if (op === "Remover") estruturasRemover = split(main.value);
       else if (op === "Substituir") { estruturasInstalar = split(main.value); estruturasRemover = split(rem.value); }
+      const postesConfig = coletarPostesForm();
       const valores = {
         operacao: op,
         tipo: q("epFPostTipo").value,
@@ -402,6 +508,8 @@ function abrirModalPoste(numero) {
         baterramento: op === "Instalar" ? "" : String(q("epFPostBarr").value || "").trim(),
         ramais: op === "Instalar" ? "" : String(ramaisAtual || "").replace(/\r/g, "").trim(),
         escalaAnotacao: Math.max(0.25, Math.min(4, parseFloat(String(q("epFPostEscala").value || "1").replace(",", ".")) || 1)),
+        quantidadePostes: postesConfig.quantidadePostes,
+        postesExtras: postesConfig.postesExtras,
       };
       fecharModal();
       const novaAltura = valores.altura > 0 ? valores.altura : 12;
@@ -417,7 +525,9 @@ function abrirModalPoste(numero) {
         || !!valores.realocarRemover !== !!p.realocarRemover
         || JSON.stringify(valores.estruturasRealocarRemover) !== JSON.stringify(p.estruturasRealocarRemover || [])
         || valores.baterramento !== String(p.baterramento || "").trim()
-        || valores.ramais !== String(p.ramais || "").trim();
+        || valores.ramais !== String(p.ramais || "").trim()
+        || valores.quantidadePostes !== quantidadePostesDe(p)
+        || JSON.stringify(valores.postesExtras) !== JSON.stringify(posicoesPostes(p).slice(1).map((e) => ({ rot: e.rot, dx: e.dx, dy: e.dy })));
       editar("Editar poste " + p.id, () => {
         p.operacao = valores.operacao;
         p.tipo = valores.tipo;
@@ -434,6 +544,9 @@ function abrirModalPoste(numero) {
         p.baterramento = valores.baterramento;
         p.ramais = valores.ramais;
         p.escalaAnotacao = valores.escalaAnotacao;
+        p.quantidadePostes = valores.quantidadePostes;
+        p.postesExtras = valores.postesExtras.map((e) => Object.assign({}, e));
+        normalizarPostesExtras(p, valores.quantidadePostes);
         p.semDados = false;
         if (mudou) p.anotacaoOriginal = false;
         revalidarEstruturas(S.projeto);
@@ -1507,7 +1620,7 @@ function abrirModalAjuda() {
         Para começar do zero, use <b>Novo desenho</b>. O DWG é convertido internamente (acadrust), sem instalar CAD.</p>
         <h4>2 · Editar a rede</h4>
         <p>Use <b>Selecionar</b> para arrastar postes, cabos, bolhas e textos. Use as ferramentas <b>Poste</b>, <b>Cabo MT</b>, <b>Cabo BT</b>,
-        <b>Dividir</b>, <b>Aparar</b> e <b>Estender</b> para alterar a rede. Ao escolher <b>Cabo MT</b> ou <b>Cabo BT</b>, defina a <b>operação</b> e um ou mais <b>cabos</b> no modal <b>antes de desenhar</b> (busque no catálogo, marque vários ou adicione um personalizado); depois clique no poste de origem e no destino e todos os cabos selecionados são lançados no mesmo vão. A ferramenta continua ativa para novos vãos com a mesma lista. Postes e cabos abrem edição com duplo clique.<br>
+        <b>Dividir</b>, <b>Aparar</b> e <b>Estender</b> para alterar a rede. Ao escolher <b>Cabo MT</b> ou <b>Cabo BT</b>, defina a <b>operação</b> e um ou mais <b>cabos</b> no modal <b>antes de desenhar</b> (busque no catálogo, marque vários ou adicione um personalizado); depois clique no poste de origem e no destino e todos os cabos selecionados são lançados no mesmo vão. A ferramenta continua ativa para novos vãos com a mesma lista. Postes e cabos abrem edição com duplo clique. No card do poste, o campo <b>Quantidade de postes</b> cria mais postes no mesmo ponto (ex.: <b>2</b> para a estrutura HTE): eles compartilham a mesma anotação (ex.: <b>2 12600D</b>) e cada poste gira e se posiciona de forma independente em <b>Posição e rotação dos postes</b>. Use <b>Centrar → Horizontal/Vertical</b> para deixar o ponto de coordenada no meio dos postes, ou ajuste os campos <b>X/Y</b> de cada poste em relação ao ponto.<br>
         No <b>botão direito</b> sobre um <b>poste</b> ou <b>cabo</b> há <b>Desancorar rede</b>: no poste escolha a ponta do cabo; no cabo escolha de qual poste (P1/P2) soltar a ponta. O próximo clique em outro poste reancora a ponta no ponto do meio do poste (MT/BT); passar o mouse na opção destaca o cabo correspondente. A rede BT ancora sempre no ponto do meio do poste. Em poste com operação <b>Substituir</b>, o menu também traz <b>Trocar poste da coordenada</b>: o ponto de coordenada é sempre o ponto preto no centro do poste; a opção troca o bloco instalando e o removendo de lugar, deixando o que não está na coordenada livre para arrastar. Os cabos <b>Instalando</b>, <b>Realocando</b>, <b>Existente</b> e <b>Substituindo</b> seguem o bloco instalando; somente o cabo <b>Removendo</b> conecta no bloco removendo.<br>
         As <b>estruturas</b> desenhadas no poste (ex.: <b>ATRINT-EQ</b>, CFU) agora são selecionáveis separadamente: clique no símbolo para selecionar, <b>arraste</b> para deslocar, use <b>Ctrl+E</b> para girar no mouse/roda ou o <b>botão direito</b> para ±15° e restaurar. A rotação própria soma-se à rotação do poste; girar o poste continua girando todas as estruturas juntas.</p>
         <h4>3 · Desenhar no programa</h4>
@@ -1516,7 +1629,7 @@ function abrirModalAjuda() {
         <b>Ctrl+C</b>/<b>Ctrl+V</b> para duplicar e <b>Del</b> para excluir.
         Ao selecionar um MTEXT (livre ou importado), use a caixa flutuante/card (cor, tamanho, estilo, alinhamento) e arraste a <b>régua</b> acima da caixa para aumentar/diminuir a largura do texto (as alças nas pontas mudam a largura; no MTEXT importado altera a largura da caixa 41).
         Clique em um poste ou cabo para ver e editar os detalhes na aba lateral <b>Detalhes</b>.
-        Use <b>DAN</b> para ver a angulação, <b>Georreferenciar</b> para ativar mapa/arruamento/base e <b>Layout</b> para inserir layouts de outro DWG/DXF e copiar blocos. No layout, os <b>VIEWPORT</b> existentes mostram o Model recortado; use o comando <b>VIEWPORT</b> ou a ferramenta <b>Viewport</b> (aba Visualizar) para criar uma janela, ajuste a escala/posição nas Propriedades e arraste as alças para redimensionar. Dê <b>duplo clique</b> dentro de um viewport para ativá-lo: arraste para mover a vista do Model, a <b>roda do mouse</b> dá zoom no viewport e duplo clique/Esc sai. Selecione vários postes, cabos, textos, blocos ou elementos do desenho (caixa ou Ctrl+clique) e arraste qualquer um para mover <b>todos juntos</b>.<br>Em <b>Blocos</b> (aba Projeto), importe um DXF, veja o preview de cada bloco, escolha a escala (padrão <b>1:1</b>) e embuta no usuário (salvo em JSON na pasta do app). Códigos de família ganham sufixo por operação (<b>PR_I</b>/<b>PR_E</b>/<b>PR_R</b>) ou funcionam como símbolo solto; use <b>Onde usar</b> para escolher as operações e contextos em que cada bloco aparece (ex.: <b>ATR_I</b> somente em Instalando/Cerca). Selecione um bloco e use <b>Explodir</b> (card/botão da aba Editar ou comando <b>EXPLODIR</b>) para convertê-lo em elementos independentes; os <b>atributos ATTRIB</b> do bloco aparecem editáveis no card. Use <b>Padronizar...</b> (aba Projeto ou comando <b>PADRONIZAR</b>) para normalizar cabos, estruturas e anotações vindas do eProject pelo catálogo/padrão CadSuite.<br>Na aba <b>Cerca</b>, desenhe cercas (<b>Desenhar cerca</b>), converta linhas (<b>Converter linhas</b>) ou abra <b>Padrão...</b> para cercas TR/PL/POR com seccionamentos, aterramentos, porteira e anotação (comandos <b>CERCA</b>, <b>CERCAPADRAO</b> e <b>CERCASELECAO</b>). Arraste qualquer parte da anotação (bolha, textos ou guia) para movê-la: a linha guia acompanha a bolha e mantém a ponta fixa no ponto da cerca.<br>O painel lateral aparece quando um elemento é selecionado (e pode ser aberto pelo botão do canto direito). No card do <b>poste</b> fica o <b>Cálculo de esforço</b> (Rust): use <b>Calcular esforço</b> para a rede ou <b>Vão regulador por poste</b> — clique no poste alvo e depois nos postes do vão regulador; o VR/VR5 é calculado a cada clique e <b>Enter</b> conclui / <b>Esc</b> cancela. Use a <b>busca</b> no topo para localizar poste (P12), barramento, cabo ou estrutura e dar zoom ao clicar na recomendação. O comando <b>LAYOUT</b> lista os layouts do projeto/arquivo para abrir em aba ou escolher um DXF/DWG externo (<b>LAYOUT nome</b> troca de aba).<br>Use <b>TRIM</b> para cortar linhas dentro de um contorno fechado e <b>DAN</b> para selecionar duas linhas e ver o arco com o ângulo. O <b>arruamento</b> gerado fica editável na camada ARRUAMENTO. Arraste anotações, textos e elementos com <b>Selecionar</b> ou <b>Mover (Ctrl+D)</b>.<br>Na aba <b>IA</b>, configure a API do OpenCode e servidores <b>MCP</b> (remoto por URL ou local por comando no app desktop) e use o <b>microfone</b> para ditar mensagens.</p>
+        Use <b>DAN</b> para ver a angulação, <b>Georreferenciar</b> para ativar mapa/arruamento/base e <b>Layout</b> para inserir layouts de outro DWG/DXF e copiar blocos. No layout, os <b>VIEWPORT</b> existentes mostram o Model recortado; use o comando <b>VIEWPORT</b> ou a ferramenta <b>Viewport</b> (aba Visualizar) para criar uma janela, ajuste a escala/posição nas Propriedades e arraste as alças para redimensionar. Dê <b>duplo clique</b> dentro de um viewport para ativá-lo: arraste para mover a vista do Model, a <b>roda do mouse</b> dá zoom no viewport e duplo clique/Esc sai. Selecione vários postes, cabos, textos, blocos ou elementos do desenho (caixa ou Ctrl+clique) e arraste qualquer um para mover <b>todos juntos</b>.<br>Em <b>Blocos</b> (aba Projeto), importe um DXF, veja o preview de cada bloco, escolha a escala (padrão <b>1:1</b>) e embuta no usuário (salvo em JSON na pasta do app). Códigos de família ganham sufixo por operação (<b>PR_I</b>/<b>PR_E</b>/<b>PR_R</b>) ou funcionam como símbolo solto; use <b>Onde usar</b> para escolher as operações e contextos em que cada bloco aparece (ex.: <b>ATR_I</b> somente em Instalando/Cerca). Selecione um bloco e use <b>Explodir</b> (card/botão da aba Editar ou comando <b>EXPLODIR</b>) para convertê-lo em elementos independentes; os <b>atributos ATTRIB</b> do bloco aparecem editáveis no card. Use <b>Padronizar...</b> (aba Projeto ou comando <b>PADRONIZAR</b>) para normalizar cabos, estruturas e anotações vindas do eProject pelo catálogo/padrão CadSuite.<br>Na aba <b>Cerca</b>, desenhe cercas (<b>Desenhar cerca</b>), converta linhas (<b>Converter linhas</b>) ou abra <b>Padrão...</b> para cercas TR/PL/POR com seccionamentos, aterramentos, porteira e anotação (comandos <b>CERCA</b>, <b>CERCAPADRAO</b> e <b>CERCASELECAO</b>). Arraste qualquer parte da anotação (bolha, textos ou guia) para movê-la: a linha guia acompanha a bolha e mantém a ponta fixa no ponto da cerca.<br>O painel lateral aparece quando um elemento é selecionado (e pode ser aberto pelo botão do canto direito). No card do <b>poste</b> fica o <b>Cálculo de esforço</b> (Rust): use <b>Calcular esforço do poste</b> para indicar os postes onde acaba o vão regulador (amarrações) de <b>MT</b> e <b>BT</b> — se o poste tiver as duas redes, o programa pergunta para qual vão é a marcação — e <b>Enter</b> calcula / <b>Esc</b> cancela. Use <b>Automático</b> para detectar as amarrações e calcular sem cliques. Em <b>Opções avançadas</b> ficam <b>Calcular rede toda</b>, JSON e Limpar. Use a <b>busca</b> no topo para localizar poste (P12), barramento, cabo ou estrutura e dar zoom ao clicar na recomendação. O comando <b>LAYOUT</b> lista os layouts do projeto/arquivo para abrir em aba ou escolher um DXF/DWG externo (<b>LAYOUT nome</b> troca de aba).<br>Use <b>TRIM</b> para cortar linhas dentro de um contorno fechado e <b>DAN</b> para selecionar duas linhas e ver o arco com o ângulo. O <b>arruamento</b> gerado fica editável na camada ARRUAMENTO. Arraste anotações, textos e elementos com <b>Selecionar</b> ou <b>Mover (Ctrl+D)</b>.<br>Na aba <b>IA</b>, configure a API do OpenCode e servidores <b>MCP</b> (remoto por URL ou local por comando no app desktop) e use o <b>microfone</b> para ditar mensagens.</p>
         <p><b>Base do mapa operacional:</b> no Mapa, marque a área (Projeto → Retângulo/Polígono) e clique em <b>Enviar para o NeoCAD</b>; a área entra como fundo capturado. No desenho, use <b>Mover base</b> (arraste; Enter/Esc encerra) e <b>Atribuir poste</b> (clique em um poste da base e no poste do desenho correspondente: 1 par desloca; 2 ou mais giram e escalam a base). Comandos: <b>MOVERBASE</b>, <b>ATRIBUIRPOSTE</b> e <b>REMOVERBASE</b>.</p>
       </section>
       <section class="ep-help-card">
@@ -3477,6 +3590,7 @@ function abrirModalBlocos() {
 }
 
 return {
+  abrirModalEscolhaAmarracao,
   abrirModalPoste, abrirModalCabo, abrirModalNovoCabo, fecharModal,
   abrirModalVincularBarramento, abrirModalVincularTodos, abrirModalCabosLote,
   abrirModalOffset, abrirModalCamadas, abrirModalAlteracoes, abrirModalPonte,

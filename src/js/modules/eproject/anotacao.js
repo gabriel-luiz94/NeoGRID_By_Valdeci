@@ -10,6 +10,7 @@
    - Guia: reta unica da lateral/base da bolha (ou base do X) ate o centro. */
 
 import { perfilAtivo } from "./perfil.js";
+import { codigoAnotacaoPoste } from "./postes.js";
 
 function cfgAnotPoste() {
   const p = perfilAtivo();
@@ -186,12 +187,12 @@ export function linhasRamaisPoste(p) {
 function linhasComCorPoste(p) {
   const cfg = cfgAnotPoste();
   const out = [];
-  const codigo = cfg.mostrarCodigo === false ? "" : String(p.codigoDescricao || "").trim();
+  const codigo = cfg.mostrarCodigo === false ? "" : String(codigoAnotacaoPoste(p) || "").trim();
   const secao = cfg.mostrarEstruturas === false ? [] : estruturasDaAnotacao(p).filter((s) => String(s || "").trim().toUpperCase() !== codigo.toUpperCase());
   // No CadSuite a descricao/estruturas e um unico texto ("12600D, N3, N1")
   // quebrado em linhas de ate 3 itens (codigo incluido). Mantem o rotulo
   // separado apenas quando o codigo nao parece codigo de poste (ex.: "P12").
-  const pareceCodigo = /^\d+(?:FV|D|R)$/i.test(codigo);
+  const pareceCodigo = /^(?:\d+\s+)?\d+(?:FV|D|R)$/i.test(codigo);
   if (pareceCodigo) {
     const itens = [codigo].concat(secao).filter(Boolean);
     for (const l of dividir(itens, 3)) out.push({ texto: l, cor: 7, grupo: "codigo" });
@@ -247,10 +248,10 @@ export function escalaAnotacaoValida(v) {
    igual ao texto unico que o CadSuite guarda em PosteInput.Estruturas. */
 function linhasEstruturaBase(p) {
   const cfg = cfgAnotPoste();
-  const codigo = cfg.mostrarCodigo === false ? "" : String(p.codigoDescricao || "").trim();
+  const codigo = cfg.mostrarCodigo === false ? "" : String(codigoAnotacaoPoste(p) || "").trim();
   const secao = cfg.mostrarEstruturas === false ? [] : estruturasDaAnotacao(p).filter((s) => String(s || "").trim().toUpperCase() !== codigo.toUpperCase());
   const out = [];
-  const pareceCodigo = /^\d+(?:FV|D|R)$/i.test(codigo);
+  const pareceCodigo = /^(?:\d+\s+)?\d+(?:FV|D|R)$/i.test(codigo);
   if (pareceCodigo) {
     const itens = [codigo].concat(secao).filter(Boolean);
     for (const l of dividir(itens, 3)) if (String(l || "").trim()) out.push(l);
@@ -377,7 +378,7 @@ export function anotacaoPoste(p, ctx = {}) {
 
   if (op === "Instalar") {
     const estruturas = linhasEstruturaBase(p);
-    const instalar = estruturas.length ? estruturas : [String(p.codigoDescricao || "").trim() || idPoste];
+    const instalar = estruturas.length ? estruturas : [String(codigoAnotacaoPoste(p) || "").trim() || idPoste];
     const realocar = linhasRealocaPoste(p);
     const nI = instalar.length, nR = realocar.length;
     const bloco = (nI - 1) * passo + h + (nR ? gapSecoes + (nR - 1) * passo + h : 0);
@@ -413,7 +414,7 @@ export function anotacaoPoste(p, ctx = {}) {
     campos.push({ linhas: [idPoste], cor: 5, tipo: 0, grupo: 0, camada: "POSTE_EXISTENTE" });
     if (barramento) campos.push({ linhas: [barramento], cor: 7, tipo: 0, grupo: 0, camada: "POSTE_EXISTENTE" });
     let instalar = linhasEstruturaBase(p);
-    if (!instalar.length) instalar = [String(p.codigoDescricao || "").trim() || idPoste];
+    if (!instalar.length) instalar = [String(codigoAnotacaoPoste(p) || "").trim() || idPoste];
     campos.push({ linhas: instalar, cor: 7, tipo: 1, grupo: 1, camada: camadaBase });
     const realocar = linhasRealocaPoste(p);
     if (realocar.length) campos.push({ linhas: realocar, cor: 7, tipo: 4, grupo: 2, camada: "POSTE_REALOCANDO" });
