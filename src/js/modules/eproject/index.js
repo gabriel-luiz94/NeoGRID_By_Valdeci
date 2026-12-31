@@ -7,7 +7,7 @@ import { $, $$ } from "../../core/dom.js";
 import { bus } from "../../core/bus.js";
 import { copyText } from "../../core/format.js";
 import { toast } from "../../ui/toast.js";
-import { escreverDxf, corAciAdaptativa } from "./dxf.js";
+import { escreverDxf, corAciAdaptativa, auditarTextoDxf } from "./dxf.js";
 import { lerDxfAsync } from "./dxf-async.js";
 import { lerXlsx } from "./xlsx.js";
 import { analisar, revalidarEstruturas, resumo, resumoStatusProjeto, projetoParaJson, projetoDeJson } from "./analise.js";
@@ -872,6 +872,9 @@ async function exportarDxf(caminhoDireto) {
     mostrarLoading("Gerando DXF no padrão CadSuite…");
     await new Promise((r) => setTimeout(r, 20));
     const conteudo = escreverDxf(S.projeto);
+    const auditoria = auditarTextoDxf(conteudo);
+    if (!auditoria.ok) throw new Error("Validação DXF: " + (auditoria.erros[0] || "erro desconhecido"));
+    if (auditoria.avisos.length) console.warn("Auditoria DXF (avisos):", auditoria.avisos);
     const base = nomeBaseSaida();
     const r = await salvarTexto({
       titulo: "Salvar DXF final (padrão CadSuite)",
@@ -905,6 +908,9 @@ async function exportarDwg() {
     mostrarLoading("Gerando DWG (R2000)…");
     await new Promise((r) => setTimeout(r, 20));
     const conteudo = escreverDxf(S.projeto);
+    const auditoria = auditarTextoDxf(conteudo);
+    if (!auditoria.ok) throw new Error("Validação DXF: " + (auditoria.erros[0] || "erro desconhecido"));
+    if (auditoria.avisos.length) console.warn("Auditoria DXF (avisos):", auditoria.avisos);
     const r = await window.desktop.eprojectExportDwg(conteudo);
     if (r && r.ok) {
       toast.success("DWG gerado", r.path || "", {

@@ -177,6 +177,7 @@ function criarProjetoBase(campos = {}) {
     blocosDesenho: campos.blocosDesenho || {},
     ltDefs: campos.ltDefs || {},
     camadasOrigem: campos.camadasOrigem || {},
+    estilosOrigem: campos.estilosOrigem || {},
     blocosCadsuite: campos.blocosCadsuite || mapaBlocosEfetivo(),
     textos: campos.textos || [],
     layouts: campos.layouts || [],
@@ -221,6 +222,7 @@ export function analisar({ dxf = null, xlsx = null, opcoes = {} } = {}) {
     blocosDesenho: dxf ? clonarDados(dxf.blocosDesenho || {}) : {},
     ltDefs: dxf ? { ...(dxf.ltDefs || {}) } : {},
     camadasOrigem: dxf ? { ...(dxf.camadasOrigem || {}) } : {},
+    estilosOrigem: dxf ? { ...(dxf.estilosOrigem || {}) } : {},
     blocosCadsuite: mapaBlocosEfetivo(),
     desenho: dxf ? (dxf.desenho || []).filter((e) => !camadaGerenciada(e)) : [],
     origemDxf: dxf && dxf.caminho ? dxf.caminho : "",
@@ -825,6 +827,7 @@ export function projetoParaJson(projeto) {
     })),
     textos: clonarDados(projeto.textos || []),
     camadasOrigem: clonarDados(projeto.camadasOrigem || {}),
+    estilosOrigem: clonarDados(projeto.estilosOrigem || {}),
     ltDefs: clonarDados(projeto.ltDefs || {}),
     // Definicoes locais dos blocos importados do DWG/DXF referenciados pelo
     // desenho (permite reconstruir os INSERTs no DXF/JSON sem explodir).
@@ -926,6 +929,7 @@ export function projetoDeJson(entrada) {
     geo: dados.geo ? clonarDados(dados.geo) : null,
     blocosOriginais: {}, ltDefs: objeto(dados.ltDefs),
     camadasOrigem: objeto(dados.camadasOrigem),
+    estilosOrigem: objeto(dados.estilosOrigem),
     blocosDesenho: objeto(dados.blocosDesenho),
     blocosCadsuite: mapaBlocosEfetivo(),
     textos: lista(dados.textos).map((tx) => clonarDados(tx)),

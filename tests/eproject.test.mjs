@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mapear, descricaoFinal, numeroFases } from "../src/js/modules/eproject/catalogo.js";
-import { lerDxf, escreverDxf, diagnosticoDxf, lerBlocosDxf, escreverDxfBlocos, primsParaDxfEnts } from "../src/js/modules/eproject/dxf.js";
+import { lerDxf, escreverDxf, diagnosticoDxf, lerBlocosDxf, escreverDxfBlocos, primsParaDxfEnts, auditarTextoDxf, auditarProjetoDxf } from "../src/js/modules/eproject/dxf.js";
 import {
   _resetarBibliotecaBlocos, criarBlocoUsuario, normalizarEscalaBloco, formatarEscalaBloco,
   derivarCodigoVariante, adicionarBlocosUsuario, atualizarBlocoUsuario, blocosParaUso,
@@ -1534,6 +1534,87 @@ test("DXF: blocos do usuario/copiados viram INSERT + definicao (sem explodir) e 
   assert.ok(Math.abs(polyMundo.pts[1][0] - 100) < 0.01 && Math.abs(polyMundo.pts[1][1] - 201.5) < 0.01, "bloco girado ocupa a mesma posicao no Model");
 });
 
+test("DXF: header, extensoes, view, encoding Unicode, blocos usados e auditoria", () => {
+  const projeto = {
+    postes: [criarPoste({ numero: 1, x: 215000, y: 9144000, operacao: "Instalar", tipo: "Circular", altura: 12, esforco: "600" })],
+    trechos: [],
+    textos: [{ x: 215050, y: 9144020, texto: "NÃO", h: 2.5, rot: 0, layer: "TEXTOS", cor: 7 }],
+    desenho: [], layouts: [],
+  };
+  const out = escreverDxf(projeto);
+  assert.match(out, /\n9\n\$ACADVER\n1\nAC1015\n/);
+  assert.match(out, /\n9\n\$DWGCODEPAGE\n3\nANSI_1252\n/);
+  assert.match(out, /\n9\n\$INSUNITS\n70\n6\n/);
+  assert.match(out, /\n9\n\$MEASUREMENT\n70\n1\n/);
+  assert.match(out, /\n9\n\$EXTMIN\n10\n-?\d/);
+  assert.match(out, /\n9\n\$EXTMAX\n10\n-?\d/);
+  assert.match(out, /\n9\n\$VIEWCTR\n10\n2150/);
+  assert.match(out, /\n9\n\$VIEWSIZE\n40\n/);
+  assert.match(out, /\n0\nDIMSTYLE\n[\s\S]{0,180}\n2\nStandard\n70\n0\n/);
+  assert.match(out, /\n2\nPOSTE_R_I\n/, "bloco do poste circular presente");
+  assert.match(out, /\n0\nINSERT\n[\s\S]{0,320}\n2\nPOSTE_R_I\n/);
+  assert.ok(!/\n2\nPOSTE_DT_I\n/.test(out), "blocos CadSuite nao usados ficam fora");
+  assert.ok(out.includes("N\\U+00C3O"), "acentos escapados em AC1015");
+  const aud = auditarTextoDxf(out);
+  assert.equal(aud.ok, true, "auditoria do DXF gerado: " + aud.erros.join("; "));
+  assert.ok(aud.resumo.handseed > aud.resumo.maxHandle);
+  const relido = lerDxf(out, {});
+  const txt = relido.desenho.flatMap((e) => e.prims || []).find((p) => p.t === "text" && /NÃO/.test(p.txt || ""));
+  assert.ok(txt, "texto acentuado volta decodificado");
+  assert.ok(/2\n\*Active\n[\s\S]{0,500}\n12\n21\d/.test(out), "VPORT *Active centrado nas extensoes");
+  const auditBad = auditarProjetoDxf({ postes: [], trechos: [], textos: [{ x: NaN, y: 0, texto: "x", h: 2.5 }], desenho: [], layouts: [] });
+  assert.equal(auditBad.ok, false);
+  assert.ok(auditBad.erros.some((e) => /invalida/.test(e)));
+});
+
+test("DXF: estilos, camadas e metadados/base de bloco preservados no round-trip", () => {
+  const L = [];
+  const p = (c, v) => L.push(String(c), String(v));
+  p(0, "SECTION"); p(2, "TABLES");
+  p(0, "LAYER"); p(2, "MAPA"); p(62, -3); p(6, "DASHED"); p(70, 1); p(370, 30); p(290, 0); p(420, 16711680);
+  p(0, "STYLE"); p(2, "MEU_ESTILO"); p(3, "romans.shx"); p(4, "big.shx");
+  p(40, 2.5); p(41, 0.8); p(50, 15); p(71, 2); p(42, 3.5); p(70, 4);
+  p(0, "BLOCK_RECORD"); p(5, "10"); p(2, "*Model_Space"); p(70, 4); p(280, 0); p(281, 1);
+  p(0, "BLOCK_RECORD"); p(5, "20"); p(2, "BLOCO_BASE"); p(70, 6); p(280, 0); p(281, 1);
+  p(0, "ENDSEC");
+  p(0, "SECTION"); p(2, "BLOCKS");
+  p(0, "BLOCK"); p(2, "BLOCO_BASE"); p(70, 2); p(4, "Descricao teste"); p(10, 5); p(20, 5); p(30, 0);
+  p(0, "LINE"); p(8, "MAPA"); p(10, 5); p(20, 5); p(11, 15); p(21, 5);
+  p(0, "ENDBLK");
+  p(0, "ENDSEC");
+  p(0, "SECTION"); p(2, "ENTITIES");
+  p(0, "INSERT"); p(2, "BLOCO_BASE"); p(8, "MAPA"); p(10, 100); p(20, 50); p(50, 0);
+  p(0, "ENDSEC"); p(0, "EOF");
+  const dxf = lerDxf(L.join("\n"), {});
+  const proj = analisar({ dxf, xlsx: null, opcoes: {} });
+  const rec = projetoDeJson(JSON.stringify(projetoParaJson(proj)));
+  const out = escreverDxf(rec);
+  assert.match(out, /\n2\nMAPA\n70\n1\n62\n-3\n6\nDASHED\n370\n30\n290\n0\n420\n16711680\n/);
+  assert.match(out, /\n2\nMEU_ESTILO\n70\n4\n40\n2\.5\n41\n0\.8\n50\n15\n71\n2\n42\n3\.5\n3\nromans\.shx\n4\nbig\.shx\n/);
+  assert.match(out, /\n2\nBLOCO_BASE\n70\n2\n10\n5\n20\n5\n30\n0\n3\nBLOCO_BASE\n/);
+  assert.match(out, /\n2\nBLOCO_BASE\n340\n0\n70\n6\n280\n0\n281\n1\n/);
+  assert.ok(out.includes("\n4\nDescricao teste\n"), "descricao do bloco preservada");
+  assert.equal(auditarTextoDxf(out).ok, true);
+  const relido = lerDxf(out, {});
+  assert.deepEqual(relido.camadasOrigem.MAPA, { cor: 3, lt: "DASHED", on: false, flags: 1, lw: 30, trueColor: 16711680, plot: false });
+  assert.deepEqual(relido.estilosOrigem.MEU_ESTILO, {
+    font: "romans.shx", bigFont: "big.shx", height: 2.5, widthFactor: 0.8,
+    oblique: 15, lastHeight: 3.5, styleFlags: 4, flags: 2,
+  });
+  const def = relido.blocosDesenho.BLOCO_BASE;
+  assert.ok(def);
+  assert.deepEqual(def.base, [5, 5]);
+  assert.equal(def.description, "Descricao teste");
+  assert.equal(def.flags, 2);
+  assert.equal(def.units, 6);
+  assert.equal(def.explodable, false);
+  assert.equal(def.scaleUniformly, true);
+  const ins = relido.desenho.find((e) => e.tipo === "INSERT" && e.bloco === "BLOCO_BASE");
+  assert.ok(ins);
+  assert.ok(Math.abs(ins.prims[0].pts[0][0] - 100) < 1e-6 && Math.abs(ins.prims[0].pts[0][1] - 50) < 1e-6);
+  assert.ok(Math.abs(ins.prims[0].pts[1][0] - 110) < 1e-6 && Math.abs(ins.prims[0].pts[1][1] - 50) < 1e-6);
+});
+
 test("ramais na anotacao do poste (cor 3) e XDATA RAMAIS", () => {
   assert.deepEqual(linhasRamaisPoste({ ramais: "RT 03 AA\nRM 2 bc\nLivre" }), ["RT - 03 AA", "RM - 02 BC", "Livre"]);
   const base = { id: "P1", x: 0, y: 0, rotacao: 0, codigoDescricao: "12m 600D", estruturasManter: ["N3"],
@@ -2993,7 +3074,9 @@ test("blocos do usuario: escala, codigo/familia, variantes I/E/R e simbolo solto
     const defOverride = blocosOut.find((b) => b.nome === "POSTE_DT_I");
     assert.equal(defOverride.prims.length, 1, "definicao POSTE_DT_I usa o bloco do usuario");
     assert.deepEqual(defOverride.prims[0].pts, [[-4.5, 0], [4.5, 0]]);
-    assert.ok(blocosOut.some((b) => b.nome === "POSTE_DT_E"), "demais blocos CadSuite continuam no DXF");
+    assert.ok(!blocosOut.some((b) => b.nome === "POSTE_DT_E"), "blocos CadSuite nao usados nao entram no DXF do projeto");
+    const libBlocos = lerBlocosDxf(escreverDxfBlocos()).blocos;
+    assert.ok(libBlocos.some((b) => b.nome === "POSTE_DT_E"), "exportacao da biblioteca mantem todos os blocos CadSuite");
 
     const familia = criarBlocoUsuario({
       nome: "MEU_POSTE", codigo: "POSTE_DT", variante: "I", origem: "dxf",
