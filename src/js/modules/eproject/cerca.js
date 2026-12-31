@@ -297,12 +297,13 @@ export function criarEntidadeCercaPolilinha(pontos, fechada, opts = {}) {
 
 export function criarEntidadeCercaTexto(txt, x, y, h, opts = {}) {
   return {
-    tipo: "TEXT", camada: CERCA.camada, bloco: "", insercao: null,
+    tipo: "MTEXT", camada: CERCA.camada, bloco: "", insercao: null,
     usuario: true, origemUsuario: "cerca", uid: uidCerca(),
     prims: [{
       t: "text", p: [r4(x), r4(y)], h: h || CERCA.alturaTexto, txt: String(txt || ""),
       rot: 0, halign: opts.halign || "center", valign: opts.valign || "middle",
       style: opts.style || "CADSUITE", aci: CERCA.aci, lt: "CONTINUOUS", ltS: 1,
+      mtext: true, boxW: 0, lf: opts.lf != null ? opts.lf : 0.81, dir: 1,
     }],
   };
 }
@@ -372,8 +373,9 @@ function poligonoRetanguloArredondado(x1, y1, x2, y2, raio, passosPorCanto = 5) 
   return pts;
 }
 
-/* Bolha + 2 textos + linha guia ate o ponto, como CriarAnotacao (sem a
-   biblioteca AnotacaoAtomica): camada 06- CERCADO, Continuous, ByLayer. */
+/* Bolha + texto unico de duas linhas (MTEXT) + linha guia ate o ponto, como
+   CriarAnotacao (sem a biblioteca AnotacaoAtomica): camada 06- CERCADO,
+   Continuous, ByLayer. */
 export function criarAnotacaoCerca(ponto, tipo, fios, fio, esquerda) {
   const px = Number(ponto[0]) || 0, py = Number(ponto[1]) || 0;
   const text = "ATR-CERCA-" + tipo;
@@ -409,12 +411,13 @@ export function criarAnotacaoCerca(ponto, tipo, fios, fio, esquerda) {
   const xLinha = esquerda ? dir : esq;
   const entLinha = criarEntidadeCercaSimples("LINE", [[xLinha, base], [px, py]], false, { continua: true });
   entLinha.cercaAnot = meta("guia");
-  const entT1 = criarEntidadeCercaTexto(text, cx, centroY + entreLinha / 2, alt);
-  entT1.cercaAnot = meta("texto");
-  const entT2 = criarEntidadeCercaTexto(text2, cx, centroY - entreLinha / 2, alt);
-  entT2.cercaAnot = meta("texto");
+  // Uma unica entidade MTEXT de duas linhas (ATR-CERCA-... + fios/fio) com
+  // entrelinha padrao CadSuite (0.81 -> 1.35*h); mesmo centro vertical das
+  // duas linhas que antes eram textos separados.
+  const entTexto = criarEntidadeCercaTexto(text + "\n" + text2, cx, centroY, alt, { lf: 0.81 });
+  entTexto.cercaAnot = meta("texto");
   return {
-    entidades: [entBolha, entLinha, entT1, entT2],
+    entidades: [entBolha, entLinha, entTexto],
     texto: text + " " + text2,
     caixa: { esquerda: esq, base, direita: dir, topo, textoX: cx, centroY },
     grupo,

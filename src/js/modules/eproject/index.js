@@ -5952,7 +5952,7 @@ function rotacionarPonto(x, y, pivot, graus) {
   return [Math.round((pivot[0] + dx * c - dy * sn) * 10000) / 10000,
           Math.round((pivot[1] + dx * sn + dy * c) * 10000) / 10000];
 }
-function rotacionarEntidade(ent, pivot, graus) {
+export function rotacionarEntidade(ent, pivot, graus) {
   for (const pr of ent.prims || []) {
     if (pr.t === "poly") pr.pts = (pr.pts || []).map(([x, y]) => rotacionarPonto(x, y, pivot, graus));
     else if (pr.t === "circle") pr.c = rotacionarPonto(pr.c[0], pr.c[1], pivot, graus);
@@ -5975,6 +5975,13 @@ function rotacionarEntidade(ent, pivot, graus) {
     }
   }
   if (Array.isArray(ent.insercao)) ent.insercao = rotacionarPonto(ent.insercao[0], ent.insercao[1], pivot, graus);
+  if (ent.tipo === "INSERT") {
+    // Mantem a rotacao do INSERT coerente com as primitivas giradas (usada na
+    // propriedade e na exportacao DXF/DWG sem explodir o bloco).
+    let r = ((Number(ent.rotacao) || 0) + graus) % 360;
+    if (r < 0) r += 360;
+    ent.rotacao = Math.round(r * 10000) / 10000;
+  }
   invalidarCacheGeometriaEntidade(ent);
   return ent;
 }

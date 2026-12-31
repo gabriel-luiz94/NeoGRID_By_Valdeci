@@ -556,10 +556,18 @@ function primsDeRecs(recs, defs, layers, layersLt, depth = 0, herdadaAci = null,
           prim.boxW = ehMtext ? r4(gn(rec, 41, 0)) : 0;
           prim.lf = ehMtext ? gn(rec, 44, 0) : 0;
           prim.dir = ehMtext ? (parseInt(g1(rec, 72, "1"), 10) || 1) : 1;
-          prim.attach = ehMtext ? (parseInt(g1(rec, 71, "1"), 10) || 1) : 1;
           if (converterTexto) {
             prim.valign = al.valign === "alphabetic" ? "bottom" : al.valign;
             prim.halign = al.halign || "left";
+          }
+          if (ehMtext) {
+            prim.attach = parseInt(g1(rec, 71, "1"), 10) || 1;
+          } else {
+            // TEXT convertido para MTEXT: o alinhamento original define o
+            // ponto de ancoragem (attach) para o texto nao deslocar.
+            const col = prim.halign === "center" || prim.halign === "middle" ? 1 : prim.halign === "right" ? 2 : 0;
+            const row = prim.valign === "top" ? 0 : prim.valign === "middle" ? 1 : 2;
+            prim.attach = row * 3 + col + 1;
           }
           if (runs && runs.some((r) => r.aci != null)) prim.runs = runs;
           // Direcao de leitura vertical (2 = topo->base, 4 = base->topo).
@@ -712,11 +720,19 @@ export function primsParaDxfEnts(prims) {
     } else if (pr.t === "point") {
       out.push(Object.assign({ t: "POINT", p: [Number(pr.p[0]) || 0, Number(pr.p[1]) || 0] }, st));
     } else if (pr.t === "text") {
+      const temAttach = pr.attach != null && Number.isFinite(parseInt(pr.attach, 10));
       out.push(Object.assign({
         t: "MTEXT", p: [Number(pr.p[0]) || 0, Number(pr.p[1]) || 0],
         h: Number(pr.h) || 0.5, rot: Number(pr.rot) || 0,
         txt: String(pr.txt == null ? "" : pr.txt), runs: pr.runs || null,
         style: String(pr.style || "STANDARD"),
+        mtext: true,
+        halign: pr.halign != null ? pr.halign : (temAttach ? undefined : "center"),
+        valign: pr.valign != null ? pr.valign : (temAttach ? undefined : "middle"),
+        attach: temAttach ? parseInt(pr.attach, 10) : undefined,
+        dir: pr.dir != null ? pr.dir : 1,
+        boxW: Number(pr.boxW) > 0 ? Number(pr.boxW) : 0,
+        lf: Number(pr.lf) > 0 ? Number(pr.lf) : 0,
       }, st));
     } else if (pr.t === "hatch" || pr.t === "HATCH") {
       out.push(Object.assign({}, pr, { t: "HATCH" }));
@@ -725,6 +741,65 @@ export function primsParaDxfEnts(prims) {
   return out;
 }
 
+/* Desfaz a transformacao do INSERT (escala, rotacao e translacao) sobre as
+   primitivas expandidas da entidade, devolvendo a geometria local do bloco.
+   Permite preservar blocos do usuario/copiados como INSERT + definicao. */
+export function primsLocaisDoInsert(ent) {
+  const prims = Array.isArray(ent && ent.prims) ? ent.prims : [];
+  const out = [];
+  for (const pr of prims) {
+    if (!pr) continue;
+    let c;
+    try { c = JSON.parse(JSON.stringify(pr)); } catch (e) { c = Object.assign({}, pr); }
+    out.push(c);
+  }
+  if (!out.length) return out;
+  const ix = Array.isArray(ent.insercao) ? (Number(ent.insercao[0]) || 0) : 0;
+  const iy = Array.isArray(ent.insercao) ? (Number(ent.insercao[1]) || 0) : 0;
+  const rotDeg = Number(ent.rotacao) || 0;
+  let sx = Number(ent.escalaX); if (!Number.isFinite(sx) || Math.abs(sx) < 1e-12) sx = 1;
+  let sy = Number(ent.escalaY); if (!Number.isFinite(sy) || Math.abs(sy) < 1e-12) sy = 1;
+  const avg = (Math.abs(sx) + Math.abs(sy)) / 2 || 1;
+  const rad = (rotDeg * Math.PI) / 180;
+  const ca = Math.cos(rad), sa = Math.sin(rad);
+  const inv = (x, y) => {
+    const dx = (Number(x) || 0) - ix, dy = (Number(y) || 0) - iy;
+    const ux = dx * ca + dy * sa;
+    const uy = -dx * sa + dy * ca;
+    return [r4(ux / sx), r4(uy / sy)];
+  };
+  for (const c of out) {
+    if (c.t === "poly") {
+      c.pts = (c.pts || []).map((q) => inv(q[0], q[1]));
+    } else if (c.t === "circle") {
+      c.c = inv(c.c[0], c.c[1]);
+      c.r = r4(Math.abs(Number(c.r) || 0) / avg);
+    } else if (c.t === "point") {
+      c.p = inv(c.p[0], c.p[1]);
+    } else if (c.t === "text") {
+      c.p = inv(c.p[0], c.p[1]);
+      c.rot = r4((Number(c.rot) || 0) - rotDeg);
+      c.h = r4((Number(c.h) || 0) / avg);
+      if (Number(c.boxW) > 0) c.boxW = r4(Number(c.boxW) / avg);
+    } else if (c.t === "hatch") {
+      c.loops = (c.loops || []).map((lp) => (lp || []).map((q) => inv(q[0], q[1])));
+      for (const pl of c.lines || []) {
+        if (!pl) continue;
+        if (Array.isArray(pl.base) && pl.base.length >= 2) pl.base = inv(pl.base[0], pl.base[1]);
+        pl.angle = r4((Number(pl.angle) || 0) - rotDeg);
+        const ox = Number(pl.offset && pl.offset[0]) || 0, oy = Number(pl.offset && pl.offset[1]) || 0;
+        const rx = ox * ca + oy * sa, ry = -ox * sa + oy * ca;
+        pl.offset = [r4(rx / avg), r4(ry / avg)];
+      }
+    } else if (c.t === "viewport") {
+      c.x = r4((Number(c.x) || 0) - ix);
+      c.y = r4((Number(c.y) || 0) - iy);
+      c.w = r4((Number(c.w) || 0) / Math.abs(sx));
+      c.h = r4((Number(c.h) || 0) / Math.abs(sy));
+    }
+  }
+  return out;
+}
 /* Le todas as definicoes de bloco (nao-system) do DXF com a geometria ja
    relativa ao ponto de insercao (origem do bloco = base do INSERT). Usado
    pela biblioteca de blocos para importar/embutir blocos a partir de um DXF. */
@@ -1856,16 +1931,25 @@ export function escreverDxf(projeto, opcoes = {}) {
     g.push(1, partes[partes.length - 1]);
     return g;
   };
+  // Se ha halign/valign (inclusive em TEXT convertido do DXF), eles mandam:
+  // o attach e derivado deles para o texto nao deslocar no CAD.
   const attachMtextDxf = (pr) => {
-    if (pr && pr.mtext) {
+    const temAlinhamento = !!pr && (
+      (typeof pr.halign === "string" && pr.halign.trim() !== "") ||
+      (typeof pr.valign === "string" && pr.valign.trim() !== "")
+    );
+    if (temAlinhamento) {
+      const ha = String(pr.halign || (pr.mtext ? "left" : "center")).toLowerCase();
+      const va = String(pr.valign || (pr.mtext ? "top" : "middle")).toLowerCase();
+      const col = ha === "center" || ha === "middle" ? 1 : ha === "right" ? 2 : 0;
+      const row = va === "top" ? 0 : (va === "bottom" || va === "alphabetic" || va === "baseline") ? 2 : 1;
+      return row * 3 + col + 1;
+    }
+    if (pr) {
       const a = parseInt(pr.attach, 10);
       if (Number.isFinite(a) && a >= 1 && a <= 9) return a;
     }
-    const ha = String((pr && pr.halign) || (pr && pr.mtext ? "left" : "center")).toLowerCase();
-    const va = String((pr && pr.valign) || (pr && pr.mtext ? "top" : "middle")).toLowerCase();
-    const col = ha === "center" || ha === "middle" ? 1 : ha === "right" ? 2 : 0;
-    const row = va === "top" ? 0 : (va === "bottom" || va === "alphabetic" || va === "baseline") ? 2 : 1;
-    return row * 3 + col + 1;
+    return pr && pr.mtext ? 1 : 5;
   };
   // Monta os grupos de um MTEXT (campos comuns + texto/runs). corLt entra antes
   // de 100/AcDbMText (62/420/6/48).
@@ -1886,7 +1970,7 @@ export function escreverDxf(projeto, opcoes = {}) {
       40, f3(pr.h || 2.5), 41, f3(boxW),
       71, attach, 72, dir];
     const lf = Number(pr.lf);
-    if (Number.isFinite(lf) && lf > 0 && Math.abs(lf - 0.81) > 1e-6) out.push(44, f3(lf));
+    if (Number.isFinite(lf) && lf > 0) out.push(44, f3(lf));
     out.push(...gruposTextoMtext(cont));
     const estilo = opts.style || (pr.mtext ? String(pr.style || "STANDARD").trim() || "STANDARD" : normalizarEstilo(pr.style || "CADSUITE"));
     out.push(7, estilo, 50, f3(rot));
@@ -1974,6 +2058,25 @@ export function escreverDxf(projeto, opcoes = {}) {
       blocos.push({ nome, ents: blocosCercaParaDxf(nome) });
     }
   }
+  // Blocos do usuario/copiados no desenho: preserva o INSERT e reconstroi a
+  // definicao local (desfazendo escala/rotacao/translacao) em vez de explodir.
+  const blocosUsuarioTentados = new Set();
+  const derivarBlocoUsuario = (ent) => {
+    if (!ent || !ent.usuario || ent.tipo !== "INSERT" || !ent.bloco) return;
+    if (ent.cercaBloco && CERCA_BLOCOS[ent.bloco]) return;
+    const nome = String(ent.bloco).trim();
+    if (!nome) return;
+    const up = nome.toUpperCase();
+    if (nomesBlocos.has(up) || blocosUsuarioTentados.has(up)) return;
+    const prims = primsLocaisDoInsert(ent);
+    const ents = primsParaDxfEnts(prims);
+    if (!ents.length) return;
+    blocosUsuarioTentados.add(up);
+    nomesBlocos.add(up);
+    blocos.push({ nome, ents });
+  };
+  for (const ent of projeto.desenho || []) derivarBlocoUsuario(ent);
+  for (const lay of projeto.layouts || []) for (const ent of (lay && lay.desenho) || []) derivarBlocoUsuario(ent);
   const blocosPorNome = new Set(blocos.map((b) => String(b.nome || "").toUpperCase()));
   // Layouts (espacos de papel) com suas entidades e VIEWPORTs.
   const layouts = opcoes.layouts === false ? []
@@ -2018,10 +2121,10 @@ export function escreverDxf(projeto, opcoes = {}) {
       if (nomeCam && !camadas.some(([n]) => n === nomeCam)) camadas.push([nomeCam, 7]);
     }
   }
-  // Camadas usadas internamente nas definicoes de bloco importadas.
-  for (const def of Object.values(projeto.blocosDesenho || {})) {
-    for (const pr of (def && def.prims) || []) {
-      const nomeCam = String((pr && pr.layer) || "").trim();
+  // Camadas usadas internamente nas definicoes de bloco (importadas e do usuario).
+  for (const b of blocos) {
+    for (const e of b.ents || []) {
+      const nomeCam = String((e && e.layer) || "").trim();
       if (!nomeCam || camadas.some(([n]) => String(n).toUpperCase() === nomeCam.toUpperCase())) continue;
       let cor = 7;
       let lt = "CONTINUOUS";
@@ -2064,11 +2167,14 @@ export function escreverDxf(projeto, opcoes = {}) {
       case "MTEXT": {
         const txt = String(e.txt == null ? "" : e.txt);
         if (!txt) break;
-        ent2(o, "MTEXT", e.layer || "0", [...corLt, 100, "AcDbMText",
-          10, f3(e.p[0]), 20, f3(e.p[1]), 30, 0,
-          40, f3(e.h || 0.5), 41, f3(0), 71, 5, 72, 5,
-          1, conteudoMtextDxf(txt, e.runs || null),
-          7, String(e.style || "STANDARD"), 50, f3(Number(e.rot) || 0)]);
+        const estilo = String(e.style || "STANDARD").trim() || "STANDARD";
+        const em = extraMtext({
+          mtext: true, p: e.p, h: e.h || 0.5, rot: e.rot || 0,
+          txt, runs: e.runs || null, style: estilo,
+          halign: e.halign, valign: e.valign, attach: e.attach,
+          dir: e.dir, boxW: e.boxW, lf: e.lf,
+        }, corLt, { style: estilo });
+        ent2(o, "MTEXT", e.layer || "0", em);
         break;
       }
       default:
@@ -2154,6 +2260,12 @@ export function escreverDxf(projeto, opcoes = {}) {
     }
   }
   for (const tx of projeto.textos || []) adicionarEstilo(normalizarEstilo((tx && tx.estilo) || "CADSUITE"));
+  // Estilos usados dentro das definicoes de bloco (ex.: TEXTOS nas arvores).
+  for (const b of blocos) {
+    for (const e of b.ents || []) {
+      if (e && (e.t === "MTEXT" || e.t === "TEXT") && e.style) adicionarEstilo(e.style);
+    }
+  }
   const H_STYLE_CERCA = nh();
   const ltCercaComplexa = () => rec("LTYPE", "LTYPE", "AcDbLinetypeTableRecord", [
     2, "CERCA", 70, 0, 3, "Cerca CadSuite ----x----x----x----x----x----x--",
@@ -2544,11 +2656,52 @@ export function escreverDxf(projeto, opcoes = {}) {
   }
 
   // --------------------------- DESENHO (usuario + importado) ---------------
-  for (const ent of projeto.desenho || []) {
+  // Projetos antigos salvaram a anotacao da cerca como duas entidades de
+  // texto ("ATR-CERCA-.." e "6 FF") no mesmo grupo. Para o DXF sai um unico
+  // MTEXT de duas linhas, centralizado na mesma caixa.
+  const textosCercaPorGrupo = new Map();
+  const desenhoLista = projeto.desenho || [];
+  for (let i = 0; i < desenhoLista.length; i++) {
+    const ent = desenhoLista[i];
+    if (!ent || !ent.usuario || ent.origemUsuario !== "cerca" || !ent.cercaAnot || ent.cercaAnot.papel !== "texto") continue;
+    const pr = (ent.prims || []).find((p) => p && p.t === "text");
+    if (!pr) continue;
+    const chave = String(ent.cercaAnot.grupo || "");
+    if (!chave) continue;
+    if (!textosCercaPorGrupo.has(chave)) textosCercaPorGrupo.set(chave, []);
+    textosCercaPorGrupo.get(chave).push({ idx: i, ent, pr });
+  }
+  const cercaTextoAjustado = new Map();
+  for (const lista of textosCercaPorGrupo.values()) {
+    if (lista.length <= 1) continue;
+    lista.sort((a, b) => (Number(b.pr.p && b.pr.p[1]) || 0) - (Number(a.pr.p && a.pr.p[1]) || 0));
+    const base = lista[0].pr;
+    const ys = lista.map((x) => Number(x.pr.p && x.pr.p[1]) || 0);
+    const xCentro = Number(base.p && base.p[0]) || 0;
+    // Centro vertical real entre as linhas (o metadata da caixa pode estar
+    // defasado depois de mover a anotacao no editor).
+    const yCentro = (ys[0] + ys[ys.length - 1]) / 2;
+    const merged = Object.assign({}, base, {
+      txt: lista.map((x) => String(x.pr.txt == null ? "" : x.pr.txt)).join("\n"),
+      p: [xCentro, yCentro],
+      mtext: true,
+      dir: base.dir != null ? base.dir : 1,
+      lf: Number(base.lf) > 0 ? Number(base.lf) : 0.81,
+      boxW: Number(base.boxW) > 0 ? Number(base.boxW) : 0,
+      halign: base.halign || "center",
+      valign: base.valign || "middle",
+    });
+    cercaTextoAjustado.set(lista[0].idx, merged);
+    for (let k = 1; k < lista.length; k++) cercaTextoAjustado.set(lista[k].idx, false);
+  }
+  for (let entIdx = 0; entIdx < desenhoLista.length; entIdx++) {
+    const ent = desenhoLista[entIdx];
     if (!ent) continue;
     // Entidades originais vinculadas a postes/cabos do projeto sao regeneradas
     // pelo writer (evita duplicar anotacoes/rede).
     if (ent.vinculoProjeto) continue;
+    const cercaAjustado = cercaTextoAjustado.get(entIdx);
+    if (cercaAjustado === false) continue;
     const ehUsuario = !!ent.usuario;
     const camada = ent.camada || (ehUsuario ? "DESENHO" : "0");
     if (ehUsuario && ent.tipo === "INSERT" && ent.cercaBloco && ent.bloco && CERCA_BLOCOS[ent.bloco]) {
@@ -2557,6 +2710,26 @@ export function escreverDxf(projeto, opcoes = {}) {
         2, ent.bloco, 10, f3(ins[0]), 20, f3(ins[1]), 30, 0,
         41, "1", 42, "1", 43, "1", 50, f3(Number(ent.rotacao) || 0)]);
       continue;
+    }
+    // INSERTs criados/copiados no editor: mantem o vinculo ao bloco (definicao
+    // escrita em BLOCKS) e as propriedades de insercao.
+    if (ehUsuario && ent.tipo === "INSERT" && ent.bloco) {
+      const up = String(ent.bloco).trim().toUpperCase();
+      const def = up ? blocos.find((b) => String(b.nome || "").toUpperCase() === up) : null;
+      if (def) {
+        const ins = Array.isArray(ent.insercao) ? ent.insercao : [0, 0];
+        const rot = Number(ent.rotacao) || 0;
+        const sx = Number(ent.escalaX) || 1;
+        const sy = Number(ent.escalaY) || 1;
+        const corIns = (ent.corModo || ent.aci != null || ent.trueColor != null)
+          ? corDxfPreservada(ent, 7)
+          : [62, 256];
+        ent2(body, "INSERT", camada, [...corIns, ...ltDxf(ent), ...lwDxf(ent),
+          100, "AcDbBlockReference", 2, def.nome,
+          10, f3(Number(ins[0]) || 0), 20, f3(Number(ins[1]) || 0), 30, 0,
+          41, f3(sx), 42, f3(sy), 43, f3(sx), 50, f3(rot)]);
+        continue;
+      }
     }
     const ehCerca = ehUsuario && ent.origemUsuario === "cerca";
     // Blocos importados do DWG/DXF: mantem a referencia INSERT (com a definicao
@@ -2621,7 +2794,7 @@ export function escreverDxf(projeto, opcoes = {}) {
       continue;
     }
     const estiloEnt = (pr) => estiloDePrim(pr, ent);
-    for (const pr of ent.prims || []) {
+    for (const pr of (cercaAjustado ? [cercaAjustado] : (ent.prims || []))) {
       if (!pr) continue;
       const cor = Number(pr.aci) || 7;
       const corPr = ehCerca ? [62, 256] : corDxfPreservada(pr, cor);

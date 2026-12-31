@@ -71,7 +71,7 @@ import {
   serializarBaseCapturada, baseCapturadaDeJson, transformBase, bboxMundoBaseCapturada,
   normalizarRotulosBase, linhasRotuloPosteBase, linhasRotuloInstBase, BASE_ROTULOS_PADRAO, BASE_ROTULOS_CAMPOS,
 } from "../src/js/modules/eproject/base-capturada.js";
-import { pickEntidadeDxfAt, sequenciaDxf, transladarEntidade, escalarBlocoEntidade, entidadesExplodidasDe, serializarProjetoAutosave, restaurarProjetoAutosave } from "../src/js/modules/eproject/index.js";
+import { pickEntidadeDxfAt, sequenciaDxf, transladarEntidade, escalarBlocoEntidade, rotacionarEntidade, entidadesExplodidasDe, serializarProjetoAutosave, restaurarProjetoAutosave } from "../src/js/modules/eproject/index.js";
 import { obterDisplayListDxf, invalidarDisplayListDxf } from "../src/js/modules/eproject/display-list.js";
 import {
   CERCA, CERCA_CFG_PADRAO, normalizarOpcoesCerca, criarEntidadeCercaPolilinha,
@@ -1473,6 +1473,67 @@ test("Blocos importados: definicoes vao para o JSON/DXF, HATCH circular (2 verti
   assert.equal(prLine.lw, 30);
 });
 
+test("DXF: blocos do usuario/copiados viram INSERT + definicao (sem explodir) e preservam texto/estilo", () => {
+  const bloco = {
+    nome: "REGULADOR_TESTE",
+    prims: [
+      { t: "circle", c: [0, 0], r: 2, aci: 1, corModo: "aci", layer: "SIMBOLOS" },
+      { t: "poly", pts: [[-3, 0], [3, 0]], closed: false, aci: 7, layer: "SIMBOLOS" },
+      { t: "text", p: [0, 1], h: 1.2, txt: "R", rot: 0, halign: "center", valign: "middle", style: "TEXTOS", aci: 7, layer: "SIMBOLOS" },
+      { t: "text", p: [-2, -3], h: 1, txt: "ARVORE", rot: 0, halign: "left", valign: "bottom", style: "TEXTOS", aci: 3, layer: "SIMBOLOS" },
+    ],
+  };
+  const projeto = { postes: [], trechos: [], textos: [], layouts: [] };
+  projeto.desenho = [
+    instanciarBlocoDoProjeto(bloco, 100, 200, 0.5),
+    // INSERT copiado com rotacao 90 e escala 2 (geometria ja expandida em mundo)
+    {
+      tipo: "INSERT", camada: "DESENHO", bloco: "COPIA_ROT", insercao: [50, 60], rotacao: 90, escalaX: 2, escalaY: 2,
+      usuario: true, origemUsuario: "copia",
+      prims: [
+        { t: "circle", c: [50, 66], r: 4, aci: 3, layer: "19" },
+        { t: "text", p: [50, 64], h: 2, rot: 90, txt: "R2", halign: "left", valign: "bottom", style: "Arial 26", aci: 7, layer: "0" },
+      ],
+    },
+  ];
+  const out = escreverDxf(projeto);
+  assert.match(out, /\n0\nBLOCK\n[\s\S]{0,180}\n2\nREGULADOR_TESTE\n/);
+  assert.match(out, /\n0\nBLOCK\n[\s\S]{0,180}\n2\nCOPIA_ROT\n/);
+  assert.match(out, /\n0\nINSERT\n[\s\S]{0,320}\n2\nREGULADOR_TESTE\n10\n100\n20\n200\n30\n0\n41\n0\.5\n42\n0\.5\n43\n0\.5\n50\n0\n/);
+  assert.match(out, /\n0\nINSERT\n[\s\S]{0,320}\n2\nCOPIA_ROT\n10\n50\n20\n60\n30\n0\n41\n2\n42\n2\n43\n2\n50\n90\n/);
+  // estilos e camadas usados dentro dos blocos entram nas tabelas
+  assert.match(out, /\n2\nTEXTOS\n70\n0\n40\n0\n41\n1/);
+  assert.match(out, /\n2\nArial 26\n70\n0\n40\n0\n41\n1/);
+  assert.match(out, /\n2\nSIMBOLOS\n70\n0\n62\n7\n/);
+  assert.match(out, /\n2\n19\n70\n0\n62\n7\n/);
+  const relido = lerDxf(out, {});
+  const ins1 = relido.desenho.find((e) => e.tipo === "INSERT" && e.bloco === "REGULADOR_TESTE");
+  assert.ok(ins1, "INSERT do blocoProjeto preservado");
+  assert.ok(relido.blocosDesenho.REGULADOR_TESTE, "definicao do bloco preservada");
+  assert.equal(ins1.prims.filter((p) => p.t === "poly").length, 1, "geometria dentro do bloco, nao solta no Model");
+  const txtCentro = relido.blocosDesenho.REGULADOR_TESTE.prims.find((p) => p.t === "text" && p.txt === "R");
+  assert.ok(txtCentro && txtCentro.halign === "center" && txtCentro.valign === "middle" && txtCentro.attach === 5 && txtCentro.style === "TEXTOS");
+  const txtLeft = relido.blocosDesenho.REGULADOR_TESTE.prims.find((p) => p.t === "text" && p.txt === "ARVORE");
+  assert.ok(txtLeft && txtLeft.halign === "left" && txtLeft.valign === "bottom" && txtLeft.attach === 7, "alinhamento baixo/esquerda nao vira centro");
+  assert.ok(relido.blocosDesenho.COPIA_ROT, "definicao da copia preservada");
+  const circLocal = relido.blocosDesenho.COPIA_ROT.prims.find((p) => p.t === "circle");
+  assert.ok(circLocal && Math.abs(circLocal.c[0] - 3) < 0.01 && Math.abs(circLocal.c[1]) < 0.01 && Math.abs(circLocal.r - 2) < 0.01, "geometria local da copia rotacionada/escalada");
+  const ins2 = relido.desenho.find((e) => e.tipo === "INSERT" && e.bloco === "COPIA_ROT");
+  const circMundo = ins2.prims.find((p) => p.t === "circle");
+  assert.ok(circMundo && Math.abs(circMundo.c[0] - 50) < 0.01 && Math.abs(circMundo.c[1] - 66) < 0.01 && Math.abs(circMundo.r - 4) < 0.01, "INSERT recomposto na mesma posicao/escala");
+
+  // Girar um INSERT atualiza a rotacao do bloco e a exportacao mantem a definicao local.
+  const girado = rotacionarEntidade(JSON.parse(JSON.stringify(projeto.desenho[0])), [100, 200], 90);
+  assert.equal(girado.rotacao, 90, "girar INSERT atualiza rotacao");
+  const outG = escreverDxf({ postes: [], trechos: [], textos: [], desenho: [girado], layouts: [] });
+  assert.match(outG, /\n2\nREGULADOR_TESTE\n10\n100\n20\n200\n30\n0\n41\n0\.5\n42\n0\.5\n43\n0\.5\n50\n90\n/);
+  const relG = lerDxf(outG, {});
+  const polyLocal = relG.blocosDesenho.REGULADOR_TESTE.prims.find((p) => p.t === "poly");
+  assert.ok(Math.abs(polyLocal.pts[1][0] - 3) < 0.01 && Math.abs(polyLocal.pts[1][1]) < 0.01, "definicao local preservada apos girar");
+  const polyMundo = relG.desenho.find((e) => e.tipo === "INSERT").prims.find((p) => p.t === "poly");
+  assert.ok(Math.abs(polyMundo.pts[1][0] - 100) < 0.01 && Math.abs(polyMundo.pts[1][1] - 201.5) < 0.01, "bloco girado ocupa a mesma posicao no Model");
+});
+
 test("ramais na anotacao do poste (cor 3) e XDATA RAMAIS", () => {
   assert.deepEqual(linhasRamaisPoste({ ramais: "RT 03 AA\nRM 2 bc\nLivre" }), ["RT - 03 AA", "RM - 02 BC", "Livre"]);
   const base = { id: "P1", x: 0, y: 0, rotacao: 0, codigoDescricao: "12m 600D", estruturasManter: ["N3"],
@@ -2384,7 +2445,7 @@ test("cerca CadSuite: padrao transversal (TR) com seccionamentos, aterramentos e
   assert.equal(res.resultado.aterramentos, 3);
   assert.equal(res.resultado.anotacoes, 1);
   assert.equal(res.resultado.anotacao, "ATR-CERCA-TR 10 FF");
-  assert.equal(res.entidades.length, 10);
+  assert.equal(res.entidades.length, 9);
   const poly = res.entidades[0];
   assert.equal(poly.tipo, "LWPOLYLINE");
   assert.equal(poly.camada, "06- CERCADO");
@@ -2408,9 +2469,11 @@ test("cerca CadSuite: padrao transversal (TR) com seccionamentos, aterramentos e
     assert.ok(ins.prims.length >= 2);
     assert.ok(ins.prims.every((q) => q.lt === "CONTINUOUS" && q.aci === 252));
   }
-  const texts = res.entidades.filter((e) => e.tipo === "TEXT").map((e) => e.prims[0].txt).sort();
-  assert.deepEqual(texts, ["10 FF", "ATR-CERCA-TR"]);
-  assert.ok(res.entidades.some((e) => e.tipo === "TEXT" && e.prims[0].p[1] > 8 && e.prims[0].halign === "center" && e.prims[0].valign === "middle"));
+  const textos = res.entidades.filter((e) => e.tipo === "MTEXT");
+  assert.equal(textos.length, 1, "anotacao da cerca e um unico MTEXT");
+  assert.equal(textos[0].prims[0].txt, "ATR-CERCA-TR\n10 FF");
+  assert.ok(textos[0].prims[0].mtext === true);
+  assert.ok(textos[0].prims[0].p[1] > 8 && textos[0].prims[0].halign === "center" && textos[0].prims[0].valign === "middle");
   // bolha + guia continua (layer 06- CERCADO, Continuous)
   const bolhas = res.entidades.filter((e) => e.tipo === "LWPOLYLINE" && e.prims[0].closed);
   assert.equal(bolhas.length, 1);
@@ -2428,7 +2491,7 @@ test("cerca CadSuite: padrao paralelo (PL), intervalos e opcao noInicio", () => 
   assert.equal(res.resultado.aterramentos, 3);
   assert.equal(res.resultado.anotacoes, 3);
   assert.equal(res.resultado.anotacao, "ATR-CERCA-PL 5 FL");
-  assert.equal(res.entidades.length, 19);
+  assert.equal(res.entidades.length, 16);
   const xs = res.entidades.filter((e) => e.tipo === "INSERT" && e.bloco === "SECC_CERCA").map((e) => Math.round(e.insercao[0] * 100) / 100);
   assert.deepEqual(xs, [5, 305, 605]);
   const atr = res.entidades.filter((e) => e.tipo === "INSERT" && e.bloco === "ATR_I");
@@ -2449,7 +2512,7 @@ test("cerca CadSuite: padrao porteira (POR) com 2 batentes, sobras e anotacoes",
   assert.equal(res.resultado.aterramentos, 2);
   assert.equal(res.resultado.anotacoes, 2);
   assert.equal(res.resultado.anotacao, "ATR-CERCA-POR 10 FF");
-  assert.equal(res.entidades.length, 16);
+  assert.equal(res.entidades.length, 14);
   const polylines = res.entidades.filter((e) => e.tipo === "LWPOLYLINE");
   assert.equal(polylines.length, 5, "2 sobras + porteira + 2 bolhas");
   const sobras = polylines.filter((e) => !e.prims[0].closed);
@@ -2462,9 +2525,9 @@ test("cerca CadSuite: padrao porteira (POR) com 2 batentes, sobras e anotacoes",
   assert.equal(porteira.prims[0].lt, "CONTINUOUS");
   const diag = res.entidades.filter((e) => e.tipo === "LINE" && e.prims[0].pts[0][0] === 3 && e.prims[0].pts[1][0] === 7);
   assert.equal(diag.length, 1);
-  const texts = res.entidades.filter((e) => e.tipo === "TEXT").map((e) => e.prims[0].txt);
-  assert.ok(texts.includes("10 FF") && texts.includes("6 FL"));
-  assert.equal(texts.filter((t) => t === "ATR-CERCA-POR").length, 2);
+  const texts = res.entidades.filter((e) => e.tipo === "MTEXT").map((e) => e.prims[0].txt);
+  assert.equal(texts.length, 2, "uma anotacao por batente");
+  assert.ok(texts.includes("ATR-CERCA-POR\n10 FF") && texts.includes("ATR-CERCA-POR\n6 FL"));
   const sec = res.entidades.filter((e) => e.tipo === "INSERT" && e.bloco === "SECC_CERCA");
   assert.ok(Math.abs(sec[0].insercao[0] - 3) < 1e-3 && Math.abs(sec[1].insercao[0] - 7) < 1e-3);
   const atr = res.entidades.filter((e) => e.tipo === "INSERT" && e.bloco === "ATR_I");
@@ -2522,8 +2585,29 @@ test("cerca CadSuite: DXF com camada 06- CERCADO/CERCA, blocos SECC_CERCA/ATR_I 
   const cercaPoly = back.desenho.find((e) => e.tipo === "LWPOLYLINE" && e.camada === "06- CERCADO" && !e.prims.find((p) => p.t === "poly" && p.closed));
   assert.ok(cercaPoly, "polilinha da cerca relida");
   assert.ok(cercaPoly.prims.some((p) => p.lt === "CERCA" && p.ltS === 2.5));
-  assert.ok(back.desenho.some((e) => e.tipo === "MTEXT" && /ATR-CERCA-TR/.test((e.prims || []).map((p) => p.txt).join(" "))));
+  const anotCerca = back.desenho.find((e) => e.tipo === "MTEXT" && (e.prims || []).some((p) => /ATR-CERCA-TR/.test(p.txt || "")));
+  assert.ok(anotCerca && anotCerca.prims.some((p) => /ATR-CERCA-TR/.test(p.txt) && /10 FF/.test(p.txt)), "anotacao da cerca unica com as duas linhas");
+  const primsCercaTxt = back.desenho.flatMap((e) => (e.prims || []).filter((p) => p.t === "text" && /(ATR-CERCA-TR|10 FF)/.test(String(p.txt || ""))));
+  assert.equal(primsCercaTxt.length, 1, "nao exporta dois textos separados");
+  assert.equal(primsCercaTxt[0].txt, "ATR-CERCA-TR\n10 FF");
   assert.equal(diagnosticoDxf(out).naoSuportadas.length, 0);
+});
+
+test("DXF: anotacao de cerca antiga em dois textos sai como um unico MTEXT", () => {
+  const prBase = { t: "text", p: [10, 12.35], h: 1.3, rot: 0, txt: "ATR-CERCA-TR", halign: "center", valign: "middle", style: "CADSUITE", aci: 252, lt: "CONTINUOUS", ltS: 1 };
+  const prBaixo = Object.assign({}, prBase, { p: [10, 10.6], txt: "6 FF" });
+  const entBase = { tipo: "TEXT", camada: "06- CERCADO", usuario: true, origemUsuario: "cerca", uid: "t1", prims: [prBase], cercaAnot: { grupo: "g1", papel: "texto", caixa: { centroY: 999 } } };
+  const entBaixo = Object.assign({}, entBase, { uid: "t2", prims: [prBaixo] });
+  const out = escreverDxf({ postes: [], trechos: [], textos: [], desenho: [entBase, entBaixo], layouts: [] });
+  const relido = lerDxf(out, {});
+  const textos = relido.desenho.flatMap((e) => (e.prims || []).filter((p) => p.t === "text"));
+  assert.equal(textos.length, 1, "dois textos antigos viram um unico MTEXT");
+  assert.equal(textos[0].txt, "ATR-CERCA-TR\n6 FF");
+  assert.equal(textos[0].halign, "center");
+  assert.equal(textos[0].valign, "middle");
+  assert.equal(textos[0].attach, 5);
+  assert.ok(Math.abs(textos[0].p[0] - 10) < 1e-3 && Math.abs(textos[0].p[1] - 11.475) < 1e-3, "centro vertical entre as duas linhas");
+  assert.match(out, /\n44\n0\.81\n/);
 });
 
 test("cerca CadSuite: mover anotacao arrasta bolha+textos e recalcula a guia com ancora fixa", () => {
@@ -2538,7 +2622,7 @@ test("cerca CadSuite: mover anotacao arrasta bolha+textos e recalcula a guia com
   const verificaGrupo = (res, idxMembro) => {
     const ents = res.entidades;
     const idxs = grupoAnotacaoCerca(ents, idxMembro);
-    assert.equal(idxs.length, 4, "bolha + guia + 2 textos");
+    assert.equal(idxs.length, 3, "bolha + guia + texto unico");
     const originais = idxs.map((i) => ents[i]);
     const bolha0 = originais.find((e) => e.cercaAnot.papel === "bolha");
     const guia0 = originais.find((e) => e.cercaAnot.papel === "guia");
@@ -3683,13 +3767,23 @@ test("DXF: TEXT vira MTEXT auto (boxW 0) e mantem alinhamento/rotacao", () => {
   assert.ok(doText, "TEXT presente");
   assert.equal(doText.mtext, true, "TEXT convertido para MTEXT");
   assert.equal(doText.boxW, 0, "largura automatica (régua) para MTEXT convertido");
-  assert.equal(doText.attach, 1);
+  assert.equal(doText.attach, 5, "TEXT centralizado vira MTEXT centro/meio (attach 5)");
   assert.equal(doText.valign, "middle", "alinhamento vertical convertido");
   assert.equal(doText.halign, "center", "alinhamento horizontal mantido");
   assert.equal(doText.rot, 30, "rotacao preservada");
   const doMtext = textos.find((t) => t.txt && t.txt.includes("LINHA 1"));
   assert.ok(doMtext && doMtext.mtext, "MTEXT original continua MTEXT");
   assert.equal(doMtext.boxW, 20, "MTEXT original mantem a largura da caixa");
+  // Exportar preserva o attach derivado do alinhamento (nao vira topo/esquerda).
+  const projTxt = analisar({ dxf, xlsx: null, opcoes: {} });
+  const outTxt = escreverDxf(projTxt);
+  const relido = lerDxf(outTxt, {});
+  const prTxt = relido.desenho.flatMap((e) => e.prims || []).find((q) => q.t === "text" && q.txt === "POSTE 12");
+  assert.ok(prTxt, "TEXT exportado presente");
+  assert.equal(prTxt.attach, 5, "center/middle preservado como attach 5 no DXF");
+  assert.equal(prTxt.halign, "center");
+  assert.equal(prTxt.valign, "middle");
+  assert.equal(prTxt.rot, 30);
 });
 
 test("DXF: entidades de papel em ENTITIES (67=1) entram no layout certo e layouts vazios existem", () => {
