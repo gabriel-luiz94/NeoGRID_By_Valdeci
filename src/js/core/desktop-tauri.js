@@ -145,6 +145,7 @@ import { listen } from '../../vendor/tauri/event.js';
       eprojectConvertDwg: (path) => invoke('eproject_convert_dwg', { path: path || '' }),
       eprojectExportDwg: (dxf) => invoke('eproject_export_dwg', { dxf: dxf == null ? '' : String(dxf) }),
       eprojectCadProbe: (path) => invoke('eproject_cad_probe', { path: path || '' }),
+      eprojectVerificarExport: (dxf) => invoke('eproject_verificar_export', { dxf: dxf == null ? '' : String(dxf) }),
       eprojectSaveText: (path, content) => invoke('eproject_save_text', {
         path: path || '',
         content: content == null ? '' : String(content),
@@ -160,6 +161,17 @@ import { listen } from '../../vendor/tauri/event.js';
         url: url || '',
         headers: headers || null,
         body: body == null ? '' : String(body),
+        timeoutMs: timeoutMs || null,
+      }),
+      eprojectHttpGet: (url, headers, timeoutMs) => invoke('eproject_http_get', {
+        url: url || '',
+        headers: headers || null,
+        timeoutMs: timeoutMs || null,
+      }),
+      eprojectHttpPostRaw: (url, headers, bodyBase64, timeoutMs) => invoke('eproject_http_post_raw', {
+        url: url || '',
+        headers: headers || null,
+        bodyBase64: bodyBase64 == null ? '' : String(bodyBase64),
         timeoutMs: timeoutMs || null,
       }),
       eprojectMcpStdio: (command, args, env, messages, timeoutMs) => invoke('eproject_mcp_stdio', {

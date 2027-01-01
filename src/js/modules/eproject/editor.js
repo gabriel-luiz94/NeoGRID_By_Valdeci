@@ -139,10 +139,15 @@ export function executar(desc, fn, ctx) {
   // snapshot novo e comparar com o anterior.
   const ed = S.editor;
   const anterior = ed.historico[ed.histIdx] ? ed.historico[ed.histIdx].snap : null;
+  const emLoteIA = !!(ed.transacao && ed.transacao.loteIA);
   const r = fn();
   sincronizarAncoragensBT(S.projeto);
   const snap = snapshotEditavel(S.projeto);
   if (anterior && snapshotsIguais(anterior, snap)) return r;
+  if (emLoteIA) {
+    if (ctx && ctx.after) ctx.after();
+    return r;
+  }
   pushHistorico(desc, snap);
   registrar(desc);
   if (ctx && ctx.after) ctx.after();
@@ -208,6 +213,33 @@ export function cancelarTransacao(ctx) {
   restaurarEditavel(S.projeto, ed.transacao.antes);
   ed.transacao = null;
   if (ctx && ctx.after) ctx.after();
+}
+
+/* Lote de edicoes da IA: todas as chamadas dentro do lote usam um unico
+   snapshot de historico, permitindo desfazer a resposta inteira em um passo. */
+export function iniciarLoteIA() {
+  if (!S.projeto) return false;
+  iniciarTransacao();
+  if (S.editor.transacao) S.editor.transacao.loteIA = true;
+  return !!S.editor.transacao;
+}
+export function finalizarLoteIA(desc, ctx) {
+  const ed = S.editor;
+  if (!ed.transacao || !ed.transacao.loteIA) return false;
+  const antes = ed.transacao.antes;
+  sincronizarAncoragensBT(S.projeto);
+  const snap = snapshotEditavel(S.projeto);
+  ed.transacao = null;
+  if (snapshotsIguais(antes, snap)) return false;
+  pushHistorico(desc, snap);
+  registrar(desc);
+  if (ctx && ctx.after) ctx.after();
+  return true;
+}
+export function cancelarLoteIA(ctx) {
+  if (!S.editor.transacao || !S.editor.transacao.loteIA) return false;
+  cancelarTransacao(ctx);
+  return true;
 }
 
 export function proximoNumero() {

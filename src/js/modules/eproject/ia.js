@@ -4,10 +4,30 @@ import { $ } from "../../core/dom.js";
 import { S, acharPoste } from "./estado.js";
 import { toast } from "../../ui/toast.js";
 import { descricaoFinal } from "./catalogo.js";
-import { revalidarEstruturas, resumo } from "./analise.js";
+import { revalidarEstruturas, resumo, projetoParaJson, projetoDeJson, analisar } from "./analise.js";
+import { escreverDxf, lerDxf, auditarTextoDxf } from "./dxf.js";
 import * as editor from "./editor.js";
 import { ESTRUTURAS } from "./estruturas-catalogo.js";
 import { sincronizarAncoragensBT } from "./ancoragem.js";
+import {
+  PROVEDORES_IA, provedorInfo, normalizarBaseUrl, urlChatProvedor, urlModelosProvedor,
+  cabecalhosProvedorIA, modeloSuportaImagem, modelosFallback, parsearListaModelos,
+  montarCorpoChatIA, interpretarRespostaChatIA, resumirErroHttpIA,
+} from "./ia-provedores.js";
+import {
+  corrigirTranscricaoTecnica, iniciarCapturaVoz, bufferParaBase64,
+  montarMultipartWhisper, GLOSSARIO_VOZ,
+} from "./voz.js";
+import { buscarEntidadesProjeto } from "./ia-consulta.js";
+import {
+  definirCamada, renomearCamada, moverParaCamada, definirEstiloTexto,
+  inserirBlocoProjeto, listarBlocosIA,
+} from "./ia-cad.js";
+import { listarBlocosDoProjeto, instanciarBlocoDoProjeto } from "./blocos-projeto.js";
+import BLOCOS_CADSUITE from "./blocos-template.js";
+import { revisarProjeto } from "./revisor.js";
+import { AGENTES_IA, infoAgenteIA, detectarAgenteIA, filtrarFerramentasAgente } from "./ia-agentes.js";
+import { buscarConhecimento, documentosDoProjeto } from "./ia-conhecimento.js";
 
 /* --------------------------------------------------- utilidades MCP (puras) */
 function separarLinhaComando(s) {
@@ -183,17 +203,172 @@ const PROMPT_IA = "Você é um AGENTE AUTÔNOMO do NeoCAD do NeoGrid (eProject -
   "Ao trocar estruturas: para poste Instalar/Substituir use estruturas_instalar; Manter usa estruturas_manter; Remover usa estruturas_remover; " +
   "o campo 'estruturas' substitui a lista principal conforme a operação atual. " +
   "Regra do projeto: condutor sem equivalência exata no catálogo mantém a anotação original do eProject; não invente aproximações. " +
+  "Para consultas por proximidade, área, camada ou características use buscar_entidades; para destacar o resultado use selecionar_por_criterio. " +
+  "Quando houver uma captura da tela atual, use os metadados da viewport para relacionar a imagem com as coordenadas do projeto. " +
+  "As alterações de uma resposta são agrupadas em um único undo e auditadas ao final; se a auditoria falhar, são revertidas automaticamente. " +
+  "Se o modo de prévia/dry-run estiver ativo, as ferramentas rodam em uma cópia do projeto: apresente o resultado como prévia e aguarde a aprovação do usuário antes de dizer que foi aplicado. " +
   "Depois de executar, diga em uma frase objetiva o que foi feito.";
 const MCP_PROTO = "2025-03-26";
 const WS_KEY_IA = "eproject:ia_config";
+const FERRAMENTAS_MUTANTES = new Set([
+  "criar_poste", "remover_postes", "mover_postes", "criar_cabo", "remover_cabos",
+  "criar_texto", "atualizar_texto", "remover_textos", "criar_entidade", "remover_entidades_desenho",
+  "remover_selecao", "aplicar_estruturas_sugeridas", "atualizar_poste", "atualizar_postes",
+  "atualizar_cabo", "padronizar_projeto", "organizar_anotacoes",
+  "definir_camada", "renomear_camada", "mover_para_camada", "definir_estilo_texto", "inserir_bloco",
+]);
+const FERRAMENTAS_SELECAO_IA = new Set(["selecionar_postes", "selecionar_cabos", "selecionar_por_criterio", "limpar_selecao"]);
+const PLAYBOOKS_IA = [
+  { id: "revisao_autonoma", nome: "Revisão autônoma do projeto", prompt: "Execute a revisão autônoma do projeto usando a ferramenta revisar_projeto. Analise os achados, explique os críticos e avisos e proponha correções objetivas. Não aplique alterações sem minha confirmação; as correções deverão passar pela prévia." },
+  { id: "revisao", nome: "Revisar pendências do projeto", prompt: "Faça uma revisão completa do projeto: resumo, pendências, postes, cabos e possíveis inconsistências espaciais. Não altere nada nesta etapa. Ao final, liste as prioridades." },
+  { id: "padronizar", nome: "Padronizar projeto", prompt: "Padronize o projeto (cabos, estruturas, anotações e blocos) usando o perfil global. Mostre o que será alterado antes de aplicar." },
+  { id: "anotacoes", nome: "Conferir e organizar anotações", prompt: "Conferir sobreposições e organização das anotações de postes e cabos. Proponha e organize as anotações necessárias." },
+  { id: "relatorio", nome: "Relatório de postes e cabos", prompt: "Gere um relatório objetivo dos postes e cabos do projeto, agrupando por operação, tipo e rede, e destaque os pontos de atenção." },
+  { id: "exportacao", nome: "Verificar exportação DXF", prompt: "Verifique a exportação DXF do projeto com a ferramenta verificar_exportacao, confira a auditoria e mostre a prévia visual, se disponível." },
+  { id: "camadas", nome: "Revisar camadas e blocos", prompt: "Liste as camadas e os blocos do projeto, aponte inconsistências e proponha ajustes de camadas, estilos e blocos sem alterar nada ainda." },
+  { id: "conhecimento", nome: "Consultar base de conhecimento", prompt: "Use buscar_conhecimento para responder com base nos documentos, projetos anteriores, catálogo, blocos e correções aprovadas. Cite as fontes dos trechos usados." },
+];
 
 function editarIA(desc, fn) {
+  // A primeira edicao de uma resposta abre um lote: todas as ferramentas
+  // entram em um unico passo de undo/redo e podem ser auditadas/revertidas.
+  if (S.ia.enviando && !S.ia.simulando && ctx.iniciarLoteIA && !S.ia.loteAberto) {
+    S.ia.loteAberto = !!ctx.iniciarLoteIA();
+    S.ia.auditoriaAntes = null;
+    if (S.ia.loteAberto && ctx.auditarIA) {
+      try { S.ia.auditoriaAntes = ctx.auditarIA(); } catch (e) { S.ia.auditoriaAntes = null; }
+    }
+  }
   if (ctx.executarEdicao) return ctx.executarEdicao(desc, fn);
   const r = fn();
   if (S.projeto) revalidarEstruturas(S.projeto);
   ctx.renderTudo(); ctx.draw();
   return r;
 }
+/* Previa (dry-run): executa as ferramentas em uma copia do projeto e depois
+   restaura o projeto real. As acoes simuladas ficam num plano para aprovar. */
+function iniciarSimulacaoPreviaIA() {
+  if (S.ia.simulando || !S.projeto) return false;
+  let clone = null;
+  try { clone = projetoDeJson(JSON.stringify(projetoParaJson(S.projeto))); }
+  catch (e) { try { clone = JSON.parse(JSON.stringify(S.projeto)); } catch (x) { clone = null; } }
+  if (!clone) return false;
+  const ed = S.editor || {};
+  S.ia.simulacao = {
+    projeto: S.projeto,
+    selecionado: S.selecionado,
+    editor: Object.assign({}, ed),
+    selecionados: new Set(ed.selecionados || []),
+    layersOcultas: new Set(ed.layersOcultas || []),
+    cercaSel: Array.isArray(ed.cercaSel) ? ed.cercaSel.slice() : ed.cercaSel,
+    calculo: S.calculo,
+    acoes: [],
+  };
+  S.projeto = clone;
+  S.editor.historico = [];
+  S.editor.histIdx = -1;
+  S.editor.transacao = null;
+  S.editor.selecionados = new Set();
+  S.editor.cercaSel = [];
+  S.editor.dxfSel = null;
+  S.editor.textoSelecionado = null;
+  S.ia.simulando = true;
+  return true;
+}
+function restaurarSimulacaoPreviaIA() {
+  if (!S.ia.simulando || !S.ia.simulacao) return;
+  const b = S.ia.simulacao;
+  S.projeto = b.projeto;
+  S.selecionado = b.selecionado;
+  if (b.editor) Object.assign(S.editor, b.editor);
+  S.editor.selecionados = b.selecionados;
+  S.editor.layersOcultas = b.layersOcultas;
+  S.editor.cercaSel = b.cercaSel;
+  if (b.calculo !== undefined) S.calculo = b.calculo;
+  S.ia.simulando = false;
+  try { if (ctx.renderTudo) ctx.renderTudo(); if (ctx.draw) ctx.draw(); } catch (e) { /* */ }
+}
+function esconderPlanoIA() {
+  const bar = $("#epIaPlano");
+  if (bar) bar.style.display = "none";
+}
+function mostrarPlanoIA(desc, acoes) {
+  const bar = $("#epIaPlano");
+  if (!bar) return;
+  const txt = $("#epIaPlanoTexto");
+  if (txt) {
+    const nomes = {};
+    for (const a of acoes) nomes[a.nome] = (nomes[a.nome] || 0) + 1;
+    const resumo = Object.entries(nomes).map(([n, q]) => q > 1 ? `${n}×${q}` : n).join(", ");
+    txt.textContent = `Prévia: ${acoes.length} ação(ões) simuladas (${resumo}). Nenhuma alteração foi aplicada ainda.`;
+  }
+  bar.style.display = "flex";
+  bar.title = desc || "";
+}
+function fecharPlanoPendenteIA(descricaoLog) {
+  S.ia.planoPendente = null;
+  esconderPlanoIA();
+  if (descricaoLog) { try { msgIA("tool", descricaoLog); } catch (e) { /* */ } }
+}
+function cancelarPlanoIA() {
+  if (!S.ia.planoPendente) { esconderPlanoIA(); return; }
+  fecharPlanoPendenteIA("Prévia cancelada. Nenhuma alteração foi aplicada.");
+  toast.info("Prévia", "Plano cancelado; nenhuma alteração foi aplicada.");
+}
+async function aplicarPlanoIA() {
+  const plano = S.ia.planoPendente;
+  if (!plano || S.ia.enviando) return;
+  S.ia.planoPendente = null;
+  esconderPlanoIA();
+  if ($("#epIaPlanoAplicar")) $("#epIaPlanoAplicar").disabled = true;
+  if ($("#epIaPlanoCancelar")) $("#epIaPlanoCancelar").disabled = true;
+  S.ia.enviando = true;
+  S.ia.loteAberto = false;
+  if ($("#epIaSend")) $("#epIaSend").disabled = true;
+  try {
+    let antesAudit = null;
+    try { antesAudit = ctx.auditarIA ? ctx.auditarIA() : null; } catch (e) { antesAudit = null; }
+    S.ia.loteAberto = !!(ctx.iniciarLoteIA && ctx.iniciarLoteIA());
+    for (const acao of plano.acoes || []) {
+      let res = "";
+      try { res = await iaExecutarFerramenta(acao.nome, acao.args || {}); }
+      catch (e) { res = respIA({ ok: false, erro: e.message || String(e) }); }
+      msgIA("tool", "⚙ " + acao.nome + ": " + String(res).slice(0, 1000));
+    }
+    if (S.ia.loteAberto) {
+      S.ia.loteAberto = false;
+      const alterou = !!(ctx.finalizarLoteIA && ctx.finalizarLoteIA(plano.desc || "IA: plano aprovado"));
+      if (alterou) {
+        let auditoria = null;
+        try { auditoria = ctx.auditarIA ? ctx.auditarIA() : null; } catch (e) { auditoria = null; }
+        const errosAntes = new Set((antesAudit && Array.isArray(antesAudit.erros)) ? antesAudit.erros : []);
+        const errosNovos = (auditoria && Array.isArray(auditoria.erros) ? auditoria.erros : []).filter((e) => !errosAntes.has(e));
+        if (auditoria && auditoria.ok === false && errosNovos.length) {
+          const erros = errosNovos.slice(0, 5).join("; ") || "erro desconhecido";
+          try { if (ctx.desfazer) ctx.desfazer(); } catch (e) { /* */ }
+          msgIA("error", "Plano revertido pela auditoria pós-edição: " + erros);
+          toast.error("Auditoria da IA", "O plano foi revertido: " + erros);
+        } else {
+          msgIA("tool", "Plano aplicado: " + (plano.acoes || []).length + " ação(ões).");
+          registrarCorrecaoAprovadaIA(plano.desc || "Plano da IA", plano.acoes || []);
+          mostrarRevisaoIA(plano.desc || "Plano da IA", auditoria);
+        }
+      }
+    }
+  } catch (e) {
+    if (S.ia.loteAberto) { S.ia.loteAberto = false; try { ctx.cancelarLoteIA && ctx.cancelarLoteIA(); } catch (x) { /* */ } }
+    msgIA("error", "Erro ao aplicar plano: " + (e.message || String(e)));
+    toast.error("Plano da IA", e.message || String(e));
+  } finally {
+    if (S.ia.loteAberto) { S.ia.loteAberto = false; try { ctx.cancelarLoteIA && ctx.cancelarLoteIA(); } catch (x) { /* */ } }
+    S.ia.enviando = false;
+    if ($("#epIaSend")) $("#epIaSend").disabled = false;
+    if ($("#epIaPlanoAplicar")) $("#epIaPlanoAplicar").disabled = false;
+    if ($("#epIaPlanoCancelar")) $("#epIaPlanoCancelar").disabled = false;
+    renderChatIA();
+  }
+}
+
 function resumoPosteIA(p) {
   return {
     id: p.id, numero: p.numero, x: p.x, y: p.y, operacao: p.operacao, tipo: p.tipo, altura: p.altura, esforco: p.esforcoTxt,
@@ -519,7 +694,45 @@ function ferramentasIA() {
     fn("remover_selecao", "REMOVE os elementos atualmente selecionados no desenho (postes, cabos)."),
     fn("listar_estruturas", "Lista os códigos de estruturas disponíveis no catálogo (com nome e contexto) para usar em estruturas/estruturas_instalar/etc.",
       { busca: { type: "string" }, limite: { type: "integer" } }),
-    fn("listar_camadas", "Lista camadas/layers disponíveis do desenho."),
+    fn("listar_camadas", "Lista camadas/layers disponíveis do desenho, com definições e contagem de uso."),
+    fn("definir_camada", "Cria ou atualiza uma camada: cor ACI, linetype, lineweight, plot, oculta, bloqueada e TrueColor. Use antes de mover elementos para a camada.",
+      { nome: { type: "string" }, cor: { type: "integer", description: "ACI 1-255" }, lt: { type: "string", description: "Linetype, ex.: CONTINUOUS, DASHED, CERTA" }, lw: { type: "integer", description: "Lineweight DXF (ex.: 25, 50)" }, plot: { type: "boolean" }, oculta: { type: "boolean" }, locked: { type: "boolean" }, trueColor: { type: "integer" }, flags: { type: "integer" } }, ["nome"]),
+    fn("renomear_camada", "Renomeia uma camada em todo o projeto, incluindo entidades, textos e blocos.",
+      { antiga: { type: "string" }, nova: { type: "string" } }, ["antiga", "nova"]),
+    fn("mover_para_camada", "Move entidades, textos e/ou desenho de uma camada para outra; deixe 'de' vazio ou '*' para mover por filtro complementar.",
+      { de: { type: "string" }, para: { type: "string" }, incluir_textos: { type: "boolean" }, incluir_desenho: { type: "boolean" }, incluir_blocos: { type: "boolean" } }, ["para"]),
+    fn("definir_estilo_texto", "Cria ou atualiza um estilo de texto (fonte, bigfont, altura, largura, obliquidade, flags).",
+      { nome: { type: "string" }, font: { type: "string" }, bigFont: { type: "string" }, height: { type: "number" }, widthFactor: { type: "number" }, oblique: { type: "number" }, flags: { type: "integer" } }, ["nome"]),
+    fn("listar_blocos", "Lista os blocos existentes no projeto (definições e INSERTs), com contagem de uso."),
+    fn("inserir_bloco", "Insere um bloco existente do projeto como INSERT no desenho na posição x,y, com escala, rotação e camada.",
+      { bloco: { type: "string" }, x: { type: "number" }, y: { type: "number" }, escala: { type: "number" }, rotacao: { type: "number" }, camada: { type: "string" } }, ["bloco", "x", "y"]),
+    fn("revisar_projeto", "Executa o agente revisor autônomo: retorna problemas críticos, avisos e sugestões com IDs e sugestões de correção. Não altera o projeto.",
+      { limite: { type: "integer", description: "Máximo de itens (padrão 150, máx 500)" } }),
+    fn("buscar_conhecimento", "Busca local (RAG) em documentos adicionados à base de conhecimento, no projeto atual, no catálogo de estruturas, nos blocos e nas correções aprovadas. Retorna trechos com fonte para responder com citações.",
+      { consulta: { type: "string", description: "Pergunta ou termos de busca" }, limite: { type: "integer", description: "Máximo de trechos (padrão 6, máx 30)" } }, ["consulta"]),
+    fn("listar_correcoes_aprovadas", "Lista as correções/planos aprovados anteriormente pela IA neste projeto.", { limite: { type: "integer" } }),
+    fn("buscar_entidades", "Consulta espacial: lista postes, cabos, textos e entidades do desenho dentro de uma região (retângulo minx/miny/maxx/maxy ou círculo centro+raio) e/ou por filtros de operação, rede, estrutura, camada, bloco, tipo ou texto. Use para achar elementos por proximidade, área, camada ou características.",
+      {
+        tipo: { type: "string", enum: ["todos", "postes", "cabos", "textos", "desenho"] },
+        regiao: { type: "object", description: "Retângulo {minx,miny,maxx,maxy} ou círculo {x,y,raio} em coordenadas do mundo", properties: { minx: { type: "number" }, miny: { type: "number" }, maxx: { type: "number" }, maxy: { type: "number" }, x: { type: "number" }, y: { type: "number" }, raio: { type: "number" } } },
+        centro: { type: "array", items: { type: "number" }, description: "[x,y] do centro para busca circular" },
+        raio: { type: "number", description: "Raio em metros (com centro)" },
+        operacao: { type: "string" }, rede: { type: "string", enum: ["MT", "BT"] },
+        estrutura: { type: "string" }, camada: { type: "string" }, bloco: { type: "string" },
+        tipo_entidade: { type: "string", description: "Para desenho: LINE, LWPOLYLINE, INSERT, MTEXT etc." },
+        tipo_poste: { type: "string", description: "Para postes: DT, Circular, Fibra etc." },
+        texto: { type: "string", description: "Busca textual em id, descrição, condutor, estruturas ou texto" },
+        limite: { type: "integer", description: "Máximo de itens por categoria (padrão 40, máx 200)" },
+      }),
+    fn("selecionar_por_criterio", "Seleciona no desenho os postes ou cabos que atendem aos mesmos filtros de buscar_entidades. Ex.: todos os postes Instalar com estrutura N3 dentro de uma região.",
+      {
+        tipo: { type: "string", enum: ["postes", "cabos"] },
+        regiao: { type: "object", properties: { minx: { type: "number" }, miny: { type: "number" }, maxx: { type: "number" }, maxy: { type: "number" }, x: { type: "number" }, y: { type: "number" }, raio: { type: "number" } } },
+        centro: { type: "array", items: { type: "number" } }, raio: { type: "number" },
+        operacao: { type: "string" }, rede: { type: "string", enum: ["MT", "BT"] },
+        estrutura: { type: "string" }, camada: { type: "string" }, tipo_poste: { type: "string" },
+        texto: { type: "string" }, limite: { type: "integer" },
+      }),
     fn("calcular_esforco", "Executa o cálculo de esforço no motor Rust. modo='auto' (padrão) calcula o poste selecionado/informado pelo vão dos vizinhos; modo='rede' calcula a rede toda.",
       { modo: { type: "string", enum: ["auto", "rede"] }, poste: { type: "string" } }),
     fn("limpar_calculo", "Limpa o resultado e a camada temporária do cálculo de esforço."),
@@ -531,13 +744,15 @@ function ferramentasIA() {
       { nome: { type: "string" } }, ["nome"]),
     fn("desfazer", "Desfaz a última alteração do histórico."),
     fn("refazer", "Refaz a última alteração desfeita."),
+    fn("verificar_exportacao", "Gera o DXF em memória, audita, reimporta e compara as contagens com o projeto; se o CadCraft local estiver disponível gera também uma prévia PNG. Não salva o arquivo final."),
     fn("exportar_dxf", "Gera o DXF final pronto para o CAD.", { caminho: { type: "string" } }),
     fn("salvar_json", "Salva o projeto normalizado em JSON.", { caminho: { type: "string" } }),
   ];
 }
 
-function msgIA(role, text) {
-  S.ia.msgs.push({ role, text });
+function msgIA(role, text, extras) {
+  const msg = Object.assign({ role, text }, extras && typeof extras === "object" ? extras : null);
+  S.ia.msgs.push(msg);
   renderChatIA();
 }
 function renderChatIA() {
@@ -547,7 +762,24 @@ function renderChatIA() {
   for (const m of S.ia.msgs) {
     const el = document.createElement("div");
     el.className = "ep-msg " + (m.role === "tool" ? "tool" : m.role === "error" ? "error" : m.role);
-    el.textContent = m.text;
+    if (m.text) {
+      const txt = document.createElement("div");
+      txt.textContent = m.text;
+      el.appendChild(txt);
+    }
+    if (Array.isArray(m.imagens) && m.imagens.length) {
+      const wrap = document.createElement("div");
+      wrap.className = "ep-msg-imgs";
+      for (const img of m.imagens) {
+        if (!img || !img.data) continue;
+        const im = document.createElement("img");
+        im.src = `data:${img.mime || "image/png"};base64,${img.data}`;
+        im.alt = img.name || "Imagem anexada";
+        im.title = img.name || "Imagem anexada";
+        wrap.appendChild(im);
+      }
+      el.appendChild(wrap);
+    }
     box.appendChild(el);
   }
   if (S.ia.enviando) {
@@ -557,6 +789,152 @@ function renderChatIA() {
     box.appendChild(el);
   }
   box.scrollTop = box.scrollHeight;
+}
+
+const MAX_IMAGENS_IA = 4;
+const MAX_IMAGEM_BYTES = 5 * 1024 * 1024;
+function lerArquivoComoDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result || ""));
+    fr.onerror = () => reject(fr.error || new Error("falha ao ler imagem"));
+    fr.readAsDataURL(file);
+  });
+}
+function renderAnexosIA() {
+  const box = $("#epIaAnexos");
+  if (!box) return;
+  const lista = Array.isArray(S.ia.anexos) ? S.ia.anexos : [];
+  box.innerHTML = "";
+  box.style.display = lista.length ? "flex" : "none";
+  for (const a of lista) {
+    const card = document.createElement("div");
+    card.className = "ep-ia-anexo";
+    const img = document.createElement("img");
+    img.src = `data:${a.mime};base64,${a.data}`;
+    img.alt = a.name || "Imagem";
+    const nome = document.createElement("div");
+    nome.className = "ep-ia-anexo-nome";
+    nome.textContent = a.name || "imagem";
+    const rem = document.createElement("button");
+    rem.type = "button";
+    rem.title = "Remover imagem";
+    rem.setAttribute("aria-label", "Remover imagem");
+    rem.textContent = "×";
+    rem.addEventListener("click", () => {
+      S.ia.anexos = (S.ia.anexos || []).filter((x) => x.id !== a.id);
+      renderAnexosIA();
+    });
+    card.append(img, nome, rem);
+    box.appendChild(card);
+  }
+}
+async function adicionarImagemIA(file, nome) {
+  if (!file) return false;
+  const tipo = String(file.type || "").toLowerCase();
+  const aceitos = ["image/png", "image/jpeg", "image/webp"];
+  let mime = tipo;
+  if (!mime) {
+    const ext = String(nome || file.name || "").toLowerCase();
+    if (/\.png$/.test(ext)) mime = "image/png";
+    else if (/\.jpe?g$/.test(ext)) mime = "image/jpeg";
+    else if (/\.webp$/.test(ext)) mime = "image/webp";
+  }
+  if (!aceitos.includes(mime)) {
+    toast.warning("Imagem", "Formato não suportado. Use PNG, JPEG ou WebP.");
+    return false;
+  }
+  if (Number(file.size) > MAX_IMAGEM_BYTES) {
+    toast.warning("Imagem", "Cada imagem pode ter no máximo 5 MB.");
+    return false;
+  }
+  S.ia.anexos = Array.isArray(S.ia.anexos) ? S.ia.anexos : [];
+  if (S.ia.anexos.length >= MAX_IMAGENS_IA) {
+    toast.warning("Imagem", `Limite de ${MAX_IMAGENS_IA} imagens por mensagem.`);
+    return false;
+  }
+  try {
+    const dataUrl = await lerArquivoComoDataUrl(file);
+    const i = dataUrl.indexOf(",");
+    if (i < 0) throw new Error("imagem inválida");
+    S.ia.anexos.push({
+      id: "img-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 7),
+      name: nome || file.name || "imagem", mime, data: dataUrl.slice(i + 1), size: Number(file.size) || 0,
+    });
+    renderAnexosIA();
+    return true;
+  } catch (e) {
+    toast.error("Imagem", e.message || String(e));
+    return false;
+  }
+}
+function adicionarAnexoDataUrlIA(dataUrl, nome, extras) {
+  const url = String(dataUrl || "");
+  const m = /^data:([^;,]+);base64,(.*)$/s.exec(url);
+  if (!m) { toast.warning("Imagem", "Captura inválida."); return false; }
+  const mime = m[1].toLowerCase();
+  if (!["image/png", "image/jpeg", "image/webp"].includes(mime)) {
+    toast.warning("Imagem", "Formato não suportado. Use PNG, JPEG ou WebP.");
+    return false;
+  }
+  const data = m[2];
+  const bytes = Math.floor(data.length * 3 / 4);
+  if (bytes > MAX_IMAGEM_BYTES) {
+    toast.warning("Imagem", "A imagem passou de 5 MB mesmo após a redução.");
+    return false;
+  }
+  S.ia.anexos = Array.isArray(S.ia.anexos) ? S.ia.anexos : [];
+  if (S.ia.anexos.length >= MAX_IMAGENS_IA) {
+    toast.warning("Imagem", `Limite de ${MAX_IMAGENS_IA} imagens por mensagem.`);
+    return false;
+  }
+  S.ia.anexos.push(Object.assign({
+    id: "img-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 7),
+    name: nome || "imagem", mime, data, size: bytes,
+  }, extras || {}));
+  renderAnexosIA();
+  return true;
+}
+function anexosDaMensagemIA() {
+  return (Array.isArray(S.ia.anexos) ? S.ia.anexos : []).map((a) => {
+    const out = { name: a.name, mime: a.mime, data: a.data };
+    if (a.metaTela) out.metaTela = a.metaTela;
+    return out;
+  });
+}
+function mensagemUsuarioComImagensIA(texto, imagens) {
+  const partes = [];
+  if (texto) partes.push({ type: "text", text: texto });
+  const capturas = (imagens || []).filter((i) => i && i.metaTela).map((i) => i.metaTela);
+  if (capturas.length) {
+    partes.push({ type: "text", text: "[Contexto da captura da tela atual — use para relacionar a imagem com o desenho] " + JSON.stringify(capturas[capturas.length - 1]) });
+  }
+  for (const img of imagens || []) partes.push({ type: "image", mime: img.mime, data: img.data, name: img.name });
+  return partes;
+}
+async function capturarTelaParaIA() {
+  if (!ctx.capturarTelaIA) {
+    toast.warning("Analisar tela", "Captura de tela indisponível neste ambiente.");
+    return;
+  }
+  try {
+    const r = await ctx.capturarTelaIA();
+    if (!r || !r.ok) {
+      toast.error("Analisar tela", (r && r.erro) || "Não foi possível capturar a tela.");
+      return;
+    }
+    const nome = "tela-atual." + (r.mime === "image/jpeg" ? "jpg" : "png");
+    const ok = adicionarAnexoDataUrlIA(r.dataUrl, nome, { metaTela: r.tela });
+    if (!ok) return;
+    const ta = $("#epIaInput");
+    if (ta && !ta.value.trim()) {
+      ta.value = "Analise a tela atual do desenho. Use os metadados da viewport para relacionar a imagem com as coordenadas do projeto.";
+    }
+    toast.success("Tela capturada", "Imagem e metadados da viewport anexados. Edite a pergunta ou envie.");
+    ta?.focus();
+  } catch (e) {
+    toast.error("Analisar tela", e.message || String(e));
+  }
 }
 function boasVindasIA() {
   return "Olá! Sou um agente do NeoCAD: posso analisar o DXF/XLSX do eProject, criar/alterar/remover postes, cabos, textos e geometria livre, trocar estruturas de qualquer poste (ou em lote), calcular esforço, padronizar, organizar anotações, selecionar/mover elementos, usar servidores MCP configurados e gerar DXF/JSON.\n\nExemplos: \"Crie um poste no centro da tela\", \"Crie um cabo MT entre P1 e P2\", \"Remova o poste P10\", \"Desenhe um círculo de raio 5 no centro\", \"Troque as estruturas dos postes P41, P42 e P50 para N3, N4\", \"Calcule o esforço do poste P2\". Use o microfone para ditar.";
@@ -597,17 +975,313 @@ function ponteDesktopIA() {
   } catch (e) { /* */ }
   return null;
 }
+const WS_KEY_CONHECIMENTO = "eproject:ia_conhecimento";
+function todosPlaybooksIA() {
+  const custom = (S.ia.cfg && Array.isArray(S.ia.cfg.playbooksCustom)) ? S.ia.cfg.playbooksCustom : [];
+  return PLAYBOOKS_IA.concat(custom.map((p, i) => ({
+    id: p.id || ("custom-" + i), nome: p.nome || ("Playbook " + (i + 1)), prompt: p.prompt || "", custom: true,
+  })));
+}
+function renderPlaybookOptionsIA() {
+  const sel = $("#epIaPlaybook");
+  if (!sel) return;
+  sel.innerHTML = "";
+  const o0 = document.createElement("option"); o0.value = ""; o0.textContent = "Escolher um playbook…";
+  sel.appendChild(o0);
+  for (const p of todosPlaybooksIA()) {
+    const opt = document.createElement("option");
+    opt.value = p.id; opt.textContent = p.nome + (p.custom ? " (personalizado)" : "");
+    sel.appendChild(opt);
+  }
+}
+function regrasTextoParaMapa(texto) {
+  const out = {};
+  for (const linha of String(texto || "").split(/\r?\n/)) {
+    const s = linha.trim();
+    if (!s || s.startsWith("#") || s.startsWith("//")) continue;
+    const m = /^([^:=]+)[:=](.*)$/.exec(s);
+    if (!m) continue;
+    const k = m[1].trim().toLowerCase().replace(/[\s\-]+/g, "_").normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
+    const v = m[2].trim();
+    if (k && v) out[k] = v;
+  }
+  return out;
+}
+function regrasEfetivasIA(cfg) {
+  return regrasTextoParaMapa(cfg && cfg.regrasProjeto);
+}
+function aplicarRegrasFerramentaIA(nome, entrada) {
+  const args = Object.assign({}, entrada || {});
+  const r = regrasEfetivasIA(S.ia.cfg || {});
+  if (nome === "criar_texto" && !args.layer && r.camada_texto) args.layer = r.camada_texto;
+  if (nome === "criar_poste") {
+    const op = String(args.operacao || "Instalar");
+    const semEstrutura = !args.estruturas && !args.estruturas_instalar && !args.estruturas_manter && !args.estruturas_remover;
+    if (semEstrutura) {
+      const tipo = String(args.tipo || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "_");
+      const especifica = r["estrutura_" + op.toLowerCase() + "_" + tipo] || r["estrutura_instalar_" + tipo];
+      if ((op === "Instalar" || op === "Substituir") && (especifica || r.estrutura_instalar)) args.estruturas_instalar = [especifica || r.estrutura_instalar];
+      else if (op === "Manter" && r.estrutura_manter) args.estruturas_manter = [r.estrutura_manter];
+      else if (op === "Remover" && r.estrutura_remover) args.estruturas_remover = [r.estrutura_remover];
+    }
+  }
+  return args;
+}
+function renderPerfisIA() {
+  const sel = $("#epIaPerfil");
+  if (!sel) return;
+  const cfg = S.ia.cfg || {};
+  const perfis = (cfg.perfis && typeof cfg.perfis === "object") ? cfg.perfis : {};
+  sel.innerHTML = "";
+  const o0 = document.createElement("option"); o0.value = ""; o0.textContent = "Sem perfil";
+  sel.appendChild(o0);
+  for (const nome of Object.keys(perfis).sort((a, b) => a.localeCompare(b))) {
+    const opt = document.createElement("option"); opt.value = nome; opt.textContent = nome;
+    sel.appendChild(opt);
+  }
+  sel.value = perfis[cfg.perfilAtivo] ? cfg.perfilAtivo : "";
+}
+function carregarPerfilIA(nome) {
+  const cfg = S.ia.cfg || {};
+  const p = cfg.perfis && cfg.perfis[nome];
+  if (!p) { cfg.perfilAtivo = ""; return; }
+  cfg.perfilAtivo = nome;
+  if ($("#epIAPreferencias")) $("#epIAPreferencias").value = p.preferencias || "";
+  if ($("#epIaRegras")) $("#epIaRegras").value = p.regras || "";
+  if ($("#epIaPerfilNome")) $("#epIaPerfilNome").value = nome;
+}
+async function salvarPerfilIA() {
+  const cfg = S.ia.cfg || (S.ia.cfg = {});
+  const sel = $("#epIaPerfil");
+  const nome = (($("#epIaPerfilNome") && $("#epIaPerfilNome").value) || (sel && sel.value) || "").trim();
+  if (!nome) { toast.warning("Perfis", "Informe o nome do perfil."); return; }
+  cfg.perfis = Object.assign({}, cfg.perfis || {});
+  cfg.perfis[nome] = {
+    preferencias: $("#epIAPreferencias") ? String($("#epIAPreferencias").value || "") : (cfg.preferencias || ""),
+    regras: $("#epIaRegras") ? String($("#epIaRegras").value || "") : (cfg.regrasProjeto || ""),
+  };
+  cfg.perfilAtivo = nome;
+  await salvarConfigIA(true);
+  cfg.perfilAtivo = nome;
+  await persistirConfigIA(cfg);
+  renderPerfisIA();
+  toast.success("Perfil salvo", `Perfil "${nome}" salvo com preferências e regras.`);
+}
+async function excluirPerfilIA() {
+  const cfg = S.ia.cfg || {};
+  const nome = ($("#epIaPerfil") && $("#epIaPerfil").value) || cfg.perfilAtivo || "";
+  if (!nome || !cfg.perfis || !cfg.perfis[nome]) { toast.info("Perfis", "Nenhum perfil selecionado para excluir."); return; }
+  cfg.perfis = Object.assign({}, cfg.perfis);
+  delete cfg.perfis[nome];
+  if (cfg.perfilAtivo === nome) cfg.perfilAtivo = "";
+  await salvarConfigIA(true);
+  if (cfg.perfilAtivo === nome) cfg.perfilAtivo = "";
+  await persistirConfigIA(cfg);
+  renderPerfisIA();
+  toast.info("Perfis", `Perfil "${nome}" excluído.`);
+}
+function registrarCorrecaoAprovadaIA(descricao, acoes) {
+  if (!descricao) return;
+  const cfg = S.ia.cfg || (S.ia.cfg = {});
+  const arr = Array.isArray(cfg.correcoesAprovadas) ? cfg.correcoesAprovadas.slice() : [];
+  const nomes = Array.from(new Set((acoes || []).map((a) => typeof a === "string" ? a : (a && a.nome) || "").filter(Boolean))).slice(0, 10);
+  arr.unshift({ quando: new Date().toISOString(), descricao: String(descricao).slice(0, 160), acoes: nomes });
+  cfg.correcoesAprovadas = arr.slice(0, 40);
+  try { localStorage.setItem(LS.ia, JSON.stringify(cfg)); } catch (e) { /* */ }
+  try { void persistirConfigIA(cfg); } catch (e) { /* */ }
+}
+function docsConhecimentoIA() {
+  const docs = (Array.isArray(S.ia.conhecimento) ? S.ia.conhecimento : []).map((d) => ({
+    nome: d.nome || "documento", tipo: d.tipo || "documento", texto: d.texto || "",
+  }));
+  if (S.projeto) {
+    let blocos = [];
+    try { blocos = listarBlocosIA(S.projeto, listarBlocosDoProjeto); } catch (e) { blocos = []; }
+    try { blocos = blocos.concat(Object.keys(BLOCOS_CADSUITE || {}).map((nome) => ({ nome, origem: "biblioteca CadSuite", usos: 0 }))); } catch (e) { /* */ }
+    docs.push(...documentosDoProjeto(S.projeto, ESTRUTURAS, blocos));
+  }
+  // Outras abas abertas funcionam como historico de projetos para consulta.
+  for (const tab of (Array.isArray(S.projetos) ? S.projetos : [])) {
+    if (!tab || !tab.projeto || tab.projeto === S.projeto) continue;
+    const nomeAba = tab.nome || tab.id || "Projeto";
+    for (const d of documentosDoProjeto(tab.projeto, ESTRUTURAS, [])) {
+      docs.push({ nome: "Aba " + nomeAba + " — " + d.nome, tipo: "projeto_anterior", texto: d.texto });
+    }
+  }
+  for (const c of (S.ia.cfg && Array.isArray(S.ia.cfg.correcoesAprovadas) ? S.ia.cfg.correcoesAprovadas : [])) {
+    docs.push({ nome: "Correção aprovada", tipo: "correcao", texto: `${c.descricao || ""} — ações: ${(c.acoes || []).join(", ")} (${c.quando || ""})` });
+  }
+  return docs;
+}
+function buscarConhecimentoIA(consulta, limite) {
+  return buscarConhecimento(docsConhecimentoIA(), consulta, { limite: limite || 6 });
+}
+function persistirConhecimentoIA() {
+  const dados = JSON.stringify(Array.isArray(S.ia.conhecimento) ? S.ia.conhecimento : []);
+  const desktop = ponteDesktopIA();
+  if (desktop && typeof desktop.wsPut === "function") {
+    try { return Promise.resolve(desktop.wsPut(WS_KEY_CONHECIMENTO, dados)).then((r) => r !== false).catch(() => false); } catch (e) { /* */ }
+  }
+  try { localStorage.setItem(WS_KEY_CONHECIMENTO, dados); return Promise.resolve(true); } catch (e) { return Promise.resolve(false); }
+}
+async function carregarConhecimentoIA() {
+  const desktop = ponteDesktopIA();
+  let salvo = "";
+  try {
+    if (desktop && typeof desktop.wsGet === "function") salvo = (await desktop.wsGet(WS_KEY_CONHECIMENTO)) || "";
+    else salvo = localStorage.getItem(WS_KEY_CONHECIMENTO) || "";
+  } catch (e) { salvo = ""; }
+  if (salvo) {
+    try {
+      const arr = JSON.parse(salvo);
+      if (Array.isArray(arr)) S.ia.conhecimento = arr.filter((d) => d && typeof d === "object" && d.texto);
+    } catch (e) { /* */ }
+  }
+  renderConhecimentoIA();
+}
+function renderConhecimentoIA() {
+  const box = $("#epIaConhecimentoLista");
+  if (!box) return;
+  const docs = Array.isArray(S.ia.conhecimento) ? S.ia.conhecimento : [];
+  if (!docs.length) { box.textContent = "Nenhum documento na base de conhecimento."; box.className = "ep-ia-mcp-status"; return; }
+  box.className = "ep-ia-mcp-status";
+  box.innerHTML = "";
+  for (const d of docs) {
+    const line = document.createElement("div");
+    line.style.display = "flex"; line.style.alignItems = "center"; line.style.gap = "6px"; line.style.marginTop = "3px";
+    const nome = document.createElement("span");
+    nome.style.flex = "1 1 auto"; nome.style.minWidth = "0"; nome.style.overflow = "hidden"; nome.style.textOverflow = "ellipsis"; nome.style.whiteSpace = "nowrap";
+    nome.textContent = `${d.nome || "documento"} (${Math.max(0, Math.round((Number(d.tamanho) || String(d.texto || "").length) / 1024))} KB)`;
+    nome.title = d.nome || "";
+    const rem = document.createElement("button");
+    rem.type = "button"; rem.className = "ep-btn small"; rem.textContent = "Remover";
+    rem.addEventListener("click", () => {
+      S.ia.conhecimento = (S.ia.conhecimento || []).filter((x) => x !== d);
+      void persistirConhecimentoIA(); renderConhecimentoIA();
+    });
+    line.append(nome, rem);
+    box.appendChild(line);
+  }
+}
+async function adicionarConhecimentoArquivo(file) {
+  if (!file) return;
+  if (Number(file.size) > 2 * 1024 * 1024) { toast.warning("Conhecimento", `Arquivo muito grande: ${file.name || "documento"} (máx. 2 MB).`); return; }
+  try {
+    const texto = await new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result || ""));
+      fr.onerror = () => reject(fr.error || new Error("falha ao ler arquivo"));
+      fr.readAsText(file);
+    });
+    if (!texto.trim()) { toast.warning("Conhecimento", `Arquivo vazio: ${file.name || "documento"}.`); return; }
+    S.ia.conhecimento = Array.isArray(S.ia.conhecimento) ? S.ia.conhecimento : [];
+    S.ia.conhecimento.push({
+      id: "doc-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 7),
+      nome: file.name || "documento", tipo: "documento", texto, tamanho: Number(file.size) || texto.length,
+      quando: new Date().toISOString(),
+    });
+    await persistirConhecimentoIA();
+    renderConhecimentoIA();
+    toast.success("Conhecimento", `Documento adicionado: ${file.name || "documento"}.`);
+  } catch (e) { toast.error("Conhecimento", e.message || String(e)); }
+}
+
+function provedorAtualIA(cfg = S.ia.cfg) {
+  const p = String((cfg && cfg.provider) || "opencode").trim().toLowerCase();
+  return PROVEDORES_IA[p] ? p : "opencode";
+}
+function chaveDoProvedorIA(cfg, provider) {
+  const p = provider || provedorAtualIA(cfg);
+  const c = cfg || {};
+  if (c.chaves && typeof c.chaves === "object" && typeof c.chaves[p] === "string" && c.chaves[p].trim()) return c.chaves[p].trim();
+  if (p === provedorAtualIA(c) && typeof c.apiKey === "string") return c.apiKey.trim();
+  return "";
+}
+function chaveSttIA(cfg) {
+  const c = cfg || S.ia.cfg || {};
+  if (typeof c.sttApiKey === "string" && c.sttApiKey.trim()) return c.sttApiKey.trim();
+  const p = provedorAtualIA(c);
+  const doProvedor = chaveDoProvedorIA(c, p);
+  if ((p === "openai" || p === "custom") && normalizarBaseUrl(c.baseUrl) === normalizarBaseUrl("https://api.openai.com/v1")) return doProvedor;
+  return "";
+}
+function modelosDoProvedor(provider) {
+  if (S.ia.modelosProvider === provider && Array.isArray(S.ia.modelos) && S.ia.modelos.length) return S.ia.modelos;
+  return modelosFallback(provider);
+}
+function statusConfigIA(texto, tipo) {
+  const el = $("#epIaCfgStatus");
+  if (!el) return;
+  el.textContent = texto || "";
+  el.className = "ep-ia-cfg-status" + (tipo ? " " + tipo : "");
+}
+function atualizarBadgeModeloIA() {
+  const cfg = S.ia.cfg || {};
+  const p = provedorAtualIA(cfg);
+  const info = provedorInfo(p);
+  if ($("#epIaModelBadge")) $("#epIaModelBadge").textContent = cfg.model ? "· " + info.nome + " · " + cfg.model : "· " + info.nome;
+}
+function preencherSelectModeloIA(provider, atual) {
+  const sel = $("#epIaModel");
+  if (!sel) return;
+  const modelos = modelosDoProvedor(provider);
+  const lista = modelos.slice();
+  if (atual && !lista.some((m) => m.id === atual)) lista.unshift({ id: atual, multimodal: modeloSuportaImagem(atual) });
+  sel.innerHTML = "";
+  for (const m of lista) {
+    const opt = document.createElement("option");
+    opt.value = m.id;
+    const marca = m.multimodal === true ? " · imagem" : m.multimodal === false ? " · texto" : "";
+    opt.textContent = m.id + marca;
+    sel.appendChild(opt);
+  }
+  if (atual && lista.some((m) => m.id === atual)) sel.value = atual;
+  else if (lista.length) sel.value = lista[0].id;
+}
 function preencherCamposConfigIA() {
   const cfg = S.ia.cfg || {};
-  if ($("#epIaKey")) $("#epIaKey").value = cfg.apiKey || "";
-  if ($("#epIaModel")) $("#epIaModel").value = cfg.model || "deepseek-v4.1-flash";
-  if ($("#epIaBase")) $("#epIaBase").value = cfg.baseUrl || "https://opencode.ai/inference/openai/v1";
+  const p = provedorAtualIA(cfg);
+  const info = provedorInfo(p);
+  const chave = chaveDoProvedorIA(cfg, p);
+  if ($("#epIaProvider")) $("#epIaProvider").value = p;
+  if ($("#epIaKey")) {
+    $("#epIaKey").value = chave;
+    $("#epIaKey").placeholder = "Cole a chave do " + info.nome;
+  }
+  if ($("#epIaBase")) {
+    const custom = p === "custom";
+    $("#epIaBase").value = cfg.baseUrl || (custom ? "" : info.baseUrl);
+    $("#epIaBase").readOnly = !custom;
+  }
+  if ($("#epIaProviderHint")) $("#epIaProviderHint").textContent = info.dica || "";
+  if ($("#epIaModelCustomWrap")) $("#epIaModelCustomWrap").style.display = p === "custom" ? "" : "none";
+  if ($("#epIaModelCustom")) $("#epIaModelCustom").value = cfg.model || "";
+  if ($("#epIaModel")) {
+    preencherSelectModeloIA(p, cfg.model || "");
+    const mostraSelect = p !== "custom";
+    $("#epIaModel").style.display = mostraSelect ? "" : "none";
+    if (mostraSelect && $("#epIaModel").value) cfg.model = $("#epIaModel").value;
+  }
+  const sttMode = cfg.sttMode === "whisper" ? "whisper" : "auto";
+  if ($("#epIaSttMode")) $("#epIaSttMode").value = sttMode;
+  if ($("#epIaSttFields")) $("#epIaSttFields").style.display = sttMode === "whisper" ? "flex" : "none";
+  if ($("#epIaSttBase")) $("#epIaSttBase").value = cfg.sttBaseUrl || "https://api.openai.com/v1";
+  if ($("#epIaSttModel")) $("#epIaSttModel").value = cfg.sttModel || "gpt-4o-mini-transcribe";
+  if ($("#epIaSttKey")) $("#epIaSttKey").value = cfg.sttApiKey || "";
+  if ($("#epIaPrevia")) $("#epIaPrevia").checked = cfg.previa !== false;
+  if ($("#epIAPreferencias")) $("#epIAPreferencias").value = cfg.preferencias || "";
+  if ($("#epIaAgente")) $("#epIaAgente").value = cfg.agente || "auto";
+  if ($("#epIaRegras")) $("#epIaRegras").value = cfg.regrasProjeto || "";
+  renderPerfisIA();
+  if ($("#epIaPerfilNome")) $("#epIaPerfilNome").value = cfg.perfilAtivo || "";
+  renderPlaybookOptionsIA();
+  renderConhecimentoIA();
   const mcpEl = $("#epIaMcp");
   if (mcpEl && (typeof document === "undefined" || document.activeElement !== mcpEl)) {
     const lista = Array.isArray(cfg.mcp) ? cfg.mcp : [];
     mcpEl.value = lista.length ? JSON.stringify(lista, null, 2) : "";
   }
-  if ($("#epIaModelBadge")) $("#epIaModelBadge").textContent = cfg.model ? "· " + cfg.model : "";
+  atualizarBadgeModeloIA();
 }
 async function persistirConfigIA(cfg) {
   const dados = JSON.stringify(cfg || {});
@@ -643,36 +1317,84 @@ async function carregarConfigIADisco() {
   let cfg = null;
   try { cfg = JSON.parse(salvo); } catch (e) { cfg = null; }
   if (!cfg || typeof cfg !== "object") return false;
+  const provider = cfg.provider && PROVEDORES_IA[cfg.provider] ? cfg.provider : "opencode";
+  const info = provedorInfo(provider);
+  const chaves = Object.assign({}, (cfg.chaves && typeof cfg.chaves === "object") ? cfg.chaves : {});
+  if (typeof cfg.apiKey === "string" && cfg.apiKey.trim() && !chaves[provider]) chaves[provider] = cfg.apiKey.trim();
+  const baseUrl = provider === "custom"
+    ? (typeof cfg.baseUrl === "string" ? cfg.baseUrl.trim() : "")
+    : ((typeof cfg.baseUrl === "string" && cfg.baseUrl.trim() && !cfg.provider) ? cfg.baseUrl.trim() : info.baseUrl);
   S.ia.cfg = Object.assign({}, S.ia.cfg, {
-    apiKey: typeof cfg.apiKey === "string" ? cfg.apiKey : "",
-    model: typeof cfg.model === "string" && cfg.model.trim() ? cfg.model.trim() : (S.ia.cfg.model || "deepseek-v4.1-flash"),
-    baseUrl: typeof cfg.baseUrl === "string" && cfg.baseUrl.trim() ? cfg.baseUrl.trim() : (S.ia.cfg.baseUrl || "https://opencode.ai/inference/openai/v1"),
+    provider,
+    chaves,
+    apiKey: typeof cfg.apiKey === "string" ? cfg.apiKey.trim() : "",
+    model: typeof cfg.model === "string" && cfg.model.trim() ? cfg.model.trim() : (modelosFallback(provider)[0] || {}).id || "",
+    baseUrl,
+    sttMode: cfg.sttMode === "whisper" ? "whisper" : "auto",
+    sttBaseUrl: typeof cfg.sttBaseUrl === "string" && cfg.sttBaseUrl.trim() ? cfg.sttBaseUrl.trim() : "https://api.openai.com/v1",
+    sttModel: typeof cfg.sttModel === "string" && cfg.sttModel.trim() ? cfg.sttModel.trim() : "gpt-4o-mini-transcribe",
+    sttApiKey: typeof cfg.sttApiKey === "string" ? cfg.sttApiKey : "",
+    previa: cfg.previa !== false,
+    preferencias: typeof cfg.preferencias === "string" ? cfg.preferencias : "",
+    agente: typeof cfg.agente === "string" && cfg.agente ? cfg.agente : "auto",
+    regrasProjeto: typeof cfg.regrasProjeto === "string" ? cfg.regrasProjeto : "",
+    perfis: (cfg.perfis && typeof cfg.perfis === "object" && !Array.isArray(cfg.perfis)) ? cfg.perfis : {},
+    perfilAtivo: typeof cfg.perfilAtivo === "string" ? cfg.perfilAtivo : "",
+    playbooksCustom: Array.isArray(cfg.playbooksCustom) ? cfg.playbooksCustom.filter((p) => p && p.nome && p.prompt) : [],
+    correcoesAprovadas: Array.isArray(cfg.correcoesAprovadas) ? cfg.correcoesAprovadas.slice(-40) : [],
     mcp: Array.isArray(cfg.mcp) ? normalizarConfigMcp(cfg.mcp) : [],
   });
+  S.ia.cfg.apiKey = chaveDoProvedorIA(S.ia.cfg, provider);
+  S.ia.modelos = modelosFallback(provider);
+  S.ia.modelosProvider = provider;
   S.ia.mcpDirty = true;
   try { localStorage.setItem(LS.ia, JSON.stringify(S.ia.cfg)); } catch (e) { /* */ }
   preencherCamposConfigIA();
   renderStatusMcp();
+  if (S.ia.cfg.apiKey) { atualizarModelosIA(true).catch(() => {}); }
   return true;
 }
-
+function coletarConfigIA() {
+  const cfg = S.ia.cfg || (S.ia.cfg = {});
+  const provider = $("#epIaProvider") ? $("#epIaProvider").value : provedorAtualIA(cfg);
+  const info = provedorInfo(provider);
+  const chave = $("#epIaKey") ? ($("#epIaKey").value || "").trim() : chaveDoProvedorIA(cfg, provider);
+  cfg.provider = provider;
+  cfg.chaves = Object.assign({}, cfg.chaves || {});
+  cfg.chaves[provider] = chave;
+  cfg.apiKey = chave;
+  const custom = provider === "custom";
+  const baseInformada = $("#epIaBase") ? ($("#epIaBase").value || "").trim() : "";
+  cfg.baseUrl = custom ? normalizarBaseUrl(baseInformada) : info.baseUrl;
+  const modeloSelect = $("#epIaModel") ? ($("#epIaModel").value || "").trim() : "";
+  const modeloCustom = $("#epIaModelCustom") ? ($("#epIaModelCustom").value || "").trim() : "";
+  cfg.model = custom ? modeloCustom : (modeloSelect || cfg.model || "");
+  cfg.sttMode = $("#epIaSttMode") && $("#epIaSttMode").value === "whisper" ? "whisper" : "auto";
+  cfg.sttBaseUrl = normalizarBaseUrl($("#epIaSttBase") ? $("#epIaSttBase").value : (cfg.sttBaseUrl || "https://api.openai.com/v1")) || "https://api.openai.com/v1";
+  cfg.sttModel = ($("#epIaSttModel") ? $("#epIaSttModel").value : (cfg.sttModel || "gpt-4o-mini-transcribe")).trim() || "gpt-4o-mini-transcribe";
+  cfg.sttApiKey = ($("#epIaSttKey") ? $("#epIaSttKey").value : (cfg.sttApiKey || "")).trim();
+  cfg.previa = $("#epIaPrevia") ? !!$("#epIaPrevia").checked : (cfg.previa !== false);
+  cfg.preferencias = $("#epIAPreferencias") ? String($("#epIAPreferencias").value || "") : String(cfg.preferencias || "");
+  cfg.agente = $("#epIaAgente") ? ($("#epIaAgente").value || "auto") : (cfg.agente || "auto");
+  cfg.regrasProjeto = $("#epIaRegras") ? String($("#epIaRegras").value || "") : String(cfg.regrasProjeto || "");
+  cfg.perfilAtivo = $("#epIaPerfil") ? String($("#epIaPerfil").value || "") : String(cfg.perfilAtivo || "");
+  return cfg;
+}
 async function salvarConfigIA(silencioso) {
-  if ($("#epIaKey")) S.ia.cfg.apiKey = ($("#epIaKey").value || "").trim();
-  if ($("#epIaModel")) S.ia.cfg.model = ($("#epIaModel").value || "deepseek-v4.1-flash").trim();
-  if ($("#epIaBase")) S.ia.cfg.baseUrl = ($("#epIaBase").value || "https://opencode.ai/inference/openai/v1").trim();
+  const cfg = coletarConfigIA();
   try {
-    S.ia.cfg.mcp = interpretarConfigMcp($("#epIaMcp") ? $("#epIaMcp").value : "");
+    cfg.mcp = interpretarConfigMcp($("#epIaMcp") ? $("#epIaMcp").value : "");
   } catch (e) {
     toast.error("MCP", e.message || String(e));
     return false;
   }
   S.ia.mcpDirty = true;
-  try { localStorage.setItem(LS.ia, JSON.stringify(S.ia.cfg)); } catch (e) { /* */ }
-  const salvoDisco = await persistirConfigIA(S.ia.cfg);
-  if ($("#epIaModelBadge")) $("#epIaModelBadge").textContent = S.ia.cfg.model ? "· " + S.ia.cfg.model : "";
+  try { localStorage.setItem(LS.ia, JSON.stringify(cfg)); } catch (e) { /* */ }
+  const salvoDisco = await persistirConfigIA(cfg);
+  atualizarBadgeModeloIA();
   renderStatusMcp();
   if (!silencioso) {
-    const n = (S.ia.cfg.mcp || []).length;
+    const n = (cfg.mcp || []).length;
     if (salvoDisco) {
       toast.success("Configuração da IA salva", (n ? `${n} servidor(es) MCP configurado(s)` : "Sem servidores MCP") + " · salva na máquina do usuário");
     } else {
@@ -681,7 +1403,6 @@ async function salvarConfigIA(silencioso) {
   }
   return salvoDisco;
 }
-
 async function postJsonIA(url, headers, body, timeoutMs) {
   if (window.desktop?.eprojectHttpPost) {
     const r = await window.desktop.eprojectHttpPost(url, headers, body, timeoutMs || 120000);
@@ -695,22 +1416,113 @@ async function postJsonIA(url, headers, body, timeoutMs) {
   try { resp.headers.forEach((v, k) => { hd[k.toLowerCase()] = v; }); } catch (e) { /* */ }
   return { ok: resp.ok, status: resp.status, text, headers: hd };
 }
+async function getHttpIA(url, headers, timeoutMs) {
+  if (window.desktop?.eprojectHttpGet) {
+    const r = await window.desktop.eprojectHttpGet(url, headers, timeoutMs || 60000);
+    if (!r) throw new Error("Sem resposta HTTP.");
+    if (r.error && !r.status) throw new Error(r.error);
+    return { ok: !!r.ok, status: r.status || 0, text: r.text || "", headers: r.headers || {} };
+  }
+  const resp = await fetch(url, { method: "GET", headers });
+  const text = await resp.text();
+  const hd = {};
+  try { resp.headers.forEach((v, k) => { hd[k.toLowerCase()] = v; }); } catch (e) { /* */ }
+  return { ok: resp.ok, status: resp.status, text, headers: hd };
+}
+async function postRawIA(url, headers, bodyBytes, timeoutMs) {
+  if (window.desktop?.eprojectHttpPostRaw) {
+    const r = await window.desktop.eprojectHttpPostRaw(url, headers, bufferParaBase64(bodyBytes), timeoutMs || 120000);
+    if (!r) throw new Error("Sem resposta HTTP.");
+    if (r.error && !r.status) throw new Error(r.error);
+    return { ok: !!r.ok, status: r.status || 0, text: r.text || "", headers: r.headers || {} };
+  }
+  const resp = await fetch(url, { method: "POST", headers, body: bodyBytes });
+  const text = await resp.text();
+  const hd = {};
+  try { resp.headers.forEach((v, k) => { hd[k.toLowerCase()] = v; }); } catch (e) { /* */ }
+  return { ok: resp.ok, status: resp.status, text, headers: hd };
+}
+
+async function atualizarModelosIA(silencioso) {
+  const cfg = S.ia.cfg || {};
+  const provider = provedorAtualIA(cfg);
+  const info = provedorInfo(provider);
+  const chave = $("#epIaKey") && document.activeElement === $("#epIaKey")
+    ? ($("#epIaKey").value || "").trim() : chaveDoProvedorIA(cfg, provider);
+  if (!chave) {
+    S.ia.modelos = modelosFallback(provider);
+    S.ia.modelosProvider = provider;
+    preencherCamposConfigIA();
+    statusConfigIA("Informe a API key para listar os modelos.", "err");
+    if (!silencioso) toast.warning("Modelos", "Informe a API key do provedor para buscar os modelos.");
+    return false;
+  }
+  const baseAtual = provider === "custom" && $("#epIaBase") ? normalizarBaseUrl($("#epIaBase").value) : info.baseUrl;
+  const url = urlModelosProvedor(provider, baseAtual);
+  if (!url) { statusConfigIA("Informe a Base URL.", "err"); return false; }
+  statusConfigIA("Buscando modelos...", "");
+  try {
+    const headers = cabecalhosProvedorIA(provider, baseAtual, chave, sessionIdIA());
+    delete headers["Content-Type"];
+    const r = await getHttpIA(url, headers, 30000);
+    if (!r.ok) {
+      const msg = resumirErroHttpIA(r.status, r.text);
+      statusConfigIA(msg, "err");
+      if (!silencioso) toast.error("Lista de modelos", msg);
+      return false;
+    }
+    let json = null;
+    try { json = JSON.parse(r.text); } catch (e) { json = null; }
+    let modelos = parsearListaModelos(provider, json);
+    if (!modelos.length) modelos = modelosFallback(provider);
+    S.ia.modelos = modelos;
+    S.ia.modelosProvider = provider;
+    const atual = cfg.model;
+    if (!atual || !modelos.some((m) => m.id === atual)) cfg.model = modelos[0].id;
+    preencherCamposConfigIA();
+    statusConfigIA(`${modelos.length} modelo(s) disponível(is).`, "ok");
+    if (!silencioso) toast.success("Modelos atualizados", `${info.nome}: ${modelos.length} modelo(s).`);
+    return true;
+  } catch (e) {
+    const msg = e.message || String(e);
+    statusConfigIA(msg, "err");
+    if (!silencioso) toast.error("Lista de modelos", msg);
+    return false;
+  }
+}
+
+function aoTrocarProvedorIA() {
+  const cfg = S.ia.cfg || (S.ia.cfg = {});
+  const antigo = provedorAtualIA(cfg);
+  const selecionado = $("#epIaProvider") ? $("#epIaProvider").value : antigo;
+  if ($("#epIaKey")) {
+    cfg.chaves = Object.assign({}, cfg.chaves || {});
+    cfg.chaves[antigo] = ($("#epIaKey").value || "").trim();
+  }
+  const info = provedorInfo(selecionado);
+  cfg.provider = selecionado;
+  cfg.baseUrl = selecionado === "custom" ? "" : info.baseUrl;
+  const modelos = modelosFallback(selecionado);
+  S.ia.modelos = modelos;
+  S.ia.modelosProvider = selecionado;
+  cfg.model = selecionado === "custom" ? "" : ((modelos[0] && modelos[0].id) || "");
+  cfg.apiKey = chaveDoProvedorIA(cfg, selecionado);
+  preencherCamposConfigIA();
+  statusConfigIA("", "");
+  if (cfg.apiKey) { atualizarModelosIA(true).catch(() => {}); }
+}
 
 async function chamarIA(mensagens, ferramentas) {
-  const corpoObj = { model: S.ia.cfg.model, messages: mensagens, temperature: 0.1 };
-  if (Array.isArray(ferramentas) && ferramentas.length) {
-    corpoObj.tools = ferramentas;
-    corpoObj.tool_choice = "auto";
-  }
-  const url = S.ia.cfg.baseUrl.replace(/\/+$/, "") + "/chat/completions";
-  const r = await postJsonIA(url, cabecalhosChatIA(S.ia.cfg.baseUrl, S.ia.cfg.apiKey), JSON.stringify(corpoObj), 120000);
-  if (!r.ok) throw new Error(r.status >= 400 ? `HTTP ${r.status}: ${String(r.text || "").slice(0, 300)}` : "falha na API");
+  const cfg = S.ia.cfg || {};
+  const provider = provedorAtualIA(cfg);
+  const corpo = montarCorpoChatIA(provider, cfg, mensagens, ferramentas);
+  const url = urlChatProvedor(provider, cfg.baseUrl);
+  const headers = cabecalhosProvedorIA(provider, cfg.baseUrl, chaveDoProvedorIA(cfg, provider), sessionIdIA());
+  const r = await postJsonIA(url, headers, JSON.stringify(corpo), 120000);
+  if (!r.ok) throw new Error(resumirErroHttpIA(r.status, r.text));
   let json;
   try { json = JSON.parse(r.text); } catch (e) { throw new Error("Resposta inválida da API: " + String(r.text).slice(0, 300)); }
-  if (json.error) throw new Error(json.error.message || String(json.error));
-  const escolha = (json.choices || [])[0];
-  if (!escolha) throw new Error("A API não retornou escolhas.");
-  return escolha.message || {};
+  return interpretarRespostaChatIA(provider, json);
 }
 
 /* ------------------------------------------------------------- MCP -------- */
@@ -868,6 +1680,7 @@ async function atualizarMcpIA() {
 function respIA(dados) { return JSON.stringify(dados); }
 
 async function iaExecutarFerramenta(nome, args) {
+  args = aplicarRegrasFerramentaIA(nome, args);
   if (nome === "analisar_projeto") {
     if (!S.dxf && !S.xlsx) return respIA({ ok: false, erro: "Nenhum arquivo aberto." });
     await ctx.analisarProjeto();
@@ -951,7 +1764,85 @@ async function iaExecutarFerramenta(nome, args) {
   if (nome === "listar_camadas") {
     let camadas = [];
     try { camadas = editor.listaLayers ? editor.listaLayers() : []; } catch (e) { camadas = []; }
-    return respIA({ ok: true, camadas: camadas });
+    const defs = Object.entries(proj.camadasOrigem || {}).map(([nome, info]) => Object.assign({ nome }, info || {}));
+    return respIA({ ok: true, camadas: camadas, definicoes: defs });
+  }
+  if (nome === "definir_camada") {
+    let res = null;
+    editarIA("IA: definir camada", () => {
+      res = definirCamada(proj, args || {});
+      if (res && res.ok && S.editor && S.editor.layersOcultas) {
+        const set = S.editor.layersOcultas;
+        const alvo = String(res.nome || "").toUpperCase();
+        for (const n of Array.from(set)) if (String(n).toUpperCase() === alvo) set.delete(n);
+        const oculta = (args && (args.oculta != null ? !!args.oculta : args.on != null ? !args.on : res.camada && res.camada.on === false));
+        if (oculta) set.add(res.nome);
+      }
+    });
+    return respIA(res || { ok: false, erro: "Falha ao definir camada." });
+  }
+  if (nome === "renomear_camada") {
+    let res = null;
+    editarIA("IA: renomear camada", () => {
+      res = renomearCamada(proj, args && (args.antiga || args.de), args && (args.nova || args.para), S.editor && S.editor.layersOcultas);
+    });
+    return respIA(res || { ok: false, erro: "Falha ao renomear camada." });
+  }
+  if (nome === "mover_para_camada") {
+    let res = null;
+    editarIA("IA: mover para camada", () => { res = moverParaCamada(proj, args || {}); });
+    return respIA(res || { ok: false, erro: "Falha ao mover para camada." });
+  }
+  if (nome === "definir_estilo_texto") {
+    let res = null;
+    editarIA("IA: definir estilo de texto", () => { res = definirEstiloTexto(proj, args || {}); });
+    return respIA(res || { ok: false, erro: "Falha ao definir estilo de texto." });
+  }
+  if (nome === "listar_blocos") {
+    return respIA({ ok: true, blocos: listarBlocosIA(proj, listarBlocosDoProjeto) });
+  }
+  if (nome === "inserir_bloco") {
+    let res = null;
+    editarIA("IA: inserir bloco", () => {
+      const blocos = listarBlocosDoProjeto(proj);
+      res = inserirBlocoProjeto(proj, Object.assign({ _blocos: blocos }, args || {}), instanciarBlocoDoProjeto);
+    });
+    return respIA(res || { ok: false, erro: "Falha ao inserir bloco." });
+  }
+  if (nome === "revisar_projeto") {
+    return respIA(revisarProjeto(proj, args || {}));
+  }
+  if (nome === "buscar_conhecimento") {
+    return respIA(buscarConhecimentoIA(args && args.consulta, args && args.limite));
+  }
+  if (nome === "listar_correcoes_aprovadas") {
+    const lista = (S.ia.cfg && Array.isArray(S.ia.cfg.correcoesAprovadas)) ? S.ia.cfg.correcoesAprovadas : [];
+    const lim = Math.max(1, Math.min(50, Number(args && args.limite) || 20));
+    return respIA({ ok: true, total: lista.length, itens: lista.slice(0, lim) });
+  }
+  if (nome === "buscar_entidades") {
+    return respIA(buscarEntidadesProjeto(proj, args || {}));
+  }
+  if (nome === "selecionar_por_criterio") {
+    const alvo = String((args && args.tipo) || "postes").toLowerCase();
+    const filtro = Object.assign({}, args || {}, { limite: 200 });
+    if (alvo === "postes" || alvo === "poste") {
+      const r = buscarEntidadesProjeto(proj, Object.assign({}, filtro, { tipo: "postes" }));
+      const nums = r.resultados.postes.itens.map((x) => Number(x.numero)).filter((n) => Number.isInteger(n) && n > 0);
+      if (!nums.length) return respIA({ ok: false, erro: "Nenhum poste encontrado com os critérios informados.", total: 0 });
+      if (!ctx.selecionarPostes) return respIA({ ok: false, erro: "Seleção de postes indisponível." });
+      ctx.selecionarPostes(nums);
+      return respIA({ ok: true, tipo: "postes", selecionados: nums.length, ids: nums.slice(0, 80).map((n) => "P" + n), total: r.resultados.postes.total });
+    }
+    if (alvo === "cabos" || alvo === "cabo" || alvo === "trechos") {
+      const r = buscarEntidadesProjeto(proj, Object.assign({}, filtro, { tipo: "cabos" }));
+      const idxs = r.resultados.cabos.itens.map((x) => Number(x.idx)).filter((n) => Number.isInteger(n) && n >= 0);
+      if (!idxs.length) return respIA({ ok: false, erro: "Nenhum cabo encontrado com os critérios informados.", total: 0 });
+      if (!ctx.selecionarCabos) return respIA({ ok: false, erro: "Seleção de cabos indisponível." });
+      ctx.selecionarCabos(idxs);
+      return respIA({ ok: true, tipo: "cabos", selecionados: idxs.length, indices: idxs.slice(0, 80), total: r.resultados.cabos.total });
+    }
+    return respIA({ ok: false, erro: "Use tipo='postes' ou tipo='cabos'. Para consultar textos/desenho use buscar_entidades." });
   }
   if (nome === "criar_poste") {
     if (ctx.irParaModelo) ctx.irParaModelo();
@@ -1091,6 +1982,7 @@ async function iaExecutarFerramenta(nome, args) {
         estilo: args.estilo, halign: args.halign, valign: args.valign, largura: args.largura,
       });
       if (novo) {
+        if (args.layer) novo.layer = String(args.layer);
         S.editor.selecionados = new Set();
         S.selecionado = null;
         S.editor.dxfSel = null;
@@ -1352,6 +2244,35 @@ async function iaExecutarFerramenta(nome, args) {
     });
     return respIA({ ok: true, cabo: { id: t.id, rede: t.rede, operacao: t.operacao, condutor: t.condutor, descricao: t.descricao, metragem: t.metragem, mapeamento: t.mapeamento } });
   }
+  if (nome === "verificar_exportacao") {
+    const dxf = escreverDxf(proj);
+    const aud = auditarTextoDxf(dxf);
+    const relido = lerDxf(dxf, {});
+    const reanalisado = analisar({ dxf: relido, xlsx: null, opcoes: {} });
+    const cont = (p) => ({
+      postes: (p.postes || []).length, trechos: (p.trechos || []).length,
+      textos: (p.textos || []).length, desenho: (p.desenho || []).length,
+    });
+    let extra = null;
+    if (typeof window !== "undefined" && window.desktop?.eprojectVerificarExport) {
+      try { extra = await window.desktop.eprojectVerificarExport(dxf); }
+      catch (e) { extra = { ok: false, error: e.message || String(e) }; }
+    }
+    if (extra && extra.ok && extra.pngBase64) {
+      msgIA("tool", "Prévia visual da exportação (" + (extra.via || "visual") + "):", {
+        imagens: [{ name: "exportacao-preview.png", mime: extra.pngMime || "image/png", data: extra.pngBase64 }],
+      });
+    }
+    return respIA({
+      ok: aud.ok,
+      formato: "dxf",
+      auditoria: { ok: aud.ok, erros: aud.erros, avisos: aud.avisos },
+      contagens: { origem: cont(proj), reimportado: cont(reanalisado) },
+      preview: extra && extra.ok
+        ? { via: extra.via || "neogrid-cad", temImagem: !!extra.pngBase64, resumo: extra.resumo || null }
+        : { ok: false, erro: (extra && extra.error) || "App desktop indisponível para a prévia visual." },
+    });
+  }
   if (nome === "exportar_dxf") {
     const alvo = args.caminho ? String(args.caminho).trim()
       : ((S.dxf && S.dxf.path) ? ctx.nomeBaseSaida() + "_PRONTO.dxf" : null);
@@ -1388,6 +2309,20 @@ function montarTextoFala(base, finalAcum, interim) {
   if (i) partes.push(i);
   return partes.join(" ");
 }
+function statusVozPadraoIA() {
+  return "Ferramentas locais + MCP configurados · voz pt-BR";
+}
+function definirStatusVozIA(texto) {
+  const el = $("#epIaVozStatus");
+  if (el) el.textContent = texto || statusVozPadraoIA();
+}
+function atualizarNivelMic(nivel) {
+  const b = $("#epIaMic");
+  if (!b) return;
+  const n = Math.max(0, Math.min(1, Number(nivel) || 0));
+  b.style.setProperty("--mic-nivel", n.toFixed(2));
+  b.classList.toggle("nivel", n > 0.03);
+}
 function atualizarBotaoMic() {
   const b = $("#epIaMic");
   if (!b) return;
@@ -1402,14 +2337,106 @@ function pararMicrofoneIA() {
   const rec = S.ia.micRec;
   S.ia.micRec = null;
   try { if (rec) rec.stop(); } catch (e) { /* */ }
+  const pararCaptura = S.ia.micParar;
+  S.ia.micParar = null;
+  try { if (pararCaptura) pararCaptura(); } catch (e) { /* */ }
+  atualizarNivelMic(0);
   atualizarBotaoMic();
+  definirStatusVozIA("");
 }
-function alternarMicrofoneIA() {
-  if (S.ia.enviando) return;
-  if (S.ia.ouvindo) { pararMicrofoneIA(); return; }
+async function transcreverFalaWhisperIA(blob, mime, cfg) {
+  const c = cfg || S.ia.cfg || {};
+  const base = normalizarBaseUrl(c.sttBaseUrl || "https://api.openai.com/v1");
+  const chave = chaveSttIA(c);
+  const modelo = String(c.sttModel || "gpt-4o-mini-transcribe").trim();
+  if (!base) throw new Error("Informe a Base URL da transcrição em Configurar IA > Voz.");
+  if (!chave) throw new Error("Informe a API key da transcrição (ou use o provedor OpenAI) em Configurar IA > Voz.");
+  if (!modelo) throw new Error("Informe o modelo de transcrição.");
+  const mp = await montarMultipartWhisper(blob, mime, {
+    model: modelo, language: "pt", prompt: GLOSSARIO_VOZ, response_format: "json",
+  });
+  const headers = {
+    "Authorization": "Bearer " + chave,
+    "Content-Type": "multipart/form-data; boundary=" + mp.boundary,
+    "Accept": "application/json",
+  };
+  const r = await postRawIA(base + "/audio/transcriptions", headers, mp.body, 120000);
+  if (!r.ok) throw new Error(resumirErroHttpIA(r.status, r.text));
+  let json = null;
+  try { json = JSON.parse(r.text); } catch (e) { json = null; }
+  if (!json) throw new Error("Resposta inválida da transcrição: " + String(r.text || "").slice(0, 200));
+  if (json.error) throw new Error(json.error.message || String(json.error));
+  return String(json.text || json.transcript || "").trim();
+}
+async function iniciarVozWhisperIA() {
+  const cfg = S.ia.cfg || {};
+  const chave = chaveSttIA(cfg);
+  const base = normalizarBaseUrl(cfg.sttBaseUrl || "https://api.openai.com/v1");
+  if (!base || !chave) {
+    if ($("#epIaConfig")) $("#epIaConfig").open = true;
+    if ($("#epIaSttBox")) $("#epIaSttBox").open = true;
+    toast.warning("Voz", "Configure a transcrição: escolha Whisper API e informe a chave (ou use o provedor OpenAI).");
+    return;
+  }
+  const ta = $("#epIaInput");
+  if (!ta) return;
+  S.ia.ouvindo = true;
+  atualizarBotaoMic();
+  definirStatusVozIA("Ouvindo… fale normalmente");
+  let fila = Promise.resolve();
+  const processar = (blob, mime) => {
+    definirStatusVozIA("Transcrevendo…");
+    fila = fila.then(async () => {
+      try {
+        const bruto = await transcreverFalaWhisperIA(blob, mime, cfg);
+        if (!bruto) return;
+        const texto = corrigirTranscricaoTecnica(bruto);
+        if (!texto) return;
+        const atual = ta.value || "";
+        ta.value = (atual.trim() ? atual.replace(/\s+$/, "") + " " : "") + texto;
+        ta.scrollTop = ta.scrollHeight;
+      } catch (e) {
+        toast.error("Transcrição de voz", e.message || String(e));
+      } finally {
+        if (S.ia.ouvindo) definirStatusVozIA("Ouvindo… fale normalmente");
+        else definirStatusVozIA("");
+      }
+    });
+  };
+  try {
+    const parar = await iniciarCapturaVoz({
+      onNivel: (n) => atualizarNivelMic(n),
+      onStatus: (st) => {
+        if (!S.ia.ouvindo) return;
+        if (st === "fala") definirStatusVozIA("Captando fala…");
+        else if (st === "ouvindo") definirStatusVozIA("Ouvindo… fale normalmente");
+      },
+      onFala: (blob, mime) => processar(blob, mime),
+      onErro: (e) => toast.warning("Microfone", e.message || String(e)),
+      silencioMs: 1100,
+      maxFalaMs: 20000,
+    });
+    if (!S.ia.ouvindo) { try { parar(); } catch (e) { /* */ } return; }
+    S.ia.micParar = parar;
+  } catch (e) {
+    S.ia.ouvindo = false;
+    atualizarBotaoMic();
+    atualizarNivelMic(0);
+    definirStatusVozIA("");
+    const nome = e && e.name ? e.name : "";
+    if (nome === "NotAllowedError" || nome === "SecurityError") {
+      toast.warning("Microfone", "Permissão de microfone negada. Habilite o microfone para o NeoGrid nas configurações do Windows.");
+    } else if (nome === "NotFoundError" || nome === "DevicesNotFoundError") {
+      toast.warning("Microfone", "Microfone não encontrado. Conecte/selecione um microfone padrão no Windows.");
+    } else {
+      toast.error("Microfone", e.message || String(e));
+    }
+  }
+}
+function iniciarVozNavegadorIA() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) {
-    toast.warning("Microfone", "Reconhecimento de voz não disponível neste ambiente. Continue digitando no campo de texto.");
+    toast.warning("Microfone", "Reconhecimento de voz do navegador indisponível neste ambiente. Em Configurar IA > Voz, escolha Whisper API para usar a captura com VAD.");
     return;
   }
   const ta = $("#epIaInput");
@@ -1418,10 +2445,11 @@ function alternarMicrofoneIA() {
   let finalAcum = "";
   const errosFatais = new Set(["not-allowed", "service-not-allowed", "audio-capture"]);
   const errosSilenciosos = new Set(["aborted", "no-speech"]);
-  let erroAvisado = {}; // evita repetir o mesmo aviso em cada reinicio automatico
+  const erroAvisado = {};
   let tentativas = 0;
   S.ia.ouvindo = true;
   atualizarBotaoMic();
+  definirStatusVozIA("Ouvindo… fale normalmente");
   const agendarReinicio = (atraso) => {
     if (S.ia.micTimer) clearTimeout(S.ia.micTimer);
     S.ia.micTimer = setTimeout(() => { S.ia.micTimer = null; if (S.ia.ouvindo) iniciarRec(); }, atraso || 350);
@@ -1430,7 +2458,7 @@ function alternarMicrofoneIA() {
     if (!S.ia.ouvindo) return;
     let rec;
     try { rec = new SR(); } catch (e) {
-      S.ia.ouvindo = false; S.ia.micRec = null; atualizarBotaoMic();
+      S.ia.ouvindo = false; S.ia.micRec = null; atualizarBotaoMic(); definirStatusVozIA("");
       toast.error("Microfone", e.message || String(e));
       return;
     }
@@ -1439,7 +2467,7 @@ function alternarMicrofoneIA() {
     rec.continuous = true;
     rec.interimResults = true;
     rec.maxAlternatives = 5;
-    rec.onstart = () => { tentativas = 0; };
+    rec.onstart = () => { tentativas = 0; definirStatusVozIA("Ouvindo… fale normalmente"); };
     rec.onresult = (ev) => {
       if (S.ia.micRec !== rec) return;
       let interim = "";
@@ -1448,12 +2476,14 @@ function alternarMicrofoneIA() {
         if (!res) continue;
         const alt = melhorAlternativaFala(res);
         if (!alt) continue;
-        const txt = String(alt.transcript || "").trim();
-        if (!txt) continue;
+        const txtBruto = String(alt.transcript || "").trim();
+        if (!txtBruto) continue;
         if (res.isFinal) {
-          if (!finalAcum.toUpperCase().endsWith(txt.toUpperCase())) finalAcum = (finalAcum ? finalAcum + " " : "") + txt;
-        } else if (!interim.toUpperCase().endsWith(txt.toUpperCase())) {
-          interim = (interim ? interim + " " : "") + txt;
+          const txt = corrigirTranscricaoTecnica(txtBruto);
+          if (txt && !finalAcum.toUpperCase().endsWith(txt.toUpperCase())) finalAcum = (finalAcum ? finalAcum + " " : "") + txt;
+        } else {
+          const txt = txtBruto;
+          if (!interim.toUpperCase().endsWith(txt.toUpperCase())) interim = (interim ? interim + " " : "") + txt;
         }
       }
       S.ia.micBase = finalAcum;
@@ -1473,7 +2503,7 @@ function alternarMicrofoneIA() {
         pararMicrofoneIA();
         return;
       }
-      if (errosSilenciosos.has(err)) return; // onend agenda o reinicio automatico
+      if (errosSilenciosos.has(err)) return;
       if (!erroAvisado[err]) {
         erroAvisado[err] = true;
         const msgs = {
@@ -1497,39 +2527,142 @@ function alternarMicrofoneIA() {
       if (e && (e.name === "InvalidStateError" || /already started/i.test(String(e.message || "")))) {
         agendarReinicio(300);
       } else {
-        S.ia.ouvindo = false; atualizarBotaoMic();
+        S.ia.ouvindo = false; atualizarBotaoMic(); definirStatusVozIA("");
         toast.error("Microfone", e.message || String(e));
       }
     }
   };
   iniciarRec();
-  toast.info("Microfone", "Fale agora — a escuta continua ativa mesmo com pausas; clique no microfone novamente para parar.");
+  toast.info("Microfone", "Fale agora — clique no microfone novamente para parar. Para melhor precisão, configure Whisper API em Configurar IA > Voz.");
+}
+function alternarMicrofoneIA() {
+  if (S.ia.enviando) return;
+  if (S.ia.ouvindo) { pararMicrofoneIA(); return; }
+  const cfg = $("#epIaKey") ? coletarConfigIA() : (S.ia.cfg || {});
+  if (cfg.sttMode === "whisper") { void iniciarVozWhisperIA(); return; }
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR && chaveSttIA(cfg)) { void iniciarVozWhisperIA(); return; }
+  iniciarVozNavegadorIA();
+}
+
+function mostrarRevisaoIA(desc, auditoria) {
+  const bar = $("#epIaRevisao");
+  if (!bar) return;
+  const avisos = auditoria && Array.isArray(auditoria.avisos) ? auditoria.avisos.length : 0;
+  const txt = $("#epIaRevisaoTexto");
+  if (txt) {
+    txt.textContent = "Alterações aplicadas em um único passo" +
+      (avisos ? ` · ${avisos} aviso(s) de auditoria` : " · auditoria OK") +
+      ". Revise no desenho ou desfaça tudo de uma vez.";
+  }
+  bar.style.display = "flex";
+  bar.title = desc || "";
+}
+function esconderRevisaoIA() {
+  const bar = $("#epIaRevisao");
+  if (bar) bar.style.display = "none";
+}
+
+function revisarProjetoLocalIA() {
+  if (!S.projeto) { toast.warning("Revisão", "Analise um projeto antes de revisar."); return; }
+  if (S.ia.enviando) return;
+  let r = null;
+  try { r = revisarProjeto(S.projeto, { limite: 60 }); }
+  catch (e) { toast.error("Revisão", e.message || String(e)); return; }
+  const rot = { critico: "CRÍTICO", aviso: "AVISO", sugestao: "SUGESTÃO" };
+  const linhas = [`Revisão automática do projeto: ${r.resumo.criticos} crítico(s), ${r.resumo.avisos} aviso(s), ${r.resumo.sugestoes} sugestão(ões).`];
+  if (!r.total) linhas.push("Nenhum problema encontrado pelas regras atuais.");
+  for (const it of r.itens) {
+    linhas.push(`- [${rot[it.severidade] || it.severidade}] ${it.mensagem}${it.sugestao ? " → " + it.sugestao : ""}`);
+  }
+  if (r.total > r.itens.length) linhas.push(`... e mais ${r.total - r.itens.length} item(ns).`);
+  linhas.push("");
+  linhas.push("Use o playbook “Revisão autônoma do projeto” ou peça à IA para analisar e propor correções.");
+  msgIA("assistant", linhas.join("\n"));
+  const ta = $("#epIaInput");
+  if (ta && !ta.value.trim() && r.total) {
+    ta.value = "Analise os achados da revisão e proponha correções para os itens críticos e avisos, sem aplicar ainda.";
+    ta.focus();
+  }
 }
 
 async function enviarIA() {
   const ta = $("#epIaInput");
   const texto = (ta.value || "").trim();
-  if (!texto || S.ia.enviando) return;
+  const anexos = anexosDaMensagemIA();
+  if ((!texto && !anexos.length) || S.ia.enviando) return;
   if (S.ia.ouvindo) pararMicrofoneIA();
-  if (!S.ia.cfg.apiKey) {
+  const cfg = $("#epIaKey") ? coletarConfigIA() : (S.ia.cfg || {});
+  const provider = provedorAtualIA(cfg);
+  const info = provedorInfo(provider);
+  const chave = chaveDoProvedorIA(cfg, provider);
+  if (!chave) {
     if ($("#epIaConfig")) $("#epIaConfig").open = true;
-    toast.warning("Assistente IA", "Informe a API key do OpenCode em Configurar OpenCode.");
+    toast.warning("Assistente IA", `Informe a API key de ${info.nome} em Configurar IA.`);
     return;
   }
+  if (!cfg.model) {
+    if ($("#epIaConfig")) $("#epIaConfig").open = true;
+    toast.warning("Assistente IA", "Escolha um modelo em Configurar IA.");
+    return;
+  }
+  if (provider === "custom" && !normalizarBaseUrl(cfg.baseUrl)) {
+    if ($("#epIaConfig")) $("#epIaConfig").open = true;
+    toast.warning("Assistente IA", "Informe a Base URL do provedor personalizado.");
+    return;
+  }
+  if (anexos.length) {
+    const suporta = modeloSuportaImagem(cfg.model);
+    if (suporta === false) {
+      if ($("#epIaConfig")) $("#epIaConfig").open = true;
+      toast.warning("Imagem", `O modelo ${cfg.model} não aceita imagens. Escolha um modelo multimodal.`);
+      return;
+    }
+    if (suporta == null) toast.info("Imagem", `Não foi possível confirmar se ${cfg.model} aceita imagens; tentando enviar.`);
+  }
+  if (S.ia.planoPendente) {
+    S.ia.planoPendente = null;
+    esconderPlanoIA();
+    msgIA("tool", "Prévia anterior descartada.");
+  }
   ta.value = "";
-  msgIA("user", texto);
+  S.ia.anexos = [];
+  renderAnexosIA();
+  msgIA("user", texto, anexos.length ? { imagens: anexos } : null);
   S.ia.enviando = true;
+  S.ia.loteAberto = false;
+  S.ia.auditoriaAntes = null;
+  S.ia.ultimasAcoes = [];
   if ($("#epIaSend")) $("#epIaSend").disabled = true;
   renderChatIA();
   try {
+    S.ia.simulando = false;
+    S.ia.simulacao = null;
+    const descLote = "IA: " + (texto || "análise da tela").replace(/\s+/g, " ").slice(0, 80);
     if (servidoresMcpAtivos().length && (S.ia.mcpDirty || !S.ia.mcpMapa)) {
       await descobrirMcp({ silencioso: true });
     }
-    const historico = [{ role: "system", content: PROMPT_IA }];
+    const prefs = String((cfg && cfg.preferencias) || "").trim();
+    const agenteId = (cfg.agente && cfg.agente !== "auto") ? cfg.agente : detectarAgenteIA(texto);
+    const agenteInfo = infoAgenteIA(agenteId);
+    const regrasTxt = String((cfg && cfg.regrasProjeto) || "").trim();
+    const corrTxt = (Array.isArray(cfg.correcoesAprovadas) ? cfg.correcoesAprovadas : []).slice(0, 5)
+      .map((c) => `- ${c.descricao || ""}${(c.acoes && c.acoes.length) ? " [" + c.acoes.join(", ") + "]" : ""}`).join("\n");
+    let systemPrompt = PROMPT_IA;
+    if (agenteInfo && agenteInfo.prompt) systemPrompt += "\n\n[Agente especializado: " + agenteInfo.nome + "]\n" + agenteInfo.prompt;
+    if (prefs) systemPrompt += "\n\nPreferências do usuário para este projeto (siga quando não conflitar com o pedido explícito):\n" + prefs;
+    if (regrasTxt) systemPrompt += "\n\nRegras estruturadas do projeto:\n" + regrasTxt + "\n\nAplique essas regras sempre que o pedido não disser o contrário.";
+    if (corrTxt) systemPrompt += "\n\nCorreções aprovadas anteriormente (use como referência de padrão):\n" + corrTxt;
+    const historico = [{ role: "system", content: systemPrompt }];
     for (const m of S.ia.msgs.slice(-24)) {
-      if (m.role === "user" || m.role === "assistant") historico.push({ role: m.role, content: m.text });
+      if (m.role === "user") {
+        historico.push({ role: "user", content: (m.imagens && m.imagens.length)
+          ? mensagemUsuarioComImagensIA(m.text, m.imagens) : (m.text || "") });
+      } else if (m.role === "assistant") {
+        historico.push({ role: "assistant", content: m.text || "" });
+      }
     }
-    const ferramentas = ferramentasIA().concat(Array.isArray(S.ia.mcpFerramentas) ? S.ia.mcpFerramentas : []);
+    const ferramentas = filtrarFerramentasAgente(agenteId, ferramentasIA().concat(Array.isArray(S.ia.mcpFerramentas) ? S.ia.mcpFerramentas : []));
     for (let passo = 0; passo < 24; passo++) {
       const msg = await chamarIA(historico, ferramentas);
       const toolCalls = msg.tool_calls || [];
@@ -1547,6 +2680,10 @@ async function enviarIA() {
         const nome = fn.name || "";
         let args = {};
         try { args = JSON.parse(fn.arguments || "{}"); } catch (e) { args = {}; }
+        const mutante = FERRAMENTAS_MUTANTES.has(nome);
+        if (mutante && !S.ia.simulando && cfg.previa !== false) {
+          iniciarSimulacaoPreviaIA();
+        }
         let resultado;
         try {
           resultado = String(nome).startsWith("mcp__")
@@ -1555,15 +2692,80 @@ async function enviarIA() {
         } catch (e) {
           resultado = respIA({ ok: false, erro: e.message || String(e) });
         }
+        const registravel = mutante || FERRAMENTAS_SELECAO_IA.has(nome);
+        let okResultado = true;
+        try { const r = JSON.parse(String(resultado)); if (r && r.ok === false) okResultado = false; } catch (e) { /* */ }
+        if (S.ia.simulando && registravel && S.ia.simulacao && Array.isArray(S.ia.simulacao.acoes)) {
+          if (okResultado) S.ia.simulacao.acoes.push({ nome, args: args || {} });
+        } else if (mutante && okResultado) {
+          if (!Array.isArray(S.ia.ultimasAcoes)) S.ia.ultimasAcoes = [];
+          S.ia.ultimasAcoes.push({ nome, args: args || {} });
+        }
         msgIA("tool", "⚙ " + nome + ": " + String(resultado).slice(0, 1000));
         historico.push({ role: "tool", tool_call_id: tc.id || "", name: nome, content: String(resultado) });
       }
     }
+    if (S.ia.simulando) {
+      const sim = S.ia.simulacao || { acoes: [] };
+      const acoes = (sim.acoes || []).slice();
+      restaurarSimulacaoPreviaIA();
+      S.ia.simulacao = null;
+      if (acoes.length) {
+        S.ia.planoPendente = { desc: descLote, acoes };
+        mostrarPlanoIA(descLote, acoes);
+        msgIA("tool", "Prévia (dry-run): " + acoes.length + " ação(ões) simuladas. Nenhuma alteração foi aplicada; aguardando sua aprovação.");
+      } else {
+        msgIA("tool", "Prévia (dry-run): nenhuma alteração efetiva foi simulada.");
+      }
+    }
+    if (S.ia.loteAberto) {
+      S.ia.loteAberto = false;
+      const alterou = !!(ctx.finalizarLoteIA && ctx.finalizarLoteIA(descLote));
+      if (alterou) {
+        let auditoria = null;
+        try { auditoria = ctx.auditarIA ? ctx.auditarIA() : null; } catch (e) { auditoria = null; }
+        const antes = S.ia.auditoriaAntes;
+        const errosAntes = new Set((antes && Array.isArray(antes.erros)) ? antes.erros : []);
+        const errosNovos = (auditoria && Array.isArray(auditoria.erros) ? auditoria.erros : []).filter((e) => !errosAntes.has(e));
+        if (auditoria && auditoria.ok === false && errosNovos.length) {
+          const erros = errosNovos.slice(0, 5).join("; ") || "erro desconhecido";
+          try { if (ctx.desfazer) ctx.desfazer(); } catch (e) { /* */ }
+          msgIA("error", "Alterações revertidas pela auditoria pós-edição: " + erros);
+          toast.error("Auditoria da IA", "As alterações foram revertidas: " + erros);
+        } else {
+          const avisos = auditoria && Array.isArray(auditoria.avisos) ? auditoria.avisos.length : 0;
+          msgIA("tool", auditoria
+            ? ("Auditoria pós-edição: OK" + (avisos ? ` (${avisos} aviso(s))` : ""))
+            : "Auditoria pós-edição indisponível.");
+          registrarCorrecaoAprovadaIA(descLote, S.ia.ultimasAcoes || []);
+          mostrarRevisaoIA(descLote, auditoria);
+        }
+        S.ia.auditoriaAntes = null;
+      }
+    }
   } catch (e) {
+    if (S.ia.simulando) {
+      try { restaurarSimulacaoPreviaIA(); } catch (x) { /* */ }
+      S.ia.simulacao = null;
+    }
+    if (S.ia.loteAberto) {
+      S.ia.loteAberto = false;
+      try { if (ctx.cancelarLoteIA) ctx.cancelarLoteIA(); } catch (x) { /* */ }
+      msgIA("tool", "As alterações parciais desta resposta foram revertidas.");
+    }
     msgIA("error", "Erro: " + (e.message || String(e)));
     toast.error("Assistente IA", e.message || String(e));
   } finally {
+    if (S.ia.simulando) {
+      try { restaurarSimulacaoPreviaIA(); } catch (x) { /* */ }
+      S.ia.simulacao = null;
+    }
+    if (S.ia.loteAberto) {
+      S.ia.loteAberto = false;
+      try { if (ctx.cancelarLoteIA) ctx.cancelarLoteIA(); } catch (x) { /* */ }
+    }
     S.ia.enviando = false;
+    S.ia.auditoriaAntes = null;
     if ($("#epIaSend")) $("#epIaSend").disabled = false;
     renderChatIA();
   }
@@ -1573,26 +2775,145 @@ function iniciarIA() {
   S.ia.msgs = [{ role: "assistant", text: boasVindasIA() }];
   S.ia.ouvindo = false;
   S.ia.micRec = null;
+  S.ia.micParar = null;
+  S.ia.anexos = [];
+  S.ia.simulando = false;
+  S.ia.simulacao = null;
+  S.ia.planoPendente = null;
   S.ia.mcpFerramentas = S.ia.mcpFerramentas || [];
   S.ia.mcpMapa = S.ia.mcpMapa || {};
   S.ia.mcpStatus = S.ia.mcpStatus || null;
+  const pIni = provedorAtualIA(S.ia.cfg || {});
+  if (!Array.isArray(S.ia.modelos) || S.ia.modelosProvider !== pIni) {
+    S.ia.modelos = modelosFallback(pIni);
+    S.ia.modelosProvider = pIni;
+  }
   if (!S.ia.mcpDirty) S.ia.mcpDirty = true;
+  const selAgente = $("#epIaAgente");
+  if (selAgente) {
+    selAgente.innerHTML = "";
+    const autoOpt = document.createElement("option"); autoOpt.value = "auto"; autoOpt.textContent = "Automático (coordenação por assunto)";
+    selAgente.appendChild(autoOpt);
+    for (const ag of Object.values(AGENTES_IA)) {
+      if (ag.id === "principal") continue;
+      const opt = document.createElement("option"); opt.value = ag.id; opt.textContent = ag.nome;
+      selAgente.appendChild(opt);
+    }
+  }
+  S.ia.conhecimento = Array.isArray(S.ia.conhecimento) ? S.ia.conhecimento : [];
   preencherCamposConfigIA();
   renderChatIA();
+  renderAnexosIA();
   renderStatusMcp();
   atualizarBotaoMic();
   // A URL do frontend usa porta efemera a cada abertura; por isso a config
   // da IA tambem vai para o armazenamento persistente do app (wsPut/wsGet).
   Promise.resolve(carregarConfigIADisco()).catch(() => {});
+  Promise.resolve(carregarConhecimentoIA()).catch(() => {});
   $("#epIaSave")?.addEventListener("click", () => { void salvarConfigIA(); });
+  const selPlaybook = $("#epIaPlaybook");
+  if (selPlaybook) {
+    selPlaybook.addEventListener("change", () => {
+      const p = todosPlaybooksIA().find((x) => x.id === selPlaybook.value);
+      if (!p) return;
+      const ta = $("#epIaInput");
+      if (ta) { ta.value = p.prompt; ta.focus(); ta.scrollTop = ta.scrollHeight; }
+      selPlaybook.value = "";
+    });
+  }
+  $("#epIaAgente")?.addEventListener("change", () => {
+    S.ia.cfg.agente = ($("#epIaAgente") && $("#epIaAgente").value) || "auto";
+  });
+  $("#epIaPerfil")?.addEventListener("change", () => {
+    carregarPerfilIA(($("#epIaPerfil") && $("#epIaPerfil").value) || "");
+  });
+  $("#epIaPerfilSalvar")?.addEventListener("click", () => { void salvarPerfilIA(); });
+  $("#epIaPerfilExcluir")?.addEventListener("click", () => { void excluirPerfilIA(); });
+  $("#epIaPlaybookSalvar")?.addEventListener("click", async () => {
+    const nome = (($("#epIaPlaybookNome") && $("#epIaPlaybookNome").value) || "").trim();
+    const prompt = (($("#epIaPlaybookPrompt") && $("#epIaPlaybookPrompt").value) || "").trim();
+    if (!nome || !prompt) { toast.warning("Playbook", "Informe nome e prompt do playbook."); return; }
+    const cfg = S.ia.cfg || (S.ia.cfg = {});
+    cfg.playbooksCustom = Array.isArray(cfg.playbooksCustom) ? cfg.playbooksCustom.slice() : [];
+    const id = "custom-" + nome.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 30) + "-" + Date.now().toString(36).slice(-4);
+    cfg.playbooksCustom.push({ id, nome, prompt });
+    await salvarConfigIA(true);
+    renderPlaybookOptionsIA();
+    if ($("#epIaPlaybookNome")) $("#epIaPlaybookNome").value = "";
+    if ($("#epIaPlaybookPrompt")) $("#epIaPlaybookPrompt").value = "";
+    toast.success("Playbook salvo", `Playbook "${nome}" disponível na lista.`);
+  });
+  $("#epIaConhecimentoAdd")?.addEventListener("click", () => { $("#epIaConhecimentoFile")?.click(); });
+  $("#epIaConhecimentoFile")?.addEventListener("change", async (ev) => {
+    const inp = ev.target;
+    const arquivos = Array.from(inp.files || []);
+    inp.value = "";
+    for (const f of arquivos) await adicionarConhecimentoArquivo(f);
+  });
   $("#epIaMcpAtualizar")?.addEventListener("click", () => { atualizarMcpIA(); });
   $("#epIaSend")?.addEventListener("click", enviarIA);
   $("#epIaMic")?.addEventListener("click", alternarMicrofoneIA);
+  $("#epIaProvider")?.addEventListener("change", aoTrocarProvedorIA);
+  $("#epIaModel")?.addEventListener("change", () => {
+    S.ia.cfg.model = ($("#epIaModel") && $("#epIaModel").value) || "";
+    atualizarBadgeModeloIA();
+  });
+  $("#epIaModelCustom")?.addEventListener("input", () => {
+    S.ia.cfg.model = ($("#epIaModelCustom") && $("#epIaModelCustom").value || "").trim();
+    atualizarBadgeModeloIA();
+  });
+  $("#epIaModelosAtualizar")?.addEventListener("click", () => { coletarConfigIA(); void atualizarModelosIA(false); });
+  $("#epIaTestar")?.addEventListener("click", async () => {
+    coletarConfigIA();
+    const ok = await atualizarModelosIA(false);
+    if (ok) {
+      const info = provedorInfo(provedorAtualIA(S.ia.cfg));
+      toast.success("Conexão OK", `${info.nome}: chave aceita e modelos listados.`);
+      statusConfigIA("Conexão OK — chave aceita.", "ok");
+    }
+  });
+  $("#epIaSttMode")?.addEventListener("change", () => {
+    const modo = $("#epIaSttMode") && $("#epIaSttMode").value === "whisper" ? "whisper" : "auto";
+    S.ia.cfg.sttMode = modo;
+    if ($("#epIaSttFields")) $("#epIaSttFields").style.display = modo === "whisper" ? "flex" : "none";
+  });
+  $("#epIaTela")?.addEventListener("click", () => { void capturarTelaParaIA(); });
+  $("#epIaRevisarProjeto")?.addEventListener("click", revisarProjetoLocalIA);
+  $("#epIaPlanoAplicar")?.addEventListener("click", () => { void aplicarPlanoIA(); });
+  $("#epIaPlanoCancelar")?.addEventListener("click", cancelarPlanoIA);
+  $("#epIaRevisaoDesfazer")?.addEventListener("click", () => {
+    try {
+      if (ctx.desfazer) ctx.desfazer();
+      esconderRevisaoIA();
+      toast.info("Revisão da IA", "Alteração da IA desfeita.");
+    } catch (e) { toast.error("Revisão da IA", e.message || String(e)); }
+  });
+  $("#epIaRevisaoFechar")?.addEventListener("click", esconderRevisaoIA);
+  $("#epIaAnexar")?.addEventListener("click", () => { $("#epIaAnexoFile")?.click(); });
+  $("#epIaAnexoFile")?.addEventListener("change", async (ev) => {
+    const inp = ev.target;
+    const arquivos = Array.from(inp.files || []);
+    inp.value = "";
+    for (const f of arquivos) await adicionarImagemIA(f, f.name);
+  });
+  $("#epIaInput")?.addEventListener("paste", async (ev) => {
+    const itens = Array.from((ev.clipboardData && ev.clipboardData.items) || []);
+    const imagens = itens.filter((it) => it && it.kind === "file" && /^image\//.test(it.type || ""));
+    if (!imagens.length) return;
+    ev.preventDefault();
+    for (const it of imagens) {
+      const f = it.getAsFile();
+      if (f) await adicionarImagemIA(f, f.name || "imagem-colada.png");
+    }
+  });
   $("#epIaInput")?.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); enviarIA(); }
   });
   $("#epIaLimpar")?.addEventListener("click", () => {
     S.ia.msgs = [];
+    S.ia.anexos = [];
+    renderAnexosIA();
+    esconderRevisaoIA();
     msgIA("assistant", boasVindasIA());
   });
 }

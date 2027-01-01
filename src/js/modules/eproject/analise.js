@@ -186,6 +186,7 @@ function criarProjetoBase(campos = {}) {
     origemXlsx: campos.origemXlsx || "",
     arruamento: campos.arruamento || null,
     baseCapturada: campos.baseCapturada || null,
+    imagensGeo: campos.imagensGeo || [],
     adicionarProblema(categoria, severidade, referencia, mensagem) {
       this.problemas.push({ categoria, severidade, referencia, mensagem });
     },
@@ -680,6 +681,7 @@ export function snapshotEditavel(projeto) {
       transform: { ...(projeto.baseCapturada.transform || {}) },
       pares: clonarDados(projeto.baseCapturada.pares || []),
     } : null,
+    imagensGeo: (projeto.imagensGeo || []).map((im) => Object.assign({}, im, { transform: im && im.transform ? { ...im.transform } : null })),
     postes: projeto.postes.map((p) => {
       const o = {};
       for (const k of CAMPOS_POSTE) o[k] = copiarValor(p[k]);
@@ -710,6 +712,9 @@ export function restaurarEditavel(projeto, snap, semRevalidar) {
     projeto.baseCapturada = base;
   } else if (!snap.baseCapturada) {
     projeto.baseCapturada = null;
+  }
+  if (Array.isArray(snap.imagensGeo)) {
+    projeto.imagensGeo = snap.imagensGeo.map((im) => Object.assign({}, im, { transform: im && im.transform ? { ...im.transform } : null }));
   }
   if (!semRevalidar) revalidarEstruturas(projeto);
 }
@@ -845,6 +850,7 @@ export function projetoParaJson(projeto) {
       .filter((e) => e && !e.vinculoProjeto)
       .map((e) => clonarDados(e)),
     problemas: clonarDados(projeto.problemas || []),
+    imagensGeo: clonarDados(projeto.imagensGeo || []),
     arruamento: projeto.arruamento ? {
       fonte: projeto.arruamento.fonte, vias: projeto.arruamento.vias,
       extensaoKm: projeto.arruamento.extensaoKm, nomes: projeto.arruamento.nomesCount,
@@ -938,6 +944,7 @@ export function projetoDeJson(entrada) {
     origemDxf: dados.origemDxf || "", origemXlsx: dados.origemXlsx || "",
     arruamento: dados.arruamento ? clonarDados(dados.arruamento) : null,
     baseCapturada: baseCapturadaDeJson(dados.baseCapturada),
+    imagensGeo: lista(dados.imagensGeo).map((im) => clonarDados(im)),
   });
   projeto._desenhoRev = 1;
   sincronizarAncoragensBT(projeto);

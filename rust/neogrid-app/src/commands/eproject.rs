@@ -475,6 +475,109 @@ pub async fn eproject_http_post(
     .await
 }
 
+#[tauri::command(rename_all = "camelCase")]
+pub async fn eproject_http_get(
+    url: String,
+    headers: Option<std::collections::HashMap<String, String>>,
+    timeout_ms: Option<u64>,
+) -> serde_json::Value {
+    fora_da_janela(
+        move || {
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return serde_json::json!({"ok": false, "status": 0, "error": "URL invalida"});
+            }
+            let timeout = std::time::Duration::from_millis(timeout_ms.unwrap_or(60000).clamp(5000, 300000));
+            (|| -> Result<serde_json::Value, String> {
+                let agent = http_agent(timeout);
+                let mut req = agent.get(&url);
+                req = req.header("User-Agent", "NeoGrid/3.2 (Pre-processador eProject)");
+                if let Some(map) = headers.as_ref() {
+                    for (k, v) in map {
+                        if !k.eq_ignore_ascii_case("user-agent") {
+                            req = req.header(k.as_str(), v.as_str());
+                        }
+                    }
+                }
+                let resp = req.call().map_err(|e| e.to_string())?;
+                let status = resp.status().as_u16() as i64;
+                let mut cabecalhos = serde_json::Map::new();
+                for (nome, valor) in resp.headers() {
+                    if let Ok(v) = valor.to_str() {
+                        cabecalhos.insert(
+                            nome.as_str().to_ascii_lowercase(),
+                            serde_json::Value::String(v.to_string()),
+                        );
+                    }
+                }
+                let text = resp.into_body().read_to_string().map_err(|e| e.to_string())?;
+                Ok(serde_json::json!({
+                    "ok": (200..300).contains(&status),
+                    "status": status,
+                    "text": text,
+                    "headers": cabecalhos,
+                }))
+            })()
+            .unwrap_or_else(|error| serde_json::json!({"ok": false, "status": 0, "error": error}))
+        },
+        |error| serde_json::json!({"ok": false, "status": 0, "error": error}),
+    )
+    .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn eproject_http_post_raw(
+    url: String,
+    headers: Option<std::collections::HashMap<String, String>>,
+    body_base64: String,
+    timeout_ms: Option<u64>,
+) -> serde_json::Value {
+    fora_da_janela(
+        move || {
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return serde_json::json!({"ok": false, "status": 0, "error": "URL invalida"});
+            }
+            let bytes = match b64_decode(&body_base64) {
+                Ok(b) => b,
+                Err(e) => return serde_json::json!({"ok": false, "status": 0, "error": e}),
+            };
+            let timeout = std::time::Duration::from_millis(timeout_ms.unwrap_or(120000).clamp(5000, 300000));
+            (|| -> Result<serde_json::Value, String> {
+                let agent = http_agent(timeout);
+                let mut req = agent.post(&url);
+                req = req.header("User-Agent", "NeoGrid/3.2 (Pre-processador eProject)");
+                if let Some(map) = headers.as_ref() {
+                    for (k, v) in map {
+                        if !k.eq_ignore_ascii_case("user-agent") {
+                            req = req.header(k.as_str(), v.as_str());
+                        }
+                    }
+                }
+                let resp = req.send(bytes.as_slice()).map_err(|e| e.to_string())?;
+                let status = resp.status().as_u16() as i64;
+                let mut cabecalhos = serde_json::Map::new();
+                for (nome, valor) in resp.headers() {
+                    if let Ok(v) = valor.to_str() {
+                        cabecalhos.insert(
+                            nome.as_str().to_ascii_lowercase(),
+                            serde_json::Value::String(v.to_string()),
+                        );
+                    }
+                }
+                let text = resp.into_body().read_to_string().map_err(|e| e.to_string())?;
+                Ok(serde_json::json!({
+                    "ok": (200..300).contains(&status),
+                    "status": status,
+                    "text": text,
+                    "headers": cabecalhos,
+                }))
+            })()
+            .unwrap_or_else(|error| serde_json::json!({"ok": false, "status": 0, "error": error}))
+        },
+        |error| serde_json::json!({"ok": false, "status": 0, "error": error}),
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -731,6 +834,76 @@ pub async fn eproject_cad_probe(path: String) -> serde_json::Value {
                 }
                 Err(e) => serde_json::json!({"ok": false, "error": e.to_string()}),
             }
+        },
+        |error| serde_json::json!({"ok": false, "error": error}),
+    )
+    .await
+}
+
+fn encontrar_cadcraft_cli() -> Option<std::path::PathBuf> {
+    if let Ok(p) = std::env::var("CADCRAFT_CLI") {
+        let pb = std::path::PathBuf::from(p);
+        if pb.is_file() { return Some(pb); }
+    }
+    if let Ok(home) = std::env::var("USERPROFILE") {
+        for rel in [
+            r"Documents\cadcraft\target\debug\cadcraft-cli.exe",
+            r"Documents\cadcraft\target\release\cadcraft-cli.exe",
+            r"Documents\cadcraft\target\debug\cadcraft-cli",
+            r"Documents\cadcraft\target\release\cadcraft-cli",
+        ] {
+            let pb = std::path::PathBuf::from(&home).join(rel);
+            if pb.is_file() { return Some(pb); }
+        }
+    }
+    None
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn eproject_verificar_export(dxf: String) -> serde_json::Value {
+    fora_da_janela(
+        move || {
+            if dxf.trim().is_empty() {
+                return serde_json::json!({"ok": false, "error": "DXF vazio."});
+            }
+            let dir = std::env::temp_dir();
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let base = format!("neogrid_verif_{}_{}", std::process::id(), nanos);
+            let dxf_path = dir.join(format!("{base}.dxf"));
+            let png_path = dir.join(format!("{base}.png"));
+            let resultado = (|| -> Result<serde_json::Value, String> {
+                std::fs::write(&dxf_path, dxf.as_bytes()).map_err(|e| format!("write dxf: {e}"))?;
+                let snap = neogrid_cad::CadSnapshot::read_file(&dxf_path).map_err(|e| format!("cad read: {e}"))?;
+                let resumo = serde_json::to_value(snap.summary()).map_err(|e| format!("summary: {e}"))?;
+                let mut png_base64 = serde_json::Value::Null;
+                let mut via = "neogrid-cad";
+                if let Some(cli) = encontrar_cadcraft_cli() {
+                    let saida = std::process::Command::new(&cli)
+                        .arg("convert")
+                        .arg(&dxf_path)
+                        .arg(&png_path)
+                        .output()
+                        .map_err(|e| format!("cadcraft: {e}"))?;
+                    if saida.status.success() && png_path.is_file() {
+                        let bytes = std::fs::read(&png_path).map_err(|e| format!("png: {e}"))?;
+                        png_base64 = serde_json::Value::String(b64_encode(&bytes));
+                        via = "cadcraft";
+                    }
+                }
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "resumo": resumo,
+                    "pngBase64": png_base64,
+                    "pngMime": "image/png",
+                    "via": via,
+                }))
+            })();
+            let _ = std::fs::remove_file(&dxf_path);
+            let _ = std::fs::remove_file(&png_path);
+            resultado.unwrap_or_else(|error| serde_json::json!({"ok": false, "error": error}))
         },
         |error| serde_json::json!({"ok": false, "error": error}),
     )

@@ -7,7 +7,7 @@ import { $, $$ } from "../../core/dom.js";
 import { bus } from "../../core/bus.js";
 import { copyText } from "../../core/format.js";
 import { toast } from "../../ui/toast.js";
-import { escreverDxf, corAciAdaptativa, auditarTextoDxf } from "./dxf.js";
+import { escreverDxf, corAciAdaptativa, auditarTextoDxf, auditarProjetoDxf } from "./dxf.js";
 import { lerDxfAsync } from "./dxf-async.js";
 import { lerXlsx } from "./xlsx.js";
 import { analisar, revalidarEstruturas, resumo, resumoStatusProjeto, projetoParaJson, projetoDeJson } from "./analise.js";
@@ -866,6 +866,73 @@ function nomeBaseSaida() {
   return nome.replace(/\.(dxf|xlsx)$/i, "");
 }
 
+/* Captura a tela atual do canvas e os metadados da viewport para a IA.
+   A imagem resultante e anexada como mensagem multimodal; a transformacao
+   mundo<->tela permite ao modelo relacionar pixels e coordenadas. */
+function capturarTelaIA() {
+  if (!S.projeto) return { ok: false, erro: "Nenhum projeto analisado para capturar a tela." };
+  const cv = $("#epCanvas");
+  if (!cv || !S.canvas || !S.canvas.w || !S.canvas.h) return { ok: false, erro: "Canvas indisponível." };
+  try { draw(); } catch (e) { /* usa o ultimo frame */ }
+  let dataUrl = "";
+  let mime = "image/png";
+  try {
+    dataUrl = cv.toDataURL("image/png");
+    // Canvas muito grande/denso pode passar do limite de anexo: reduz para JPEG.
+    if (dataUrl.length > 7_000_000) {
+      const maxLado = 1800;
+      const fator = Math.min(1, maxLado / Math.max(cv.width, cv.height));
+      const off = document.createElement("canvas");
+      off.width = Math.max(1, Math.round(cv.width * fator));
+      off.height = Math.max(1, Math.round(cv.height * fator));
+      const octx = off.getContext("2d");
+      octx.fillStyle = fundoClaro() ? "#ffffff" : "#0b0d12";
+      octx.fillRect(0, 0, off.width, off.height);
+      octx.drawImage(cv, 0, 0, off.width, off.height);
+      dataUrl = off.toDataURL("image/jpeg", 0.86);
+      mime = "image/jpeg";
+    }
+  } catch (e) {
+    return { ok: false, erro: e.message || String(e) };
+  }
+  if (!dataUrl) return { ok: false, erro: "Não foi possível capturar o canvas." };
+  const c = S.canvas, view = S.view || {};
+  const escala = Number(view.scale) || 1;
+  const ox = Number(view.ox) || 0, oy = Number(view.oy) || 0;
+  const r4 = (v) => Math.round(Number(v) * 10000) / 10000;
+  const centro = s2w(c.w / 2, c.h / 2);
+  const ed = S.editor || {};
+  const selPostes = Array.from(ed.selecionados || []).filter((k) => String(k).startsWith("poste:")).map((k) => Number(String(k).slice(6)));
+  const selCabos = Array.from(ed.selecionados || []).filter((k) => String(k).startsWith("trecho:")).map((k) => Number(String(k).slice(7)));
+  const tela = {
+    origem: "captura_do_canvas",
+    espaco: ed.espacoAtivo || "modelo",
+    viewport: {
+      escala: r4(escala),
+      ox: r4(ox), oy: r4(oy),
+      largura_px: c.w, altura_px: c.h, dpr: c.dpr || 1,
+      centro_mundo: [r4(centro[0]), r4(centro[1])],
+      mundo_para_tela: "sx = ox + x*escala; sy = oy - y*escala",
+      tela_para_mundo: "x = (sx - ox)/escala; y = (oy - sy)/escala",
+    },
+    selecao: {
+      postes: selPostes.map((n) => "P" + n),
+      cabos: selCabos.map((i) => {
+        const t = S.projeto.trechos && S.projeto.trechos[i];
+        return t ? (t.id || `${t.rede || ""}:P${t.origem ?? "?"}-P${t.destino ?? "?"}`) : ("#" + i);
+      }),
+      texto: ed.textoSelecionado != null ? ed.textoSelecionado : null,
+      entidade: ed.dxfSel && ed.dxfSel.entIdx != null ? ed.dxfSel.entIdx : null,
+    },
+    ferramenta: ed.ferramenta || "",
+    contagens: {
+      postes: (S.projeto.postes || []).length, trechos: (S.projeto.trechos || []).length,
+      textos: (S.projeto.textos || []).length, desenho: (S.projeto.desenho || []).length,
+    },
+  };
+  return { ok: true, dataUrl, mime, tela };
+}
+
 async function exportarDxf(caminhoDireto) {
   if (!S.projeto) { toast.warning("Exportar", "Analise o projeto antes de gerar o DXF."); return { ok: false }; }
   try {
@@ -1407,7 +1474,7 @@ function renderTudo() {
   renderSelectionBar();
   renderResumoRodapeProjeto();
   atualizarEstadoMapaMenu();
-  if (S.tab === "inserir") { try { renderInserirBlocos(); } catch (e) { /* */ } }
+  if (S.tab === "inserir") { try { renderInserirBlocos(); renderImagensGeoUI(); } catch (e) { /* */ } }
   agendarAutosaveProjeto();
 }
 function detalhesTemFoco() {
@@ -4702,6 +4769,257 @@ function pontosTrecho(t) {
 function w2s(x, y) { return [S.view.ox + x * S.view.scale, S.view.oy - y * S.view.scale]; }
 function s2w(sx, sy) { return [(sx - S.view.ox) / S.view.scale, (S.view.oy - sy) / S.view.scale]; }
 
+/* ------------------------------------- imagens georreferenciadas (overlay) ----- */
+const IMG_GEO_CACHE = new Map();
+function imagensGeoLista() { return (S.projeto && Array.isArray(S.projeto.imagensGeo)) ? S.projeto.imagensGeo : []; }
+function imagemGeoPorId(id) { return imagensGeoLista().find((im) => im && im.id === id) || null; }
+function imagemGeoElemento(rec) {
+  if (!rec || !rec.dataUrl) return null;
+  let c = IMG_GEO_CACHE.get(rec.id);
+  if (!c || c.src !== rec.dataUrl) {
+    const el = new Image();
+    c = { src: rec.dataUrl, el, ok: false };
+    IMG_GEO_CACHE.set(rec.id, c);
+    el.onload = () => { c.ok = true; S._imgGeoRev = (S._imgGeoRev || 0) + 1; agendarDraw(); };
+    el.onerror = () => { c.erro = true; };
+    el.src = rec.dataUrl;
+  }
+  return c.ok ? c.el : null;
+}
+function imagemGeoMatriz(rec) {
+  const t = rec && rec.transform;
+  if (!t) return null;
+  const a = Number(t.a), b = Number(t.b), c = Number(t.c), d = Number(t.d), tx = Number(t.tx), ty = Number(t.ty);
+  if (![a, b, c, d, tx, ty].every(Number.isFinite)) return null;
+  const s = Number(S.view.scale) || 1, ox = Number(S.view.ox) || 0, oy = Number(S.view.oy) || 0;
+  return { m11: s * a, m12: -s * b, m21: s * c, m22: -s * d, dx: ox + s * tx, dy: oy - s * ty };
+}
+function desenharImagensGeo(ctx) {
+  if (!S.projeto || layoutAtivo()) return;
+  const lista = imagensGeoLista();
+  if (!lista.length) return;
+  for (const rec of lista) {
+    if (!rec || rec.visible === false) continue;
+    const el = imagemGeoElemento(rec);
+    const m = imagemGeoMatriz(rec);
+    if (!el || !m) continue;
+    const alpha = Math.max(0, Math.min(1, rec.opacidade == null ? 0.55 : Number(rec.opacidade)));
+    if (alpha <= 0.001) continue;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.transform(m.m11, m.m12, m.m21, m.m22, m.dx, m.dy);
+    try { ctx.drawImage(el, 0, 0, Number(rec.width) || el.naturalWidth || el.width, Number(rec.height) || el.naturalHeight || el.height); } catch (e) { /* */ }
+    ctx.restore();
+  }
+}
+function imagemGeoPxDeTela(rec, sx, sy) {
+  const t = rec && rec.transform;
+  if (!t) return null;
+  const w = s2w(sx, sy);
+  const a = Number(t.a), b = Number(t.b), c = Number(t.c), d = Number(t.d), tx = Number(t.tx), ty = Number(t.ty);
+  const det = a * d - b * c;
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-15) return null;
+  const dx = w[0] - tx, dy = w[1] - ty;
+  return [(d * dx - c * dy) / det, (-b * dx + a * dy) / det];
+}
+function imagemGeoTransformPadrao(rec) {
+  const w = Math.max(1, Number(rec && rec.width) || 1), h = Math.max(1, Number(rec && rec.height) || 1);
+  const c = S.canvas || { w: 1000, h: 700 };
+  const s = Number(S.view.scale) || 1;
+  const vw = c.w / s, vh = c.h / s;
+  const k = Math.min((vw * 0.6) / w, (vh * 0.6) / h) || 1;
+  const centroid = s2w(c.w / 2, c.h / 2);
+  const cx = centroid[0], cy = centroid[1];
+  return { a: k, b: 0, c: 0, d: -k, tx: cx - k * w / 2, ty: cy + k * h / 2 };
+}
+export function imagemGeoTransformSimilaridade(pares) {
+  if (!Array.isArray(pares) || pares.length < 2) return null;
+  const [p1, p2] = pares;
+  const px1 = Number(p1.img[0]), py1 = Number(p1.img[1]), px2 = Number(p2.img[0]), py2 = Number(p2.img[1]);
+  const wx1 = Number(p1.world[0]), wy1 = Number(p1.world[1]), wx2 = Number(p2.world[0]), wy2 = Number(p2.world[1]);
+  if (![px1, py1, px2, py2, wx1, wy1, wx2, wy2].every(Number.isFinite)) return null;
+  // q = (px, -py) para alinhar o eixo Y da imagem (para baixo) ao mundo (para cima).
+  const qx1 = px1, qy1 = -py1, qx2 = px2, qy2 = -py2;
+  const dqx = qx2 - qx1, dqy = qy2 - qy1;
+  const dwx = wx2 - wx1, dwy = wy2 - wy1;
+  const den = dqx * dqx + dqy * dqy;
+  if (den < 1e-12) return null;
+  const a = (dwx * dqx + dwy * dqy) / den;
+  const b = (dwy * dqx - dwx * dqy) / den;
+  const tx = wx1 - a * px1 - b * py1;
+  const ty = wy1 - b * px1 + a * py1;
+  return { a, b, c: b, d: -a, tx, ty };
+}
+function lerImagemGeoDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result || ""));
+    fr.onerror = () => reject(fr.error || new Error("falha ao ler imagem"));
+    fr.readAsDataURL(file);
+  });
+}
+function carregarDimensoesImagem(src) {
+  return new Promise((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve({ width: el.naturalWidth || el.width || 1, height: el.naturalHeight || el.height || 1 });
+    el.onerror = () => reject(new Error("imagem inválida"));
+    el.src = src;
+  });
+}
+async function adicionarImagemGeoArquivo(file) {
+  if (!S.projeto || !file) return;
+  if (Number(file.size) > 15 * 1024 * 1024) { toast.warning("Imagem georreferenciada", "Use uma imagem de até 15 MB."); return; }
+  try {
+    const dataUrl = await lerImagemGeoDataUrl(file);
+    const dim = await carregarDimensoesImagem(dataUrl);
+    const rec = {
+      id: "imggeo-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 7),
+      nome: file.name || "imagem", mime: file.type || "image/png", dataUrl,
+      width: dim.width, height: dim.height, opacidade: 0.5, visible: true, transform: null,
+    };
+    rec.transform = imagemGeoTransformPadrao(rec);
+    editor.executar("Adicionar imagem georreferenciada", () => {
+      if (!Array.isArray(S.projeto.imagensGeo)) S.projeto.imagensGeo = [];
+      S.projeto.imagensGeo.push(rec);
+    }, editorCtx);
+    renderImagensGeoUI();
+    draw();
+    toast.info("Imagem adicionada", "Ajuste a opacidade e clique em Calibrar para marcar dois pares de pontos.");
+  } catch (e) {
+    toast.error("Imagem georreferenciada", e.message || String(e));
+  }
+}
+function cancelarCalibracaoImagemGeo(silencioso) {
+  S.imgGeoCalib = null;
+  const cv = $("#epCanvas");
+  if (cv) cv.style.cursor = (typeof cursorFerramenta === "function") ? cursorFerramenta() : "";
+  renderImagensGeoUI();
+  if (!silencioso) toast.info("Calibração", "Calibração da imagem cancelada.");
+}
+function iniciarCalibracaoImagemGeo(id) {
+  const rec = imagemGeoPorId(id);
+  if (!rec) return;
+  if (layoutAtivo()) { toast.warning("Imagem georreferenciada", "Volte à aba Modelo para calibrar a imagem."); return; }
+  rec.visible = true;
+  S.imgGeoCalib = { id, pares: [], etapa: "imagem", imgPx: null };
+  const cv = $("#epCanvas"); if (cv) cv.style.cursor = "crosshair";
+  agendarDraw();
+  renderImagensGeoUI();
+  toast.info("Calibrar imagem", "Clique em um ponto conhecido da IMAGEM; depois clique no ponto correspondente do DESENHO. Repita para o segundo par. Esc cancela.");
+}
+function aoClicarCalibracaoImagemGeo(ev) {
+  const st = S.imgGeoCalib;
+  if (!st) return false;
+  const rec = imagemGeoPorId(st.id);
+  const cv = $("#epCanvas");
+  if (!rec || !cv) { cancelarCalibracaoImagemGeo(true); return false; }
+  const rect = cv.getBoundingClientRect();
+  const sx = (ev.clientX - rect.left) * (S.canvas.w / Math.max(1, rect.width));
+  const sy = (ev.clientY - rect.top) * (S.canvas.h / Math.max(1, rect.height));
+  if (st.etapa === "imagem") {
+    const p = imagemGeoPxDeTela(rec, sx, sy);
+    if (!p || p[0] < -1 || p[1] < -1 || p[0] > rec.width + 1 || p[1] > rec.height + 1) {
+      toast.warning("Calibração", "Clique dentro da área da imagem.");
+      return true;
+    }
+    st.imgPx = p;
+    st.etapa = "mundo";
+    renderImagensGeoUI();
+    toast.info("Calibração", `Par ${st.pares.length + 1}/2: agora clique no ponto correspondente no desenho.`);
+    return true;
+  }
+  const w = s2w(sx, sy);
+  st.pares.push({ img: st.imgPx, world: w });
+  if (st.pares.length >= 2) {
+    const t = imagemGeoTransformSimilaridade(st.pares);
+    if (!t) { toast.error("Calibração", "Os pontos escolhidos são coincidentes ou inválidos. Recomece."); cancelarCalibracaoImagemGeo(true); return true; }
+    editor.executar("Calibrar imagem georreferenciada", () => { rec.transform = t; }, editorCtx);
+    S.imgGeoCalib = null;
+    const cv2 = $("#epCanvas"); if (cv2) cv2.style.cursor = cursorFerramenta();
+    renderImagensGeoUI();
+    draw();
+    toast.success("Imagem calibrada", "Transformação aplicada com dois pares de pontos.");
+    return true;
+  }
+  st.imgPx = null;
+  st.etapa = "imagem";
+  renderImagensGeoUI();
+  toast.info("Calibração", `Par 1/2 registrado. Clique no ponto da imagem para o par 2/2.`);
+  return true;
+}
+function renderImagensGeoUI() {
+  const listaBox = $("#epImgGeoList");
+  const status = $("#epImgGeoStatus");
+  if (!listaBox) return;
+  if (S.imgGeoCalib && !imagemGeoPorId(S.imgGeoCalib.id)) S.imgGeoCalib = null;
+  const lista = imagensGeoLista();
+  listaBox.innerHTML = "";
+  if (status) {
+    if (S.imgGeoCalib) {
+      const st = S.imgGeoCalib;
+      const n = st.pares.length + 1;
+      status.textContent = st.etapa === "imagem"
+        ? `Calibração: par ${Math.min(2, n)}/2 — clique no ponto da IMAGEM (Esc cancela).`
+        : `Calibração: par ${Math.min(2, n)}/2 — clique no ponto correspondente no DESENHO (Esc cancela).`;
+    } else {
+      status.textContent = lista.length ? (lista.length + " imagem(ns) sobreposta(s). Use Calibrar para definir a georreferência.") : "Nenhuma imagem sobreposta.";
+    }
+  }
+  for (const rec of lista) {
+    const row = document.createElement("div");
+    row.className = "ep-imggeo-row";
+    const top = document.createElement("div"); top.className = "ep-imggeo-row-top";
+    const chk = document.createElement("input"); chk.type = "checkbox"; chk.checked = rec.visible !== false; chk.title = "Mostrar/ocultar imagem";
+    chk.addEventListener("change", () => { rec.visible = chk.checked; S._imgGeoRev = (S._imgGeoRev || 0) + 1; agendarDraw(); });
+    const nome = document.createElement("span"); nome.className = "ep-imggeo-nome"; nome.textContent = rec.nome || rec.id; nome.title = rec.nome || rec.id;
+    const btnCal = document.createElement("button"); btnCal.type = "button"; btnCal.className = "ep-btn small"; btnCal.textContent = "Calibrar";
+    btnCal.disabled = !!S.imgGeoCalib;
+    btnCal.addEventListener("click", () => iniciarCalibracaoImagemGeo(rec.id));
+    const btnRem = document.createElement("button"); btnRem.type = "button"; btnRem.className = "ep-btn small"; btnRem.textContent = "Remover";
+    btnRem.addEventListener("click", () => {
+      editor.executar("Remover imagem georreferenciada", () => {
+        S.projeto.imagensGeo = imagensGeoLista().filter((x) => x.id !== rec.id);
+      }, editorCtx);
+      IMG_GEO_CACHE.delete(rec.id);
+      if (S.imgGeoCalib && S.imgGeoCalib.id === rec.id) cancelarCalibracaoImagemGeo(true);
+      renderImagensGeoUI(); draw();
+    });
+    top.append(chk, nome, btnCal, btnRem);
+    const ctrl = document.createElement("div"); ctrl.className = "ep-imggeo-row-ctrl";
+    const lbl = document.createElement("span"); lbl.textContent = "Opacidade";
+    const range = document.createElement("input"); range.type = "range"; range.min = "0"; range.max = "100"; range.step = "1";
+    range.value = String(Math.round((rec.opacidade == null ? 0.55 : Number(rec.opacidade)) * 100));
+    const val = document.createElement("span"); val.textContent = range.value + "%";
+    range.addEventListener("input", () => {
+      rec.opacidade = Math.max(0, Math.min(1, Number(range.value) / 100));
+      val.textContent = range.value + "%";
+      S._imgGeoRev = (S._imgGeoRev || 0) + 1;
+      agendarDraw();
+    });
+    ctrl.append(lbl, range, val);
+    row.append(top, ctrl);
+    listaBox.appendChild(row);
+  }
+}
+function ligarEventosImagemGeo() {
+  $("#epImgGeoAdd")?.addEventListener("click", () => { $("#epImgGeoFile")?.click(); });
+  $("#epImgGeoFile")?.addEventListener("change", async (ev) => {
+    const inp = ev.target; const f = inp.files && inp.files[0]; inp.value = "";
+    if (f) await adicionarImagemGeoArquivo(f);
+  });
+  const cv = $("#epCanvas");
+  if (cv) {
+    cv.addEventListener("pointerdown", (ev) => {
+      if (!S.imgGeoCalib) return;
+      const tratado = aoClicarCalibracaoImagemGeo(ev);
+      if (tratado) { ev.preventDefault(); ev.stopPropagation(); ev.stopImmediatePropagation(); }
+    }, true);
+  }
+  window.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && S.imgGeoCalib) { ev.preventDefault(); cancelarCalibracaoImagemGeo(false); }
+  }, true);
+}
+
 function resizeCanvas() {
   const wrap = $("#epCanvasWrap");
   const cv = $("#epCanvas");
@@ -6892,6 +7210,11 @@ function chaveConteudoFundo() {
     S.base ? (S.base.rev || 0) : 0,
     S.projeto && S.projeto.baseCapturada ? (S.projeto.baseCapturada.rev || 0) : 0,
     S.projeto && S.projeto.baseCapturada ? (S.projeto.baseCapturada.id || "") : "",
+    S.projeto ? (S.projeto.imagensGeo || []).map((im) => [
+      im && im.id, im && im.visible !== false ? 1 : 0, im && im.opacidade,
+      im && im.transform ? [im.transform.a, im.transform.b, im.transform.c, im.transform.d, im.transform.tx, im.transform.ty].join(",") : "",
+    ].join(":")).join("|") : "",
+    S._imgGeoRev || 0,
     e.mostrarDesenho, layers, filtros,
     e.desenhoExtra ? e.desenhoExtra.length : 0,
     S._projToken || 0, S.projeto ? (S.projeto._desenhoRev || 0) : 0,
@@ -6909,6 +7232,7 @@ function desenharFundo(bctx, cl) {
   bctx.fillStyle = corFundoCanvas(cl);
   bctx.fillRect(0, 0, c.w, c.h);
   if (S.projeto && !layout) desenharMapa(bctx, S.projeto, S.view, c.w, c.h, S.mapa, S.tiles);
+  if (S.projeto && !layout) desenharImagensGeo(bctx);
 
   const w0 = s2w(0, c.h), w1 = s2w(c.w, 0);
   const passo = niceStep(110 / S.view.scale);
@@ -12888,6 +13212,7 @@ function ligarEventos() {
     btn.addEventListener("click", () => {
       selecionarAbaSidebar(btn.dataset.epTab);
       if (S.tab === "detalhes") renderDetalhes();
+      if (S.tab === "inserir") { try { renderInserirBlocos(); renderImagensGeoUI(); } catch (e) { /* */ } }
     });
   });
   $$("#epChipsProb .ep-chip").forEach((ch) => {
@@ -13449,6 +13774,7 @@ export function initEProject() {
   if (S.iniciado) return;
   if (!$("#epCanvas")) return;
   S.iniciado = true;
+  S.imgGeoCalib = null;
   S.tiles = new CacheTiles(agendarDraw);
   modaisApi = criarModais({
     renderTudo, draw: () => draw(), salvarTexto,
@@ -13499,6 +13825,11 @@ export function initEProject() {
     analisarProjeto, exportarDxf, salvarJson, renderTudo,
     draw: () => draw(), nomeBaseSaida,
     executarEdicao: (desc, fn) => editor.executar(desc, fn, editorCtx),
+    iniciarLoteIA: () => editor.iniciarLoteIA(),
+    finalizarLoteIA: (desc) => editor.finalizarLoteIA(desc, editorCtx),
+    cancelarLoteIA: () => editor.cancelarLoteIA(editorCtx),
+    capturarTelaIA,
+    auditarIA: () => (S.projeto ? auditarProjetoDxf(S.projeto) : null),
     irParaModelo: () => { if (layoutAtivo()) trocarEspacoLayout("modelo"); },
     enquadrar: () => { if (S.projeto) { fitView(); draw(); } },
     mudarFerramenta,
@@ -13545,6 +13876,19 @@ export function initEProject() {
       draw();
       return true;
     },
+    selecionarCabos: (indices) => {
+      if (!S.projeto) return false;
+      const idxs = Array.from(new Set((indices || []).map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n < (S.projeto.trechos || []).length)));
+      if (!idxs.length) return false;
+      S.editor.selecionados = new Set(idxs.map((i) => editor.chaveTrecho(i)));
+      S.editor.dxfSel = null; S.editor.textoSelecionado = null; S.editor.cercaSel = [];
+      S.selecionado = null;
+      selecionarAbaSidebar("detalhes");
+      atualizarSelecaoListas(); renderSelectionBar(); renderDetalhes();
+      if (idxs.length === 1) focarNoItem("trecho", idxs[0]);
+      draw();
+      return true;
+    },
     postesSelecionados: () => Array.from(S.editor.selecionados || []).filter((k) => k.startsWith("poste:")).map((k) => Number(k.slice(6))),
     trechosSelecionados: () => Array.from(S.editor.selecionados || []).filter((k) => k.startsWith("trecho:")).map((k) => Number(k.slice(7))),
   });
@@ -13583,6 +13927,7 @@ export function initEProject() {
   atualizarRotulosBaseUI();
   aplicarSidebarUI();
   ligarCanvas();
+  ligarEventosImagemGeo();
   iaApi.iniciarIA();
   atualizarArquivosUI();
   renderProjTabs();

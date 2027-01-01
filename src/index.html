@@ -1071,6 +1071,15 @@
                 </section>
 
                 <section class="ep-panel" id="epPanelInserir">
+                  <div class="ep-imggeo" id="epImgGeoBox">
+                    <div class="ep-imggeo-head">
+                      <span>Imagem georreferenciada</span>
+                      <button class="ep-btn small" id="epImgGeoAdd" type="button">Adicionar imagem</button>
+                      <input type="file" id="epImgGeoFile" accept="image/png,image/jpeg,image/webp" hidden>
+                    </div>
+                    <div class="ep-imggeo-status" id="epImgGeoStatus">Nenhuma imagem sobreposta.</div>
+                    <div class="ep-imggeo-list" id="epImgGeoList"></div>
+                  </div>
                   <div class="ep-insert-head">
                     <div class="ep-insert-search">
                       <svg class="icon icon-sm"><use href="#i-search"/></svg>
@@ -1088,20 +1097,100 @@
 
                 <section class="ep-panel" id="epPanelIa">
                   <details class="ep-ia-config" id="epIaConfig">
-                    <summary>Configurar OpenCode <span id="epIaModelBadge"></span></summary>
+                    <summary>Configurar IA <span id="epIaModelBadge"></span></summary>
                     <div class="ep-ia-body">
-                      <label class="ep-field"><span>API key</span><input type="password" id="epIaKey" placeholder="Cole sua chave do OpenCode" autocomplete="off"></label>
                       <div class="ep-grid-2">
-                        <label class="ep-field"><span>Modelo</span><input type="text" id="epIaModel" value="deepseek-v4.1-flash"></label>
-                        <label class="ep-field"><span>Base URL</span><input type="text" id="epIaBase" value="https://opencode.ai/inference/openai/v1"></label>
+                        <label class="ep-field"><span>Provedor</span>
+                          <select id="epIaProvider">
+                            <option value="opencode">OpenCode Go</option>
+                            <option value="anthropic">Claude (Anthropic)</option>
+                            <option value="openai">ChatGPT (OpenAI)</option>
+                            <option value="custom">Personalizado (OpenAI-compatível)</option>
+                          </select>
+                        </label>
+                        <label class="ep-field"><span>Modelo</span>
+                          <select id="epIaModel"></select>
+                        </label>
                       </div>
+                      <label class="ep-field" id="epIaModelCustomWrap" style="display:none"><span>Modelo personalizado</span><input type="text" id="epIaModelCustom" placeholder="ex.: meu-modelo" autocomplete="off"></label>
+                      <label class="ep-field"><span>Agente especializado</span>
+                        <select id="epIaAgente"><option value="auto">Automático (coordenação por assunto)</option></select>
+                      </label>
+                      <label class="ep-field"><span>API key</span><input type="password" id="epIaKey" placeholder="Cole a chave do provedor selecionado" autocomplete="off"></label>
+                      <div class="ep-ia-actions">
+                        <button class="ep-btn small" id="epIaModelosAtualizar" type="button" title="Buscar os modelos disponíveis na API">Atualizar modelos</button>
+                        <button class="ep-btn small" id="epIaTestar" type="button" title="Validar a chave e listar os modelos">Testar conexão</button>
+                        <span class="ep-ia-cfg-status" id="epIaCfgStatus"></span>
+                      </div>
+                      <details class="ep-ia-advanced">
+                        <summary>URL e opções avançadas</summary>
+                        <label class="ep-field"><span>Base URL (automática)</span><input type="text" id="epIaBase" readonly></label>
+                        <div class="ep-ia-hint" id="epIaProviderHint"></div>
+                      </details>
+                      <details class="ep-ia-advanced" id="epIaSttBox">
+                        <summary>Voz / transcrição</summary>
+                        <label class="ep-field"><span>Motor de reconhecimento</span>
+                          <select id="epIaSttMode">
+                            <option value="auto">Automático (reconhecimento do Windows/navegador)</option>
+                            <option value="whisper">Whisper API (OpenAI-compatível)</option>
+                          </select>
+                        </label>
+                        <div id="epIaSttFields" style="display:none;flex-direction:column;gap:8px">
+                          <label class="ep-field"><span>Base URL da transcrição</span><input type="text" id="epIaSttBase" value="https://api.openai.com/v1" autocomplete="off"></label>
+                          <div class="ep-grid-2">
+                            <label class="ep-field"><span>Modelo de transcrição</span><input type="text" id="epIaSttModel" value="gpt-4o-mini-transcribe" autocomplete="off"></label>
+                            <label class="ep-field"><span>API key (opcional)</span><input type="password" id="epIaSttKey" placeholder="Vazio = usa a chave da OpenAI" autocomplete="off"></label>
+                          </div>
+                          <div class="ep-ia-hint">Envia trechos de fala detectados por VAD. Requer chave com acesso ao endpoint /audio/transcriptions.</div>
+                        </div>
+                      </details>
+                      <details class="ep-ia-advanced" id="epIaPrefsBox">
+                        <summary>Agente, preferências, perfis e playbooks</summary>
+                        <label class="ep-field"><span>Playbook</span>
+                          <select id="epIaPlaybook"><option value="">Escolher um playbook…</option></select>
+                        </label>
+                        <div class="ep-grid-2">
+                          <label class="ep-field"><span>Perfil de trabalho</span>
+                            <select id="epIaPerfil"><option value="">Sem perfil</option></select>
+                          </label>
+                          <label class="ep-field"><span>Nome do perfil (cliente/obra)</span>
+                            <input type="text" id="epIaPerfilNome" placeholder="Ex.: Neoenergia PE — urbano" autocomplete="off">
+                          </label>
+                        </div>
+                        <div class="ep-ia-actions">
+                          <button class="ep-btn small" id="epIaPerfilSalvar" type="button">Salvar perfil</button>
+                          <button class="ep-btn small" id="epIaPerfilExcluir" type="button">Excluir perfil</button>
+                        </div>
+                        <label class="ep-field"><span>Preferências da IA para este projeto</span>
+                          <textarea id="epIAPreferencias" rows="3" placeholder="Ex.: use a camada TEXTOS_NOVOS para textos; mantenha anotações à direita dos postes; não altere cabos BT sem confirmação."></textarea>
+                        </label>
+                        <label class="ep-field"><span>Regras estruturadas (uma por linha: chave = valor)</span>
+                          <textarea id="epIaRegras" rows="3" spellcheck="false" placeholder="camada_texto = TEXTOS_NOVOS&#10;estrutura_instalar = N3&#10;anotacao_lado = direita"></textarea>
+                        </label>
+                        <label class="ep-check-line"><input type="checkbox" id="epIaPrevia" checked> Revisar antes de aplicar (prévia/dry-run)</label>
+                        <div class="ep-ia-mcp-head" style="margin-top:4px"><span>Playbooks personalizados</span></div>
+                        <div class="ep-grid-2">
+                          <label class="ep-field"><span>Nome</span><input type="text" id="epIaPlaybookNome" placeholder="Ex.: Conferência mensal" autocomplete="off"></label>
+                          <label class="ep-field"><span>Prompt do playbook</span><input type="text" id="epIaPlaybookPrompt" placeholder="Descreva a rotina..." autocomplete="off"></label>
+                        </div>
+                        <div class="ep-ia-actions">
+                          <button class="ep-btn small" id="epIaPlaybookSalvar" type="button">Salvar playbook</button>
+                        </div>
+                        <div class="ep-ia-mcp-head" style="margin-top:4px">
+                          <span>Base de conhecimento (RAG local)</span>
+                          <button class="ep-btn small" id="epIaConhecimentoAdd" type="button" title="Adicionar arquivos TXT, MD, JSON ou CSV à base local">Adicionar documentos</button>
+                          <input type="file" id="epIaConhecimentoFile" accept=".txt,.md,.json,.csv,text/plain,application/json,text/csv" multiple hidden>
+                        </div>
+                        <div class="ep-ia-hint">Os documentos ficam salvos localmente e são pesquisados junto com o projeto atual, catálogo de estruturas e blocos.</div>
+                        <div class="ep-ia-mcp-status" id="epIaConhecimentoLista">Nenhum documento na base de conhecimento.</div>
+                      </details>
                       <div class="ep-ia-mcp">
                         <div class="ep-ia-mcp-head">
                           <span>Servidores MCP (opcional)</span>
                           <button class="ep-btn small" id="epIaMcpAtualizar" type="button" title="Conectar e descobrir ferramentas dos servidores MCP">Atualizar MCP</button>
                         </div>
                         <label class="ep-field"><span>JSON no formato OpenCode (mcp) ou lista de servidores</span>
-                          <textarea id="epIaMcp" rows="5" spellcheck="false" placeholder='[{"nome":"meu-mcp","url":"http://localhost:3000/mcp"}]&#10;ou {"mcp":{"servers":{"meu":{"type":"remote","url":"...","headers":{}}}}}&#10;local: {"nome":"fs","command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","C:/"]}'></textarea>
+                          <textarea id="epIaMcp" rows="4" spellcheck="false" placeholder='[{"nome":"meu-mcp","url":"http://localhost:3000/mcp"}]&#10;ou {"mcp":{"servers":{"meu":{"type":"remote","url":"...","headers":{}}}}}&#10;local: {"nome":"fs","command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","C:/"]}'></textarea>
                         </label>
                         <div class="ep-ia-mcp-status" id="epIaMcpStatus">Nenhum servidor MCP conectado.</div>
                       </div>
@@ -1109,14 +1198,31 @@
                     </div>
                   </details>
                   <div class="ep-ia-chat" id="epIaChat"></div>
+                  <div class="ep-ia-review" id="epIaPlano" style="display:none">
+                    <span id="epIaPlanoTexto"></span>
+                    <button class="ep-btn small" id="epIaPlanoAplicar" type="button">Aplicar plano</button>
+                    <button class="ep-btn small" id="epIaPlanoCancelar" type="button">Cancelar</button>
+                  </div>
+                  <div class="ep-ia-review" id="epIaRevisao" style="display:none">
+                    <span id="epIaRevisaoTexto"></span>
+                    <button class="ep-btn small" id="epIaRevisaoDesfazer" type="button">Desfazer alteração</button>
+                    <button class="ep-btn small" id="epIaRevisaoFechar" type="button">Fechar</button>
+                  </div>
+                  <div class="ep-ia-attach" id="epIaAnexos" style="display:none"></div>
                   <div class="ep-ia-input">
-                    <textarea id="epIaInput" rows="2" placeholder="Ex.: Liste as pendências, mude a descrição do cabo MT:P2-P1, aplique as estruturas sugeridas…"></textarea>
+                    <input type="file" id="epIaAnexoFile" accept="image/png,image/jpeg,image/webp" multiple style="display:none">
+                    <button class="ep-btn ep-ia-attach-btn" id="epIaTela" type="button" title="Analisar tela atual: captura o desenho com a posição da viewport" aria-label="Analisar tela atual"><svg class="icon icon-sm"><use href="#i-eye"/></svg></button>
+                    <button class="ep-btn ep-ia-attach-btn" id="epIaAnexar" type="button" title="Anexar imagem (ou cole com Ctrl+V)" aria-label="Anexar imagem"><svg class="icon icon-sm"><use href="#i-image"/></svg></button>
+                    <textarea id="epIaInput" rows="2" placeholder="Descreva o que quer fazer ou cole uma imagem com Ctrl+V…"></textarea>
                     <button class="ep-btn ep-ia-mic" id="epIaMic" type="button" title="Falar com o assistente (microfone)" aria-label="Falar com o assistente"><svg class="icon icon-sm"><use href="#i-mic"/></svg></button>
                     <button class="ep-btn primary" id="epIaSend" type="button">Enviar</button>
                   </div>
                   <div class="ep-ia-foot">
-                    <span>Ferramentas locais + MCP configurados · voz pt-BR</span>
-                    <button class="ep-btn small" id="epIaLimpar" type="button">Limpar conversa</button>
+                    <span id="epIaVozStatus">Ferramentas locais + MCP configurados · voz pt-BR</span>
+                    <span style="display:flex;gap:4px;flex:0 0 auto">
+                      <button class="ep-btn small" id="epIaRevisarProjeto" type="button" title="Executar revisão automática do projeto">Revisar projeto</button>
+                      <button class="ep-btn small" id="epIaLimpar" type="button">Limpar conversa</button>
+                    </span>
                   </div>
                 </section>
               </aside>

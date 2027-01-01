@@ -29,7 +29,7 @@ import {
 } from "../src/js/modules/eproject/barra-acoes.js";
 import { padronizarProjeto, preverPadronizacao } from "../src/js/modules/eproject/padronizacao.js";
 import { diagnosticarCompatibilidade } from "../src/js/modules/eproject/diagnostico.js";
-import { caixaTexto, envolverTexto, localParaMundo, mundoParaLocal, normalizarEstilo, ESTILOS_TEXTO, parseMtextDxf, layoutTextoMundo, layoutTextoMundoCache, bboxTextoPrim, larguraMtextTexto } from "../src/js/modules/eproject/texto.js";
+import { caixaTexto, envolverTexto, localParaMundo, mundoParaLocal, normalizarEstilo, ESTILOS_TEXTO, parseMtextDxf, repararTextoCorrompido, layoutTextoMundo, layoutTextoMundoCache, bboxTextoPrim, larguraMtextTexto } from "../src/js/modules/eproject/texto.js";
 import { definirGeo, utmDeDesenho, desenhoDeUtm, temGeo, geoConfig } from "../src/js/modules/eproject/geo.js";
 import { calcularGeom } from "../src/js/modules/eproject/mapa.js";
 import { analisar, resumo, resumoStatusProjeto, snapshotEditavel, restaurarEditavel, criarPoste, criarTrecho, normalizarOperacaoCabo as normalizarOpCabo, clonarDados, snapshotsIguais, projetoParaJson, projetoDeJson } from "../src/js/modules/eproject/analise.js";
@@ -40,6 +40,10 @@ import { hexParaRgb, rgbParaHex, rgbParaTrueColor, trueColorParaRgb, trueColorPa
 import { anotacaoPoste, anotacaoCabo, ANOT, bboxAnotacao, bboxAnotacaoCabo, contextoAnotacoesCabos, linhasRamaisPoste, medirAnguloEntreSegmentos } from "../src/js/modules/eproject/anotacao.js";
 import { carregarAtalhos, normalizarCombo, definirAtalho, acaoDoEvento, ACOES_ATALHO } from "../src/js/modules/eproject/atalhos.js";
 import { interpretarConfigMcp, normalizarConfigMcp, parseRespostaMcp, resumoResultadoMcp, cabecalhosChatIA, criarIA } from "../src/js/modules/eproject/ia.js";
+import { cabecalhosProvedorIA, montarCorpoChatIA, interpretarRespostaChatIA, parsearListaModelos, modeloSuportaImagem, urlChatProvedor } from "../src/js/modules/eproject/ia-provedores.js";
+import { buscarEntidadesProjeto } from "../src/js/modules/eproject/ia-consulta.js";
+import { definirCamada, renomearCamada, moverParaCamada, definirEstiloTexto, inserirBlocoProjeto, listarBlocosIA } from "../src/js/modules/eproject/ia-cad.js";
+import { corrigirTranscricaoTecnica, montarMultipartWhisper } from "../src/js/modules/eproject/voz.js";
 import { resolverComando, buscarComandos, COMANDOS, parseCoordenada, parseDistanciaMover } from "../src/js/modules/eproject/cmdline.js";
 import {
   interpretarDirecaoDeslocamento, parseDistanciaDeslocamento, formatarMetragemDeslocamento,
@@ -71,7 +75,10 @@ import {
   serializarBaseCapturada, baseCapturadaDeJson, transformBase, bboxMundoBaseCapturada,
   normalizarRotulosBase, linhasRotuloPosteBase, linhasRotuloInstBase, BASE_ROTULOS_PADRAO, BASE_ROTULOS_CAMPOS,
 } from "../src/js/modules/eproject/base-capturada.js";
-import { pickEntidadeDxfAt, sequenciaDxf, transladarEntidade, escalarBlocoEntidade, rotacionarEntidade, entidadesExplodidasDe, serializarProjetoAutosave, restaurarProjetoAutosave } from "../src/js/modules/eproject/index.js";
+import { pickEntidadeDxfAt, sequenciaDxf, transladarEntidade, escalarBlocoEntidade, rotacionarEntidade, entidadesExplodidasDe, serializarProjetoAutosave, restaurarProjetoAutosave, imagemGeoTransformSimilaridade } from "../src/js/modules/eproject/index.js";
+import { revisarProjeto } from "../src/js/modules/eproject/revisor.js";
+import { AGENTES_IA, detectarAgenteIA, filtrarFerramentasAgente, infoAgenteIA } from "../src/js/modules/eproject/ia-agentes.js";
+import { buscarConhecimento, documentosDoProjeto } from "../src/js/modules/eproject/ia-conhecimento.js";
 import { obterDisplayListDxf, invalidarDisplayListDxf } from "../src/js/modules/eproject/display-list.js";
 import {
   CERCA, CERCA_CFG_PADRAO, normalizarOpcoesCerca, criarEntidadeCercaPolilinha,
@@ -206,7 +213,7 @@ test("DXF do eProject: blocos, cabos, analise e escrita com XDATA", () => {
   assert.match(saida, /POSTE_DT_E/);
   assert.match(saida, /POSTE_DT_I/);
   assert.match(saida, /CADSUITE/);
-  assert.match(saida, /AC1015/);
+  assert.match(saida, /AC1021/);
   // Entidades dos blocos com cor ByBlock: herdam a cor da camada do INSERT no CAD.
   assert.match(saida, /\n62\n0\n100\nAcDbLine/);
   // Camadas de poste com cor 7 (branco/preto adaptativo), como no CadSuite.
@@ -1542,8 +1549,8 @@ test("DXF: header, extensoes, view, encoding Unicode, blocos usados e auditoria"
     desenho: [], layouts: [],
   };
   const out = escreverDxf(projeto);
-  assert.match(out, /\n9\n\$ACADVER\n1\nAC1015\n/);
-  assert.match(out, /\n9\n\$DWGCODEPAGE\n3\nANSI_1252\n/);
+  assert.match(out, /\n9\n\$ACADVER\n1\nAC1021\n/);
+  assert.match(out, /\n9\n\$DWGCODEPAGE\n3\nUTF-8\n/);
   assert.match(out, /\n9\n\$INSUNITS\n70\n6\n/);
   assert.match(out, /\n9\n\$MEASUREMENT\n70\n1\n/);
   assert.match(out, /\n9\n\$EXTMIN\n10\n-?\d/);
@@ -1554,7 +1561,8 @@ test("DXF: header, extensoes, view, encoding Unicode, blocos usados e auditoria"
   assert.match(out, /\n2\nPOSTE_R_I\n/, "bloco do poste circular presente");
   assert.match(out, /\n0\nINSERT\n[\s\S]{0,320}\n2\nPOSTE_R_I\n/);
   assert.ok(!/\n2\nPOSTE_DT_I\n/.test(out), "blocos CadSuite nao usados ficam fora");
-  assert.ok(out.includes("N\\U+00C3O"), "acentos escapados em AC1015");
+  assert.ok(out.includes("NÃO"), "acentos literais em AC1021/UTF-8");
+  assert.ok(!/\\U\+00C3/.test(out), "nao usa escape legado em AC1021");
   const aud = auditarTextoDxf(out);
   assert.equal(aud.ok, true, "auditoria do DXF gerado: " + aud.erros.join("; "));
   assert.ok(aud.resumo.handseed > aud.resumo.maxHandle);
@@ -1565,6 +1573,76 @@ test("DXF: header, extensoes, view, encoding Unicode, blocos usados e auditoria"
   const auditBad = auditarProjetoDxf({ postes: [], trechos: [], textos: [{ x: NaN, y: 0, texto: "x", h: 2.5 }], desenho: [], layouts: [] });
   assert.equal(auditBad.ok, false);
   assert.ok(auditBad.erros.some((e) => /invalida/.test(e)));
+});
+
+test("DXF: acentos, simbolos e escapes MTEXT sobrevivem ao round-trip UTF-8", () => {
+  const texto = "NÃO IDENTIFICADO 20°C Ø50 ±5% {x} C:\\TEMP\nLinha 2 ÇÃÕÉ";
+  const projeto = {
+    postes: [], trechos: [],
+    textos: [{ x: 0, y: 0, texto, h: 2.5, rot: 0, layer: "0", cor: 7 }],
+    desenho: [], layouts: [],
+  };
+  const out = escreverDxf(projeto);
+  assert.ok(out.includes("NÃO IDENTIFICADO"), "texto UTF-8 literal no DXF");
+  assert.ok(out.includes("\\{x\\}"), "chaves estruturais continuam escapadas no MTEXT");
+  assert.ok(!out.includes("\\U+00C3"), "nao reintroduz escape legado");
+  assert.equal(auditarTextoDxf(out).ok, true);
+  const relido = lerDxf(out, {});
+  const txt = relido.desenho.flatMap((e) => e.prims || []).find((p) => p.t === "text");
+  assert.ok(txt, "MTEXT relido");
+  assert.equal(txt.txt, texto, "texto volta identico, incluindo acentos, simbolos, chaves, barra e quebra de linha");
+});
+
+test("DXF: U+FFFD legado repara termos conhecidos e nao bloqueia a exportacao", () => {
+  assert.equal(repararTextoCorrompido("CARACTER\uFFFDSTICAS"), "CARACTERÍSTICAS");
+  assert.equal(repararTextoCorrompido("Chave a ol\uFFFDo"), "Chave a óleo");
+  assert.equal(repararTextoCorrompido("caracter\uFFFDsticas"), "características");
+  const projeto = {
+    postes: [], trechos: [],
+    textos: [{ x: 0, y: 0, texto: "CARACTER\uFFFDSTICAS", h: 2.5, rot: 0, layer: "0", cor: 7 }],
+    desenho: [], layouts: [],
+  };
+  const out = escreverDxf(projeto);
+  assert.ok(out.includes("CARACTERÍSTICAS"), "termo conhecido reparado na exportacao");
+  assert.ok(!out.includes("\uFFFD"), "sem caractere de substituicao no termo reparado");
+  assert.equal(auditarTextoDxf(out).ok, true);
+  const out2 = escreverDxf({ ...projeto, textos: [{ ...projeto.textos[0], texto: "TEXTO\uFFFDDESCONHECIDO" }] });
+  assert.ok(out2.includes("TEXTO\uFFFDDESCONHECIDO"), "texto desconhecido nao e alterado");
+  const aud2 = auditarTextoDxf(out2);
+  assert.equal(aud2.ok, true, "U+FFFD nao bloqueia exportacao");
+  assert.ok(aud2.avisos.some((a) => /U\+FFFD/.test(a)), "auditoria apenas avisa");
+});
+
+test("DXF: anotacao de poste com varias linhas vira um unico MTEXT por campo", () => {
+  const p = criarPoste({
+    numero: 43, x: 0, y: 0, operacao: "Instalar", tipo: "DT", altura: 12, esforco: "600",
+    codigoDescricao: "2. 12:1500R",
+    estruturasInstalar: ["ATRINT-EQ", "RT", "PR", "N3", "N4", "N5"], estruturasManter: [],
+  });
+  const out = escreverDxf({ postes: [p], trechos: [], textos: [], desenho: [], layouts: [] });
+  const blocos = out.split(/\n0\nMTEXT\n/).slice(1);
+  const alvo = blocos.filter((b) => b.includes("ATRINT-EQ") && b.includes("\\P"));
+  assert.equal(alvo.length, 1, "todas as linhas do campo ficam em um unico MTEXT");
+  assert.ok(alvo[0].includes("\\P"), "quebras de linha dentro do mesmo MTEXT");
+  assert.ok(/\n44\n0\.81\n71\n1\n/.test(alvo[0]), "entrelinha 1.35h e ancora topo-esquerda");
+  assert.equal(auditarTextoDxf(out).ok, true);
+});
+
+test("DXF: linetype importado ZWCAD_ISO12W100 e declarado e nao bloqueia a exportacao", () => {
+  const projeto = {
+    postes: [], trechos: [], textos: [],
+    desenho: [{
+      tipo: "LWPOLYLINE", camada: "0", bloco: "", prims: [
+        { t: "poly", pts: [[0, 0], [10, 0]], closed: false, aci: 7, lt: "ZWCAD_ISO12W100", ltS: 0.35 },
+      ],
+    }],
+    layouts: [],
+  };
+  const out = escreverDxf(projeto);
+  assert.match(out, /\n2\nZWCAD_ISO12W100\n[\s\S]{0,180}\n49\n12\.0000/);
+  const aud = auditarTextoDxf(out);
+  assert.equal(aud.ok, true, "auditoria: " + aud.erros.join("; "));
+  assert.ok(!aud.erros.some((e) => /Linetype inexistente/.test(e)));
 });
 
 test("DXF: estilos, camadas e metadados/base de bloco preservados no round-trip", () => {
@@ -4252,4 +4330,258 @@ test("rotulos da base: campos configuraveis por tipo (altura, esforco, material 
   assert.deepEqual(linhasRotuloInstBase(inst, normalizarRotulosBase({ inst: [] })), []);
   assert.equal(BASE_ROTULOS_CAMPOS.postes.some((c) => c.id === "altura"), true);
   assert.equal(BASE_ROTULOS_CAMPOS.postes.some((c) => c.id === "esforco"), true);
+});
+
+test("IA: provedores, URLs automaticas, modelos e cabecalhos por tipo de API", () => {
+  assert.equal(urlChatProvedor("opencode", "https://opencode.ai/inference/openai/v1/"), "https://opencode.ai/inference/openai/v1/chat/completions");
+  assert.equal(urlChatProvedor("anthropic", "https://api.anthropic.com/v1"), "https://api.anthropic.com/v1/messages");
+  assert.equal(urlChatProvedor("openai", ""), "https://api.openai.com/v1/chat/completions");
+  const hA = cabecalhosProvedorIA("anthropic", "https://api.anthropic.com/v1", "sk-ant", "sess");
+  assert.equal(hA["x-api-key"], "sk-ant");
+  assert.equal(hA["anthropic-version"], "2023-06-01");
+  assert.equal(hA.Authorization, undefined);
+  const hO = cabecalhosProvedorIA("opencode", "https://opencode.ai/inference/openai/v1", "sk-oc", "sess-1");
+  assert.equal(hO.Authorization, "Bearer sk-oc");
+  assert.equal(hO["x-opencode-session"], "sess-1");
+  const lista = parsearListaModelos("openai", { data: [
+    { id: "gpt-4.1" }, { id: "text-embedding-3-large" }, { id: "gpt-4o" }, { id: "gpt-4.1" },
+  ] });
+  assert.deepEqual(lista.map((m) => m.id), ["gpt-4.1", "gpt-4o"]);
+  assert.equal(modeloSuportaImagem("gpt-4.1"), true);
+  assert.equal(modeloSuportaImagem("deepseek-v4.1-flash"), false);
+  assert.equal(modeloSuportaImagem("claude-sonnet-4-5"), true);
+});
+
+test("IA: imagens e ferramentas sao adaptadas para OpenAI e Anthropic", () => {
+  const msgs = [
+    { role: "system", content: "sistema" },
+    { role: "user", content: [{ type: "text", text: "veja" }, { type: "image", mime: "image/png", data: "QUJD" }] },
+    { role: "assistant", content: "", tool_calls: [{ id: "t1", type: "function", function: { name: "listar", arguments: "{\"x\":1}" } }] },
+    { role: "tool", tool_call_id: "t1", name: "listar", content: "{\"ok\":true}" },
+  ];
+  const tools = [{ type: "function", function: { name: "listar", description: "lista", parameters: { type: "object", properties: { x: { type: "number" } } } } }];
+  const openai = montarCorpoChatIA("openai", { model: "gpt-4.1" }, msgs, tools);
+  assert.equal(openai.model, "gpt-4.1");
+  assert.deepEqual(openai.messages[1].content[1], { type: "image_url", image_url: { url: "data:image/png;base64,QUJD" } });
+  assert.equal(openai.tools[0].function.name, "listar");
+  const ant = montarCorpoChatIA("anthropic", { model: "claude-sonnet-4-5" }, msgs, tools);
+  assert.equal(ant.system, "sistema");
+  assert.equal(ant.max_tokens, 4096);
+  assert.equal(ant.messages[0].content[1].type, "image");
+  assert.equal(ant.messages[0].content[1].source.media_type, "image/png");
+  assert.ok(Array.isArray(ant.messages[1].content) && ant.messages[1].content.some((b) => b.type === "tool_use"));
+  assert.equal(ant.messages[2].content[0].type, "tool_result");
+  assert.equal(ant.tools[0].input_schema.type, "object");
+  const respA = interpretarRespostaChatIA("anthropic", { content: [
+    { type: "text", text: "vou listar" }, { type: "tool_use", id: "toolu_1", name: "listar", input: { x: 1 } },
+  ] });
+  assert.equal(respA.content, "vou listar");
+  assert.equal(respA.tool_calls[0].id, "toolu_1");
+  assert.equal(respA.tool_calls[0].function.name, "listar");
+  assert.deepEqual(JSON.parse(respA.tool_calls[0].function.arguments), { x: 1 });
+  const respO = interpretarRespostaChatIA("openai", { choices: [{ message: { content: "ok", tool_calls: [] } }] });
+  assert.equal(respO.content, "ok");
+});
+
+test("IA: consulta espacial por regiao/circulo e filtros de postes, cabos, textos e desenho", () => {
+  const proj = {
+    postes: [
+      { id: "P1", numero: 1, x: 0, y: 0, operacao: "Instalar", tipo: "DT", estruturasInstalar: ["N3"] },
+      { id: "P2", numero: 2, x: 100, y: 0, operacao: "Manter", tipo: "DT", estruturasManter: ["N4"] },
+    ],
+    trechos: [
+      { rede: "MT", origem: 1, destino: 2, operacao: "Instalando", condutor: "P70", descricao: "MT P1-P2" },
+    ],
+    textos: [{ x: 10, y: 0, texto: "Nota perto do P1", h: 2.5, layer: "TEXTOS" }],
+    desenho: [
+      { tipo: "LWPOLYLINE", camada: "DESENHO", prims: [{ t: "poly", pts: [[0, 0], [5, 0], [5, 5]], closed: false }] },
+      { tipo: "CIRCLE", camada: "OUTRA", prims: [{ t: "circle", c: [90, 0], r: 2 }] },
+    ],
+  };
+  let r = buscarEntidadesProjeto(proj, { tipo: "todos", centro: [0, 0], raio: 20, limite: 20 });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.resultados.postes.itens.map((p) => p.id), ["P1"]);
+  assert.equal(r.resultados.textos.total, 1);
+  assert.equal(r.resultados.desenho.itens[0].camada, "DESENHO");
+  r = buscarEntidadesProjeto(proj, { tipo: "postes", estrutura: "N4" });
+  assert.deepEqual(r.resultados.postes.itens.map((p) => p.id), ["P2"]);
+  r = buscarEntidadesProjeto(proj, { tipo: "cabos", regiao: { minx: 40, miny: -5, maxx: 60, maxy: 5 } });
+  assert.equal(r.resultados.cabos.total, 1, "cabo que cruza a regiao e encontrado");
+  r = buscarEntidadesProjeto(proj, { tipo: "desenho", camada: "OUTRA" });
+  assert.equal(r.resultados.desenho.total, 1);
+});
+
+test("IA CAD: camadas, estilos e insercao de blocos do projeto", () => {
+  const proj = {
+    postes: [], trechos: [], textos: [{ x: 1, y: 2, texto: "T", h: 2.5, layer: "ANTIGA" }],
+    desenho: [{ tipo: "LWPOLYLINE", camada: "ANTIGA", prims: [{ t: "poly", pts: [[0, 0], [1, 0]], closed: false }] }],
+    layouts: [], camadasOrigem: {}, estilosOrigem: {}, blocosDesenho: {
+      SIMBOLO: { prims: [{ t: "poly", pts: [[0, 0], [2, 0], [2, 2], [0, 2]], closed: true }], base: [0, 0], flags: 0 },
+    },
+  };
+  let r = definirCamada(proj, { nome: "NOVA", cor: 1, lt: "dashed", lw: 25 });
+  assert.equal(r.ok, true);
+  assert.equal(proj.camadasOrigem.NOVA.cor, 1);
+  assert.equal(proj.camadasOrigem.NOVA.lt, "DASHED");
+  r = renomearCamada(proj, "ANTIGA", "RENOMEADA");
+  assert.equal(r.ok, true);
+  assert.equal(proj.textos[0].layer, "RENOMEADA");
+  assert.equal(proj.desenho[0].camada, "RENOMEADA");
+  r = moverParaCamada(proj, { de: "RENOMEADA", para: "NOVA" });
+  assert.equal(r.ok, true);
+  assert.equal(proj.textos[0].layer, "NOVA");
+  assert.equal(proj.desenho[0].camada, "NOVA");
+  r = definirEstiloTexto(proj, { nome: "MEU", font: "arial.ttf", height: 3, widthFactor: 0.9 });
+  assert.equal(r.ok, true);
+  assert.equal(proj.estilosOrigem.MEU.height, 3);
+  const blocos = listarBlocosIA(proj, listarBlocosDoProjeto);
+  assert.ok(blocos.some((b) => b.nome === "SIMBOLO"));
+  r = inserirBlocoProjeto(proj, { bloco: "SIMBOLO", x: 10, y: 20, escala: 2, rotacao: 90, camada: "NOVA" }, instanciarBlocoDoProjeto);
+  assert.equal(r.ok, true);
+  const ent = proj.desenho[proj.desenho.length - 1];
+  assert.equal(ent.bloco, "SIMBOLO");
+  assert.equal(ent.camada, "NOVA");
+  assert.equal(ent.rotacao, 90);
+  const out = escreverDxf(proj);
+  assert.match(out, /\n2\nNOVA\n70\n0\n62\n1\n6\nDASHED\n/);
+  assert.equal(auditarTextoDxf(out).ok, true, auditarTextoDxf(out).erros.join("; "));
+});
+
+test("IA: verificar_exportacao audita, reimporta e compara contagens", async () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  S.projeto = proj;
+  S.canvas = { w: 1000, h: 600, dpr: 1 };
+  S.view = { scale: 10, ox: 500, oy: 300, fitted: true };
+  const ctx = { executarEdicao: (d, f) => editor.executar(d, f, { after: () => {} }), renderTudo: () => {}, draw: () => {} };
+  const ia = criarIA(ctx);
+  const r = JSON.parse(await ia.executarFerramenta("verificar_exportacao", {}));
+  assert.equal(r.ok, true, JSON.stringify(r.auditoria));
+  assert.deepEqual(r.contagens.origem, r.contagens.reimportado);
+});
+
+test("revisor autonomo: aponta poste sem estrutura, texto corrompido e cabo incompleto", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  proj.postes.push(criarPoste({ numero: 1, x: 0, y: 0, operacao: "Instalar", tipo: "DT", altura: 12, esforco: "600", estruturasInstalar: [] }));
+  proj.trechos.push(criarTrecho({ rede: "MT", origem: 1, destino: 999, operacao: "Instalando", condutor: "", metragem: 0 }));
+  proj.textos.push({ x: 0, y: 0, texto: "CARACTER\uFFFDSTICAS", h: 2.5, layer: "TEXTOS", rot: 0 });
+  const r = revisarProjeto(proj, { limite: 100 });
+  const cats = new Set(r.itens.map((it) => it.categoria));
+  assert.ok(cats.has("poste_sem_estrutura"), "poste sem estrutura");
+  assert.ok(cats.has("cabo_sem_metragem") || cats.has("cabo_geometria"), "cabo incompleto");
+  assert.ok(cats.has("texto_corrompido"), "texto corrompido");
+  assert.ok(r.total >= 3);
+});
+
+test("imagem georreferenciada: similaridade a partir de dois pares de pontos", () => {
+  const t = imagemGeoTransformSimilaridade([
+    { img: [0, 0], world: [10, 20] },
+    { img: [100, 0], world: [30, 20] },
+  ]);
+  assert.ok(t);
+  assert.ok(Math.abs(t.a - 0.2) < 1e-9);
+  assert.ok(Math.abs(t.b) < 1e-9);
+  assert.ok(Math.abs(t.c) < 1e-9);
+  assert.ok(Math.abs(t.d + 0.2) < 1e-9);
+  assert.ok(Math.abs(t.tx - 10) < 1e-9);
+  assert.ok(Math.abs(t.ty - 20) < 1e-9);
+  assert.equal(imagemGeoTransformSimilaridade([{ img: [0, 0], world: [1, 1] }, { img: [0, 0], world: [2, 2] }]), null);
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  proj.imagensGeo = [{ id: "img1", nome: "planta", transform: t }];
+  const rec = projetoDeJson(JSON.parse(JSON.stringify(projetoParaJson(proj))));
+  assert.equal(rec.imagensGeo.length, 1);
+  assert.equal(rec.imagensGeo[0].id, "img1");
+  assert.equal(rec.imagensGeo[0].transform.a, t.a);
+});
+
+test("agentes especializados: roteamento por assunto e filtro de ferramentas", () => {
+  assert.equal(detectarAgenteIA("Revise as estruturas e pendências dos postes"), "revisor_eletrico");
+  assert.equal(detectarAgenteIA("Padronize as camadas e blocos do desenho"), "padronizador_cad");
+  assert.equal(detectarAgenteIA("Gere um relatório de cabos e postes"), "relatorios");
+  assert.equal(detectarAgenteIA("Organize as anotações e textos da prancha"), "anotacoes_pranchas");
+  assert.equal(detectarAgenteIA("Importe e concilie o XLSX do eProject"), "importacao_conciliacao");
+  assert.equal(infoAgenteIA("nao_existe").id, "principal");
+  const todas = [
+    { function: { name: "listar_postes" } },
+    { function: { name: "criar_poste" } },
+    { function: { name: "mcp__srv__ping" } },
+  ];
+  const rel = filtrarFerramentasAgente("relatorios", todas).map((f) => f.function.name);
+  assert.ok(rel.includes("listar_postes"));
+  assert.ok(rel.includes("mcp__srv__ping"));
+  assert.ok(!rel.includes("criar_poste"), "agente de relatorios nao altera o projeto");
+  assert.ok(Object.keys(AGENTES_IA).length >= 6);
+});
+
+test("conhecimento local: busca com fontes, projeto atual e catalogo", () => {
+  const docs = [
+    { nome: "Projeto Alpha 2025", tipo: "documento", texto: "O projeto Alpha usou postes circulares e estrutura N3 no vao de 120 m, com cabo MT 70 mm2." },
+    { nome: "Norma interna", tipo: "documento", texto: "Anotacoes de postes devem ficar a direita da bolha e usando a camada TEXTOS_NOVOS." },
+    { nome: "Outro", tipo: "documento", texto: "Cadastro de luminárias e transformadores." },
+  ];
+  const r = buscarConhecimento(docs, "qual projeto usou estrutura N3 e cabo MT?", { limite: 2 });
+  assert.equal(r.ok, true);
+  assert.ok(r.resultados.length >= 1);
+  assert.equal(r.resultados[0].fonte, "Projeto Alpha 2025");
+  assert.ok(r.resultados[0].trecho.includes("N3"));
+  const r2 = buscarConhecimento(docs, "onde devem ficar as anotações?", { limite: 1 });
+  assert.equal(r2.resultados[0].fonte, "Norma interna");
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  proj.postes.push(criarPoste({ numero: 7, x: 0, y: 0, operacao: "Instalar", tipo: "Circular", estruturasInstalar: ["N3"] }));
+  const pdocs = documentosDoProjeto(proj, [["N3", "Cruzeta N3", "Instalar"]], ["POSTE_R_I"]);
+  assert.ok(pdocs.some((d) => d.nome.includes("postes") && d.texto.includes("P7")));
+  assert.ok(buscarConhecimento(pdocs, "N3 Circular").resultados.length >= 1);
+});
+
+test("IA: regras estruturadas aplicam camada_texto e estrutura_instalar", async () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  S.projeto = proj;
+  S.canvas = { w: 1000, h: 600, dpr: 1 };
+  S.view = { scale: 10, ox: 500, oy: 300, fitted: true };
+  S.editor.espacoAtivo = "modelo";
+  editor.resetarEditor();
+  const regrasAntes = S.ia.cfg.regrasProjeto;
+  S.ia.cfg.regrasProjeto = "camada_texto = TEXTOS_NOVOS\nestrutura_instalar = N3";
+  try {
+    const ctx = {
+      executarEdicao: (desc, fn) => editor.executar(desc, fn, { after: () => {} }),
+      renderTudo: () => {}, draw: () => {}, nomeBaseSaida: () => "teste",
+      irParaModelo: () => {}, enquadrar: () => {}, mudarFerramenta: () => {},
+    };
+    const ia = criarIA(ctx);
+    let r = JSON.parse(await ia.executarFerramenta("criar_poste", { x: 0, y: 0, tipo: "Circular" }));
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(r.poste.estruturas_instalar, ["N3"]);
+    r = JSON.parse(await ia.executarFerramenta("criar_texto", { texto: "Olá", x: 0, y: 0 }));
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(S.projeto.textos[S.projeto.textos.length - 1].layer, "TEXTOS_NOVOS");
+  } finally {
+    S.ia.cfg.regrasProjeto = regrasAntes;
+  }
+});
+
+test("editor: lote da IA agrupa varias edicoes em um unico undo", () => {
+  const proj = analisar({ dxf: null, xlsx: null, opcoes: {} });
+  S.projeto = proj;
+  editor.resetarEditor();
+  const ctx = { after: () => {} };
+  assert.equal(editor.iniciarLoteIA(), true);
+  editor.executar("IA passo 1", () => { proj.textos.push({ x: 0, y: 0, texto: "A", h: 2.5 }); }, ctx);
+  editor.executar("IA passo 2", () => { proj.textos.push({ x: 10, y: 0, texto: "B", h: 2.5 }); }, ctx);
+  assert.equal(editor.finalizarLoteIA("IA: duas edicoes", ctx), true);
+  assert.equal(proj.textos.length, 2);
+  assert.equal(editor.desfazer(ctx), true);
+  assert.equal(proj.textos.length, 0, "um undo reverte o lote inteiro");
+  assert.equal(editor.desfazer(ctx), false, "nao cria um segundo passo para o lote");
+});
+
+test("voz: correcao de termos tecnicos e multipart do Whisper", async () => {
+  assert.equal(corrigirTranscricaoTecnica("p um eme te seçãoamento"), "P1 MT seccionamento");
+  assert.equal(corrigirTranscricaoTecnica("poste dois com chave fusivel e ramal"), "poste 2 com chave fusível e ramal");
+  assert.equal(corrigirTranscricaoTecnica("   "), "");
+  const mp = await montarMultipartWhisper(new Blob([new Uint8Array([1, 2, 3, 4])], { type: "audio/webm" }), "audio/webm", { model: "whisper-1", language: "pt" });
+  assert.match(mp.boundary, /^----NeoGridVoz/);
+  const txt = new TextDecoder("latin1").decode(mp.body);
+  assert.ok(txt.includes("name=\"model\"") && txt.includes("whisper-1"));
+  assert.ok(txt.includes("filename=\"fala.webm\""));
+  assert.ok(txt.includes("name=\"file\""));
 });

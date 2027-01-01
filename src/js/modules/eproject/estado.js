@@ -88,8 +88,15 @@ export const S = {
   picks: { postes: [], estruturas: [], cabos: [], anotacoes: [], anotCabo: [], anotDxf: [], entidades: [], grips: [] },
   rot: { ativo: false, modo: null, numero: null, chave: null, original: 0, offset: null },
   ia: {
-    msgs: [], enviando: false, ouvindo: false,
-    cfg: { apiKey: "", model: "deepseek-v4.1-flash", baseUrl: "https://opencode.ai/inference/openai/v1", mcp: [] },
+    msgs: [], enviando: false, ouvindo: false, anexos: [], modelos: [], provedor: "opencode",
+    cfg: {
+      provider: "opencode", apiKey: "", chaves: {}, model: "deepseek-v4.1-flash",
+      baseUrl: "https://opencode.ai/inference/openai/v1", mcp: [],
+      sttMode: "auto", sttModel: "gpt-4o-mini-transcribe", sttBaseUrl: "https://api.openai.com/v1", sttApiKey: "",
+      previa: true, preferencias: "",
+      agente: "auto", regrasProjeto: "",
+      perfis: {}, perfilAtivo: "", playbooksCustom: [], correcoesAprovadas: [],
+    },
   },
   tiles: null,
   raf: null,
@@ -190,10 +197,21 @@ export function sincronizarPreferenciasUI() {
   if ($("#epCalcVisual")) $("#epCalcVisual").checked = !!S.calculo.mostrarVisual;
   if ($("#epCalcAngulos")) $("#epCalcAngulos").checked = !!S.calculo.mostrarAngulos;
   if ($("#epIaKey")) {
+    if ($("#epIaProvider")) $("#epIaProvider").value = S.ia.cfg.provider || "opencode";
     $("#epIaKey").value = S.ia.cfg.apiKey || "";
-    $("#epIaModel").value = S.ia.cfg.model || "";
-    $("#epIaBase").value = S.ia.cfg.baseUrl || "";
-    $("#epIaModelBadge").textContent = S.ia.cfg.model ? "· " + S.ia.cfg.model : "";
+    if ($("#epIaModel")) {
+      const sel = $("#epIaModel");
+      const atual = S.ia.cfg.model || "";
+      if (atual && !Array.from(sel.options || []).some((o) => o.value === atual)) {
+        const opt = document.createElement("option");
+        opt.value = atual; opt.textContent = atual;
+        sel.appendChild(opt);
+      }
+      if (atual) sel.value = atual;
+    }
+    if ($("#epIaModelCustom")) $("#epIaModelCustom").value = S.ia.cfg.model || "";
+    if ($("#epIaBase")) $("#epIaBase").value = S.ia.cfg.baseUrl || "";
+    if ($("#epIaModelBadge")) $("#epIaModelBadge").textContent = S.ia.cfg.model ? "· " + S.ia.cfg.model : "";
     const mcpEl = $("#epIaMcp");
     if (mcpEl && document.activeElement !== mcpEl) {
       const lista = Array.isArray(S.ia.cfg.mcp) ? S.ia.cfg.mcp : [];

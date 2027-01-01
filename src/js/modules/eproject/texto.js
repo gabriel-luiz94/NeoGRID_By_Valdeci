@@ -127,6 +127,99 @@ function limparRunsMtext(runs) {
   return out;
 }
 
+/* Repara palavras tecnicas comuns que chegaram de DXF/fontes antigas com o
+   caractere de substituicao U+FFFD no lugar do acento. Dialogos e palavras
+   fora do dicionario sao preservados; a auditoria apenas avisa. */
+const REPAROS_TEXTO_CORROMPIDO = [
+  [/caracter\uFFFDsticas?/gi, "características"],
+  [/h\uFFFDktor/gi, "héktor"],
+  [/ol\uFFFD+o/gi, "óleo"],
+  [/l\uFFFDmina/gi, "lâmina"],
+  [/fus\uFFFDvel/gi, "fusível"],
+  [/tens\uFFFD+o/gi, "tensão"],
+  [/instala\uFFFD\uFFFDo/gi, "instalação"],
+  [/instala\uFFFD\uFFFDoes/gi, "instalações"],
+  [/medi\uFFFD\uFFFDo/gi, "medição"],
+  [/medi\uFFFD\uFFFDoes/gi, "medições"],
+  [/gera\uFFFD\uFFFDo/gi, "geração"],
+  [/gera\uFFFD\uFFFDoes/gi, "gerações"],
+  [/trif\uFFFDsico/gi, "trifásico"],
+  [/monof\uFFFDsico/gi, "monofásico"],
+  [/autom\uFFFDtico/gi, "automático"],
+  [/\uFFFDncora/gi, "âncora"],
+  [/servi\uFFFDo/gi, "serviço"],
+  [/servi\uFFFDos/gi, "serviços"],
+  [/a\uFFFDo/gi, "aço"],
+  [/a\uFFFD\uFFFDo/gi, "ação"],
+  [/encabe\uFFFDamento/gi, "encabeçamento"],
+  [/encabe\uFFFD\./gi, "encabeç."],
+  [/tempor\uFFFDrio/gi, "temporário"],
+  [/subterr\uFFFDneo/gi, "subterrâneo"],
+  [/transmiss\uFFFD+o/gi, "transmissão"],
+  [/transmiss\uFFFD+oes/gi, "transmissões"],
+  [/n\uFFFD+o/gi, "não"],
+  [/lumin\uFFFDria/gi, "luminária"],
+  [/lumin\uFFFDrias/gi, "luminárias"],
+  [/p\uFFFDra-raio/gi, "pára-raio"],
+  [/po\uFFFDo/gi, "poço"],
+  [/po\uFFFDoes/gi, "poços"],
+  [/a\uFFFDreo/gi, "aéreo"],
+  [/a\uFFFDrea/gi, "área"],
+  [/\uFFFDrvore/gi, "árvore"],
+  [/domic\uFFFDlio/gi, "domicílio"],
+  [/conex\uFFFD+o/gi, "conexão"],
+  [/conex\uFFFD+oes/gi, "conexões"],
+  [/prote\uFFFD\uFFFDo/gi, "proteção"],
+  [/se\uFFFD\uFFFDo/gi, "seção"],
+  [/se\uFFFD\uFFFDoes/gi, "seções"],
+  [/padr\uFFFD+o/gi, "padrão"],
+  [/v\uFFFD+o/gi, "vão"],
+  [/v\uFFFD+os/gi, "vãos"],
+  [/revis\uFFFD+o/gi, "revisão"],
+  [/dimens\uFFFD+o/gi, "dimensão"],
+  [/extens\uFFFD+o/gi, "extensão"],
+  [/liga\uFFFD\uFFFDo/gi, "ligação"],
+  [/alimenta\uFFFD\uFFFDo/gi, "alimentação"],
+  [/manuten\uFFFD\uFFFDo/gi, "manutenção"],
+  [/inspe\uFFFD\uFFFDo/gi, "inspeção"],
+  [/aprova\uFFFD\uFFFDo/gi, "aprovação"],
+  [/localiza\uFFFD\uFFFDo/gi, "localização"],
+  [/anota\uFFFD\uFFFDo/gi, "anotação"],
+  [/numera\uFFFD\uFFFDo/gi, "numeração"],
+  [/identifica\uFFFD\uFFFDo/gi, "identificação"],
+  [/proje\uFFFD\uFFFDo/gi, "projeção"],
+  [/el\uFFFDtrica/gi, "elétrica"],
+  [/el\uFFFDtrico/gi, "elétrico"],
+  [/m\uFFFDdia/gi, "média"],
+  [/m\uFFFDdio/gi, "médio"],
+  [/n\uFFFDvel/gi, "nível"],
+  [/alum\uFFFDnio/gi, "alumínio"],
+  [/m\uFFFDximo/gi, "máximo"],
+  [/m\uFFFDnimo/gi, "mínimo"],
+  [/f\uFFFDsica/gi, "física"],
+  [/f\uFFFDsico/gi, "físico"],
+  [/t\uFFFDcnica/gi, "técnica"],
+  [/t\uFFFDcnico/gi, "técnico"],
+  [/espec\uFFFDfica/gi, "específica"],
+  [/espec\uFFFDfico/gi, "específico"],
+];
+function ajustarCaixaPalavra(original, corrigido) {
+  const o = String(original || "");
+  if (!o) return o;
+  if (o === o.toUpperCase()) return corrigido.toUpperCase();
+  if (o === o.toLowerCase()) return corrigido.toLowerCase();
+  return corrigido.charAt(0).toUpperCase() + corrigido.slice(1).toLowerCase();
+}
+export function repararTextoCorrompido(s) {
+  let out = String(s == null ? "" : s);
+  if (!out.includes("\uFFFD")) return out;
+  for (const [re, corrigido] of REPAROS_TEXTO_CORROMPIDO) {
+    re.lastIndex = 0;
+    out = out.replace(re, (m) => ajustarCaixaPalavra(m, corrigido));
+  }
+  return out;
+}
+
 /* Interpreta o conteudo cru de MTEXT: codigos \\P, \\~, \\C<aci>;, grupos {},
    \\U+XXXX, \\S...^...; e demais formatacoes. Retorna texto puro e runs ACI. */
 export function parseMtextDxf(raw) {
@@ -185,6 +278,7 @@ export function parseMtextDxf(raw) {
     push(ch);
   }
   const limpos = limparRunsMtext(runs);
+  for (const r of limpos) r.t = repararTextoCorrompido(r.t);
   return { texto: limpos.map((r) => r.t).join(""), runs: limpos };
 }
 

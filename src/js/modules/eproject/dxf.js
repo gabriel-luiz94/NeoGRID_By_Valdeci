@@ -4,7 +4,7 @@
 import BLOCOS_DXF from "./blocos-template-dxf.js";
 import { anotacaoPoste, ANOT, anotacaoCabo, contextoAnotacoesCabos, ANOT_CABO } from "./anotacao.js";
 import BLOCOS_CADSUITE from "./blocos-template.js";
-import { normalizarEstilo, normalizarHalign, normalizarValign, parseMtextDxf, layoutTextoMundo, bboxTextoPrim } from "./texto.js";
+import { normalizarEstilo, normalizarHalign, normalizarValign, parseMtextDxf, repararTextoCorrompido, layoutTextoMundo, bboxTextoPrim } from "./texto.js";
 import { normalizarCor, trueColorParaHex } from "./cores.js";
 import { sincronizarAncoragensBT, pontosTrechoProjeto, posicaoPosteRemovido, posicaoPosteInstalado } from "./ancoragem.js";
 import { CERCA_BLOCOS, blocosCercaParaDxf } from "./cerca.js";
@@ -37,14 +37,17 @@ export function corAciAdaptativa(aci, fundoClaro) {
 }
 const r4 = (v) => Math.round(v * 10000) / 10000;
 const r2 = (v) => Math.round(v * 100) / 100;
-/* DXF R2000 (AC1015) usa codepage ANSI; caracteres fora de ASCII saem como
-   escape Unicode \U+XXXX para nao depender de UTF-8 no arquivo. */
+/* DXF R2007+ (AC1021) usa UTF-8: acentos e demais caracteres sao gravados
+   literais. O escape legado \U+XXXX continua sendo aceito na leitura de
+   arquivos antigos (AC1015 ou anteriores). */
 function escaparUnicodeDxf(s) {
-  return String(s == null ? "" : s).replace(/[^\x00-\x7F]/g, (ch) =>
-    "\\U+" + ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0"));
+  return repararTextoCorrompido(String(s == null ? "" : s))
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD")
+    .replace(/\u0000/g, "");
 }
 function decodificarUnicodeDxf(s) {
-  return String(s == null ? "" : s).replace(/\\U\+([0-9A-Fa-f]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+  const dec = String(s == null ? "" : s).replace(/\\U\+([0-9A-Fa-f]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+  return repararTextoCorrompido(dec);
 }
 
 /* --------------------------------------------------------------- pares ---- */
@@ -2233,13 +2236,21 @@ export function escreverDxf(projeto, opcoes = {}) {
     const up = String(nome || "").trim().toUpperCase();
     return camadas.find(([n]) => String(n).toUpperCase() === up) || null;
   };
-  // Camadas importadas do DXF/DWG (cor ACI + linetype + lineweight/plot/flags/TrueColor).
+  // Camadas importadas/editadas (cor ACI + linetype + lineweight/plot/flags/TrueColor).
+  // Se o nome coincidir com uma camada padrao, a definicao do projeto prevalece.
   for (const [nome, info] of Object.entries(projeto.camadasOrigem || {})) {
     const n = String(nome || "").trim();
-    if (!n || acharCamada(n)) continue;
-    const cor = Math.abs(parseInt(info && info.cor, 10)) || 7;
-    const lt = String((info && info.lt) || "CONTINUOUS").trim().toUpperCase() || "CONTINUOUS";
-    camadas.push([n, cor, lt, info || null]);
+    if (!n) continue;
+    const cor = Math.abs(parseInt(info && info.cor, 10)) || 0;
+    const lt = String((info && info.lt) || "").trim().toUpperCase();
+    const existente = acharCamada(n);
+    if (existente) {
+      if (cor) existente[1] = cor;
+      if (lt) existente[2] = lt;
+      existente[3] = Object.assign({}, existente[3] || {}, info || {});
+      continue;
+    }
+    camadas.push([n, cor || 7, lt || "CONTINUOUS", info || null]);
   }
   for (const ent of projeto.desenho || []) {
     if (!ent || ent.usuario || ent.vinculoProjeto) continue;
@@ -2372,11 +2383,52 @@ export function escreverDxf(projeto, opcoes = {}) {
     if (!pat.length || !pat.some((v) => Math.abs(v) > 1e-9)) continue;
     addLtPadrao(n, n, String(def.descricao || def.desc || n), pat);
   }
+  const padraoLtDesconhecido = (up) => {
+    const n = String(up || "").toUpperCase().replace(/^ZWCAD_/, "ACAD_");
+    const alias = {
+      "ACAD_ISO02W100": [12, -3], "ACAD_ISO03W100": [12, -3],
+      "ACAD_ISO04W100": [24, -3, 0, -3], "ACAD_ISO05W100": [24, -3, 0, -3, 0, -3],
+      "ACAD_ISO06W100": [24, -3, 0, -3, 0, -3, 0, -3], "ACAD_ISO07W100": [0, -3],
+      "ACAD_ISO08W100": [24, -3, 0, -3], "ACAD_ISO09W100": [24, -3, 0, -3, 0, -3],
+      "ACAD_ISO10W100": [12, -3, 0, -3], "ACAD_ISO11W100": [12, -3, 12, -3],
+      "ACAD_ISO12W100": [12, -3, 0, -3, 0, -3], "ACAD_ISO13W100": [12, -3, 12, -3, 0, -3],
+      "ACAD_ISO14W100": [12, -3, 0, -3, 0, -3, 0, -3], "ACAD_ISO15W100": [12, -3, 12, -3, 0, -3, 0, -3],
+    };
+    return alias[n] || [12.7, -6.35];
+  };
+  const adicionarLtUsado = (nome) => {
+    const original = String(nome || "").trim();
+    const n = original.toUpperCase();
+    if (!n || n === "CONTINUOUS" || n === "BYLAYER" || n === "BYBLOCK" || n === "CERCA") return;
+    if (!ltPadroes.has(n)) addLtPadrao(n, original, original, padraoLtDesconhecido(n));
+  };
   // Toda camada referencia um LTYPE existente na tabela.
   for (const [, , lt] of camadas) {
     const n = String(lt || "").trim().toUpperCase();
     if (!n || n === "CONTINUOUS" || n === "BYLAYER" || n === "BYBLOCK" || n === "CERCA") continue;
-    if (!ltPadroes.has(n)) addLtPadrao(n, n, n, []);
+    if (!ltPadroes.has(n)) addLtPadrao(n, n, n, padraoLtDesconhecido(n));
+  }
+  // Entidades (inclusive importadas e em layout) tambem podem usar LTYPEs
+  // proprios, como ZWCAD_ISO12W100; escreve a definicao para a auditoria/CAD.
+  const varrerLtEntidade = (ent) => {
+    if (!ent) return;
+    if (ent.lt) adicionarLtUsado(ent.lt);
+    for (const pr of ent.prims || []) {
+      if (pr && pr.lt) adicionarLtUsado(pr.lt);
+      if (pr && pr.ltModo === "aci" && pr.lt) adicionarLtUsado(pr.lt);
+    }
+  };
+  for (const ent of projeto.desenho || []) varrerLtEntidade(ent);
+  for (const lay of layouts) for (const ent of lay.desenho || []) varrerLtEntidade(ent);
+  for (const def of Object.values(projeto.blocosDesenho || {})) {
+    if (!def) continue;
+    for (const pr of def.prims || []) if (pr && pr.lt) adicionarLtUsado(pr.lt);
+  }
+  for (const b of blocos) {
+    const arr = Array.isArray(b.ents) ? b.ents : [];
+    for (let i = 0; i + 1 < arr.length; i++) {
+      if (Number(arr[i]) === 6) adicionarLtUsado(arr[i + 1]);
+    }
   }
   // Estilos de texto: base fixa, definicoes importadas (fonte/bigfont/largura/
   // obliquidade/flags) e nomes usados por textos/livres/blocos.
@@ -2773,11 +2825,35 @@ export function escreverDxf(projeto, opcoes = {}) {
       if (bl.divisor) escreverSegmentoAnot(bl.divisor);
     }
     escreverSegmentoAnot(an.divisor);
+    // Linhas do mesmo campo/operacao viram um unico MTEXT com quebras \P.
+    // Mantem o alinhamento e a entrelinha equivalentes as linhas individuais
+    // (passo 1.35h -> fator 44 = 0.81 no CADSUITE).
+    const gruposMtext = [];
     for (const ln of an.linhas) {
-      const cam = ln.camada || camada;
-      ent2(body, "MTEXT", cam, [62, ln.cor, 100, "AcDbMText", 10, f3(ln.x), 20, f3(ln.y), 30, 0,
-        40, String(ln.h || ANOT.alturaTexto), 41, "0", 71, 4, 72, 5, 1, escaparMtext(ln.texto), 7, "CADSUITE", 50, "0"],
-        xdataPoste(p, g, "ANOTACAO", bloco, cam, data));
+      const chave = [ln.grupo == null ? "" : ln.grupo, ln.camada || camada, ln.cor,
+        ln.riscado ? 1 : 0, ln.realoca ? 1 : 0, ln.h || ANOT.alturaTexto, Math.round(Number(ln.x) * 1000)].join("|");
+      let gr = gruposMtext[gruposMtext.length - 1];
+      if (!gr || gr.chave !== chave) {
+        gr = { chave, itens: [] };
+        gruposMtext.push(gr);
+      }
+      gr.itens.push(ln);
+    }
+    for (const gr of gruposMtext) {
+      const itens = gr.itens;
+      const ln0 = itens[0];
+      const cam = ln0.camada || camada;
+      const h = Number(ln0.h) || ANOT.alturaTexto;
+      const texto = itens.map((l) => l.texto).join("\n");
+      if (itens.length === 1) {
+        ent2(body, "MTEXT", cam, [62, ln0.cor, 100, "AcDbMText", 10, f3(ln0.x), 20, f3(ln0.y), 30, 0,
+          40, String(h), 41, "0", 71, 4, 72, 5, 1, escaparMtext(texto), 7, "CADSUITE", 50, "0"],
+          xdataPoste(p, g, "ANOTACAO", bloco, cam, data));
+      } else {
+        ent2(body, "MTEXT", cam, [62, ln0.cor, 100, "AcDbMText", 10, f3(ln0.x), 20, f3(ln0.y + h / 2), 30, 0,
+          40, String(h), 41, "0", 44, "0.81", 71, 1, 72, 5, 1, escaparMtext(texto), 7, "CADSUITE", 50, "0"],
+          xdataPoste(p, g, "ANOTACAO", bloco, cam, data));
+      }
     }
     if (an.rotulo) {
       const cam = an.rotulo.camada || camada;
@@ -3103,8 +3179,8 @@ export function escreverDxf(projeto, opcoes = {}) {
 
   const header = [
     0, "SECTION", 2, "HEADER",
-    9, "$ACADVER", 1, "AC1015",
-    9, "$DWGCODEPAGE", 3, "ANSI_1252",
+    9, "$ACADVER", 1, "AC1021",
+    9, "$DWGCODEPAGE", 3, "UTF-8",
     9, "$INSBASE", 10, "0", 20, "0", 30, "0",
     9, "$EXTMIN", 10, f3(extMinX), 20, f3(extMinY), 30, "0",
     9, "$EXTMAX", 10, f3(extMaxX), 20, f3(extMaxY), 30, "0",
@@ -3238,6 +3314,11 @@ export function auditarTextoDxf(texto) {
     if (curType) cur.push([c, v]);
   }
   flush();
+  for (const [c, v] of pares) {
+    if ((c === 1 || c === 3) && /\uFFFD/.test(String(v))) {
+      avisos.push(`Texto preservado com caractere de substituicao (U+FFFD): ${String(v).slice(0, 60)}`);
+    }
+  }
   if (!acadver) avisos.push("HEADER sem $ACADVER.");
   if (handseed == null) erros.push("HEADER sem $HANDSEED.");
   else if (handseed <= maxHandle) erros.push(`$HANDSEED (${handseed.toString(16).toUpperCase()}) nao e maior que o maior handle (${maxHandle.toString(16).toUpperCase()}).`);
@@ -3253,7 +3334,7 @@ export function auditarTextoDxf(texto) {
   for (const lt of usedLtypes) {
     const up = lt.trim().toUpperCase();
     if (!up || up === "BYLAYER" || up === "BYBLOCK" || up === "CONTINUOUS") continue;
-    if (!ltypes.has(up)) erros.push(`Linetype inexistente: ${lt}.`);
+    if (!ltypes.has(up)) avisos.push(`Linetype nao declarada na tabela (sera tratada como tracejada): ${lt}.`);
   }
   const uniq = (arr) => Array.from(new Set(arr));
   const erros2 = uniq(erros), avisos2 = uniq(avisos);
